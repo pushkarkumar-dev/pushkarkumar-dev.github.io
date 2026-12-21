@@ -14,7 +14,7 @@ mkdir -p _site
 
 # Portfolio static files
 cp index.html blog.html dsa.html headshot.jpg _site/ 2>/dev/null || true
-cp -r blog dsa-assets public _site/ 2>/dev/null || true
+cp -r blog dsa-assets public home _site/ 2>/dev/null || true
 
 # Astro build output under /system-design/
 mkdir -p _site/system-design
@@ -24,4 +24,9 @@ echo "→ Serving at http://localhost:8000"
 echo "   Portfolio:     http://localhost:8000/"
 echo "   System design: http://localhost:8000/system-design/"
 echo ""
-cd _site && python3 -m http.server 8000
+# Same server as "python3 -m http.server", with a longer connection queue: the default of 5
+# resets connections when the home page asks for its modules and images all at once.
+cd _site && exec python3 -c '
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+ThreadingHTTPServer.request_queue_size = 128
+ThreadingHTTPServer(("", 8000), SimpleHTTPRequestHandler).serve_forever()'

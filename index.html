@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="no-js">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#ECEEEF" />
+  <meta name="theme-color" content="#0B1118" />
   <meta name="color-scheme" content="light" />
 
   <title>Pushkar Kumar, software engineer</title>
@@ -14,369 +14,44 @@
   <meta property="og:title" content="Pushkar Kumar, software engineer" />
   <meta property="og:description" content="Backend systems that move packages and money, at ByteDance and Amazon." />
   <meta property="og:url" content="https://pushkarkumar-dev.github.io/" />
+  <meta property="og:image" content="https://pushkarkumar-dev.github.io/home/media/poster/hero.jpg" />
   <meta name="twitter:card" content="summary_large_image" />
 
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='10' fill='%23FFC628'/%3E%3Ctext x='50' y='70' font-family='Arial,sans-serif' font-size='62' font-weight='800' text-anchor='middle' fill='%2315202B'%3EP%3C/text%3E%3C/svg%3E" />
+
+  <!-- Flags that must be set before first paint: scripting on, and the check-only query switches -->
+  <script>
+    (function () {
+      var d = document.documentElement, q = location.search;
+      d.classList.remove('no-js'); d.classList.add('js');
+      if (/[?&]noavatar=1/.test(q)) d.classList.add('no-avatar');
+      if (/[?&]clean=1/.test(q)) d.classList.add('is-clean');
+      if (/[?&]still=1/.test(q)) d.classList.add('poster-mode');
+    })();
+  </script>
+
+  <!-- three.js r186, WebGPU build. Only fetched when home/world/index.js is imported. -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.webgpu.min.js",
+      "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.webgpu.min.js",
+      "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.tsl.min.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.0/examples/jsm/"
+    }
+  }
+  </script>
 
   <!-- Archivo: one family; the width axis (62–125) does the display work -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&display=swap" rel="stylesheet" />
 
-  <script src="https://cdn.jsdelivr.net/npm/lenis@1.1.14/dist/lenis.min.js"></script>
+  <link rel="preload" as="image" href="home/media/poster/hero.webp" media="not ((max-width: 899.98px) and (orientation: portrait))" fetchpriority="high" />
+  <link rel="preload" as="image" href="home/media/poster/hero-m.webp" media="(max-width: 899.98px) and (orientation: portrait)" fetchpriority="high" />
+  <link rel="stylesheet" href="home/home.css" />
 
-  <style>
-    /* ============================================================
-       TOKENS
-    ============================================================ */
-    :root {
-      --paper:       #ECEEEF;
-      --ink:         #15202B;
-      --ink-2:       #4A5560;
-      --rule:        #C5CBD0;
-      --rule-strong: #7D8994;
-      --signal:      #FFC628;   /* safety yellow: marks systems I built */
-      --signal-deep: #F2B300;
-
-      --font: 'Archivo', system-ui, sans-serif;
-
-      /* type scale, ratio 4:3 */
-      --t-sm:  0.8125rem;
-      --t-base: 1.125rem;
-      --t-md:  1.5rem;
-      --t-lg:  2rem;
-      --t-xl:  2.625rem;
-
-      --wrap: 1120px;
-      --gutter: 24px;
-      --nav-h: 64px;
-    }
-
-    *, *::before, *::after { box-sizing: border-box; }
-    html { -webkit-text-size-adjust: 100%; }
-    html.lenis, html.lenis body { height: auto; }
-    .lenis.lenis-smooth { scroll-behavior: auto !important; }
-
-    body {
-      margin: 0;
-      background: var(--paper);
-      color: var(--ink);
-      font-family: var(--font);
-      font-size: var(--t-base);
-      line-height: 1.55;
-      font-variation-settings: 'wdth' 100;
-      -webkit-font-smoothing: antialiased;
-      text-rendering: optimizeLegibility;
-    }
-
-    h1, h2, h3, h4, p, dl, dd, ol, ul, figure { margin: 0; }
-    ol, ul { padding: 0; list-style: none; }
-    img { display: block; max-width: 100%; }
-
-    a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
-    a:hover { text-decoration-thickness: 2px; }
-    :focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; border-radius: 2px; }
-    ::selection { background: var(--signal); color: var(--ink); }
-
-    .wrap { max-width: var(--wrap); margin: 0 auto; padding: 0 var(--gutter); }
-
-    .skip {
-      position: absolute; left: var(--gutter); top: -100px;
-      background: var(--ink); color: var(--paper); padding: 8px 12px; z-index: 100;
-    }
-    .skip:focus { top: 8px; }
-
-    /* ============================================================
-       NAV
-    ============================================================ */
-    .nav {
-      position: sticky; top: 0; z-index: 50;
-      background: var(--paper);
-      border-bottom: 1px solid transparent;
-      transition: border-color .2s;
-    }
-    .nav.scrolled { border-bottom-color: var(--rule); }
-    .nav-inner { display: flex; align-items: center; justify-content: space-between; height: var(--nav-h); }
-
-    .brand {
-      font-weight: 800; font-variation-settings: 'wdth' 125;
-      font-size: 1.0625rem; text-decoration: none; letter-spacing: -0.01em;
-    }
-
-    .nav-links { display: flex; align-items: center; gap: 28px; font-size: 0.9375rem; }
-    .nav-links a, .nav-dropdown__trigger { text-decoration: none; color: var(--ink-2); }
-    .nav-links a:hover, .nav-dropdown__trigger:hover { color: var(--ink); text-decoration: underline; }
-
-    .nav-dropdown { position: relative; }
-    .nav-dropdown__trigger {
-      font: inherit; background: none; border: 0; padding: 0; cursor: pointer;
-      display: inline-flex; align-items: center; gap: 6px;
-    }
-    .nav-dropdown__trigger svg { transition: transform .2s; }
-    .nav-dropdown.open .nav-dropdown__trigger svg { transform: rotate(180deg); }
-    .nav-dropdown__menu {
-      position: absolute; right: 0; top: calc(100% + 14px);
-      min-width: 220px; padding: 8px 0;
-      background: #F7F8F8; border: 1px solid var(--ink);
-      display: none;
-    }
-    .nav-dropdown.open .nav-dropdown__menu { display: block; }
-    .nav-dropdown__menu a { display: block; padding: 8px 16px; color: var(--ink); }
-    .nav-dropdown__menu a:hover { background: var(--signal); text-decoration: none; }
-
-    .nav-toggle {
-      display: none; font: inherit; font-size: 0.9375rem; color: var(--ink);
-      background: none; border: 1px solid var(--ink); padding: 6px 12px; cursor: pointer;
-    }
-
-    @media (max-width: 760px) {
-      .nav-toggle { display: block; }
-      .nav-links {
-        display: none;
-        position: absolute; left: 0; right: 0; top: var(--nav-h);
-        flex-direction: column; align-items: stretch; gap: 0;
-        background: var(--paper); border-bottom: 1px solid var(--ink);
-        padding: 8px var(--gutter) 16px;
-      }
-      .nav-links.open { display: flex; }
-      .nav-links > a, .nav-dropdown__trigger { padding: 10px 0; color: var(--ink); font-size: 1.0625rem; }
-      .nav-dropdown__trigger { display: none; }
-      .nav-dropdown__menu {
-        display: block; position: static; border: 0; background: none; padding: 0;
-      }
-      .nav-dropdown__menu a { padding: 10px 0; font-size: 1.0625rem; }
-    }
-
-    /* ============================================================
-       HERO
-    ============================================================ */
-    .hero { padding: 56px 0 88px; }
-
-    .hero-head { display: flex; align-items: center; gap: 20px; }
-    .avatar {
-      flex: none; width: 76px; height: 76px; border-radius: 50%;
-      overflow: hidden; background: var(--rule);
-    }
-    .avatar img { width: 100%; height: 100%; object-fit: cover; }
-
-    h1 {
-      font-size: clamp(2.75rem, 7.2vw, 5.75rem);
-      font-weight: 800; font-variation-settings: 'wdth' 125;
-      line-height: 0.95; letter-spacing: -0.025em;
-    }
-
-    .lede {
-      margin-top: 28px; max-width: 34em;
-      font-size: var(--t-md); line-height: 1.4;
-    }
-    .lede + .lede { margin-top: 12px; font-size: var(--t-base); line-height: 1.55; color: var(--ink-2); }
-
-    /* --- the flow diagram ------------------------------------- */
-    .flow-figure { margin-top: 64px; }
-    .flow-figure figcaption { max-width: 40em; color: var(--ink-2); margin-bottom: 28px; }
-
-    .flow {
-      --cols: 5;
-      --gap-x: 32px;
-      --gap-y: 64px;
-      --node-h: 96px;
-      position: relative;
-      display: grid;
-      grid-template-columns: repeat(var(--cols), 1fr);
-      grid-auto-rows: var(--node-h);
-      column-gap: var(--gap-x);
-      row-gap: var(--gap-y);
-    }
-    .flow li { position: relative; }
-
-    .node {
-      display: flex; flex-direction: column; justify-content: space-between;
-      height: 100%; padding: 12px 14px;
-      border: 1.5px dashed var(--rule-strong);
-      border-radius: 4px;
-      text-decoration: none;
-    }
-    .node-name { font-weight: 600; line-height: 1.2; font-size: 1.0625rem; }
-    .node-meta { font-size: 0.875rem; color: var(--ink-2); line-height: 1.3; }
-
-    .node--built {
-      border: 1.5px solid var(--ink);
-      background: linear-gradient(var(--signal), var(--signal)) no-repeat left / 100% 100%;
-    }
-    .node--built .node-name { font-weight: 800; font-variation-settings: 'wdth' 112; }
-    .node--built .node-meta { color: var(--ink); }
-    .node--built:hover { background-color: var(--signal-deep); background-image: none; }
-    .node--built:hover .node-name { text-decoration: underline; text-decoration-thickness: 2px; }
-
-    /* arrows between steps in a row */
-    .flow li:not(:nth-child(5n))::after {
-      content: ''; position: absolute;
-      left: 100%; top: 50%; width: var(--gap-x); height: 12px; margin-top: -6px;
-      background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='12' viewBox='0 0 32 12'%3E%3Cpath d='M1 6H30' stroke='%2315202B' stroke-width='1.5'/%3E%3Cpath d='M25 1.5L30.5 6L25 10.5' fill='none' stroke='%2315202B' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat center / 100% 100%;
-    }
-    /* row wrap: down from step 5, back left, down into step 6 */
-    .flow li:nth-child(5)::before {
-      content: ''; position: absolute; left: 50%; top: 100%;
-      width: 1.5px; height: calc(var(--gap-y) / 2); background: var(--ink);
-    }
-    .flow::after {
-      content: ''; position: absolute;
-      top: calc(var(--node-h) + var(--gap-y) / 2);
-      left:  calc((100% - 4 * var(--gap-x)) / 10);
-      right: calc((100% - 4 * var(--gap-x)) / 10);
-      border-top: 1.5px solid var(--ink);
-    }
-    .flow li:nth-child(6)::before {
-      content: ''; position: absolute; left: 50%; bottom: 100%;
-      width: 12px; height: calc(var(--gap-y) / 2); margin-left: -5.25px;
-      background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='32' viewBox='0 0 12 32' preserveAspectRatio='none'%3E%3Cpath d='M6 0V30' stroke='%2315202B' stroke-width='1.5'/%3E%3Cpath d='M1.5 25L6 30.5L10.5 25' fill='none' stroke='%2315202B' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat center / 100% 100%;
-    }
-
-    /* load: steps appear in the order a package moves, then built steps fill */
-    @media (prefers-reduced-motion: no-preference) {
-      .flow li { animation: step-in .45s ease-out both; animation-delay: calc(var(--i) * 110ms + 150ms); }
-      .flow::after { animation: step-in .45s ease-out both; animation-delay: 650ms; }
-      .node--built {
-        animation: fill-in .5s cubic-bezier(.2,.7,.2,1) both;
-        animation-delay: calc(var(--i) * 110ms + 1300ms);
-      }
-    }
-    @keyframes step-in { from { opacity: 0; } to { opacity: 1; } }
-    @keyframes fill-in { from { background-size: 0% 100%; } to { background-size: 100% 100%; } }
-
-    @media (max-width: 900px) {
-      .flow {
-        --gap-y: 28px;
-        grid-template-columns: 1fr;
-        grid-auto-rows: auto;
-        max-width: 480px;
-      }
-      .flow::after, .flow li:nth-child(5)::before, .flow li:nth-child(6)::before { display: none; }
-      .flow li:not(:last-child)::after {
-        content: ''; position: absolute; background-repeat: no-repeat; background-size: 100% 100%;
-        left: 22px; top: 100%; width: 12px; height: var(--gap-y); margin-top: 0;
-        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='28' viewBox='0 0 12 28' preserveAspectRatio='none'%3E%3Cpath d='M6 1V26' stroke='%2315202B' stroke-width='1.5'/%3E%3Cpath d='M1.5 21L6 26.5L10.5 21' fill='none' stroke='%2315202B' stroke-width='1.5'/%3E%3C/svg%3E");
-      }
-      .node { flex-direction: row; align-items: baseline; gap: 12px; padding: 12px 16px; }
-      .node-meta { text-align: right; margin-left: auto; white-space: nowrap; }
-    }
-
-    /* ============================================================
-       SECTIONS
-    ============================================================ */
-    .section { padding: 72px 0 88px; border-top: 1.5px solid var(--ink); }
-
-    .section-title {
-      font-size: var(--t-xl); font-weight: 800; font-variation-settings: 'wdth' 125;
-      line-height: 1.05; letter-spacing: -0.02em;
-      margin-bottom: 48px;
-    }
-
-    .split { display: grid; grid-template-columns: 240px 1fr; gap: 48px; }
-    .prose { max-width: 38em; }
-    .prose p + p { margin-top: 1em; }
-    .muted { color: var(--ink-2); }
-
-    @media (max-width: 800px) {
-      .split { grid-template-columns: 1fr; gap: 16px; }
-      .section { padding: 56px 0 64px; }
-      .section-title { font-size: var(--t-lg); margin-bottom: 32px; }
-    }
-
-    /* --- work ------------------------------------------------- */
-    .case { padding: 40px 0; border-top: 1px solid var(--rule); scroll-margin-top: calc(var(--nav-h) + 16px); }
-    .case:first-of-type { border-top: 0; padding-top: 0; }
-
-    .case-meta { color: var(--ink-2); font-size: 0.9375rem; line-height: 1.5; }
-    .case-meta strong { display: block; color: var(--ink); font-size: var(--t-base); font-weight: 700; }
-
-    .case h3 {
-      font-size: var(--t-md); font-weight: 700; font-variation-settings: 'wdth' 106;
-      line-height: 1.25; max-width: 28em; margin-bottom: 16px;
-      display: inline;
-      background: linear-gradient(var(--signal), var(--signal)) no-repeat left / 0% 100%;
-      transition: background-size .6s ease;
-      -webkit-box-decoration-break: clone; box-decoration-break: clone;
-    }
-    .case h3 + p { margin-top: 16px; }
-    .case.is-flagged h3 { background-size: 100% 100%; transition-duration: .35s; }
-
-    .metrics {
-      display: flex; flex-wrap: wrap; gap: 20px 48px;
-      margin-top: 28px;
-    }
-    .metrics div { display: flex; flex-direction: column-reverse; max-width: 13em; }
-    .metrics dd {
-      font-size: 2.25rem; font-weight: 700; font-variation-settings: 'wdth' 72;
-      line-height: 1; letter-spacing: -0.01em; font-variant-numeric: tabular-nums;
-    }
-    .metrics dt { margin-top: 6px; font-size: 0.875rem; color: var(--ink-2); line-height: 1.35; }
-
-    .stack { margin-top: 24px; font-size: 0.9375rem; color: var(--ink-2); max-width: 40em; }
-
-    /* --- lab -------------------------------------------------- */
-    .specs { display: grid; grid-template-columns: max-content 1fr; gap: 10px 24px; margin-top: 32px; max-width: 40em; }
-    .specs dt { font-weight: 700; }
-    .specs dd { color: var(--ink-2); }
-    @media (max-width: 520px) {
-      .specs { grid-template-columns: 1fr; gap: 2px; }
-      .specs dd { margin-bottom: 12px; }
-    }
-
-    /* --- teaching --------------------------------------------- */
-    .teach-block + .teach-block { margin-top: 48px; }
-    .teach-block h3 { font-size: var(--t-md); font-weight: 700; font-variation-settings: 'wdth' 106; line-height: 1.25; margin-bottom: 12px; }
-
-    .resources { margin-top: 20px; max-width: 40em; border-top: 1px solid var(--rule); }
-    .resources li { border-bottom: 1px solid var(--rule); }
-    .resources a {
-      display: grid; grid-template-columns: 1fr auto; gap: 4px 16px;
-      padding: 14px 0; text-decoration: none;
-    }
-    .resources a strong { font-weight: 700; }
-    .resources a span { color: var(--ink-2); grid-column: 1; font-size: 0.9375rem; }
-    .resources a em { font-style: normal; font-size: 0.875rem; color: var(--ink-2); grid-row: 1; grid-column: 2; }
-    .resources a:hover strong { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 0.2em; }
-
-    /* --- experience ------------------------------------------- */
-    .timeline li { padding: 24px 0; border-top: 1px solid var(--rule); }
-    .timeline li:first-child { border-top: 0; padding-top: 0; }
-    .timeline .years {
-      font-weight: 700; font-variation-settings: 'wdth' 72; font-size: var(--t-md);
-      line-height: 1.2; font-variant-numeric: tabular-nums;
-    }
-    .timeline h3 { font-size: var(--t-base); font-weight: 700; line-height: 1.4; }
-    .timeline .where { color: var(--ink-2); font-size: 0.9375rem; margin-bottom: 8px; }
-
-    /* --- skills ----------------------------------------------- */
-    .skills { display: grid; grid-template-columns: 240px 1fr; gap: 14px 48px; }
-    .skills dt { font-weight: 700; }
-    .skills dd { color: var(--ink-2); max-width: 40em; }
-    @media (max-width: 800px) {
-      .skills { grid-template-columns: 1fr; gap: 2px; }
-      .skills dd { margin-bottom: 16px; }
-    }
-
-    /* --- contact ---------------------------------------------- */
-    .email {
-      display: inline-block; margin-top: 28px;
-      font-size: clamp(1.5rem, 4.6vw, 3.25rem);
-      font-weight: 800; font-variation-settings: 'wdth' 112;
-      letter-spacing: -0.02em; line-height: 1.1;
-      text-decoration: none; overflow-wrap: anywhere;
-      background: linear-gradient(var(--signal), var(--signal)) no-repeat left bottom / 100% 0.28em;
-      transition: background-size .25s;
-    }
-    .email:hover { background-size: 100% 100%; }
-
-    .socials { display: flex; flex-wrap: wrap; gap: 12px 28px; margin-top: 32px; }
-
-    /* ============================================================
-       FOOTER
-    ============================================================ */
-    footer { border-top: 1.5px solid var(--ink); padding: 28px 0 40px; font-size: 0.9375rem; color: var(--ink-2); }
-    .footer-inner { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
-  </style>
+  <script defer src="https://cdn.jsdelivr.net/npm/lenis@1.1.14/dist/lenis.min.js"></script>
 </head>
 <body>
 
@@ -385,7 +60,7 @@
   <!-- ============================================================
        NAV
   ============================================================ -->
-  <header class="nav" id="nav">
+  <header class="nav" id="nav" data-theme="night">
     <div class="wrap nav-inner">
       <a href="#top" class="brand">Pushkar Kumar</a>
       <button class="nav-toggle" id="navToggle" aria-controls="navLinks" aria-expanded="false">Menu</button>
@@ -415,133 +90,204 @@
   <main id="top">
 
     <!-- ============================================================
-         HERO
+         THE FLOW: hero and work
+         A sticky stage (poster, WebGPU canvas, station labels) with the
+         copy scrolling over it. home/home.js turns scroll position into a
+         journey value from -1 (wide shot) through stations 0..9 to 10 (dawn).
     ============================================================ -->
-    <section class="hero">
-      <div class="wrap">
-        <div class="hero-head">
-          <div class="avatar">
-            <img src="public/pushkar-profile.jpg" alt="" loading="eager" onerror="this.remove()" />
+    <section class="flow-world" id="flow">
+
+      <div class="stage" id="stage">
+        <picture>
+          <source media="(max-width: 899.98px) and (orientation: portrait)" srcset="home/media/poster/hero-m.webp" />
+          <img class="stage-poster is-on" id="posterA" src="home/media/poster/hero.webp" alt="" decoding="async" fetchpriority="high" onerror="this.dataset.missing=1;this.hidden=true" />
+        </picture>
+        <img class="stage-poster" id="posterB" alt="" decoding="async" hidden />
+        <canvas id="world" aria-hidden="true"></canvas>
+        <div class="stage-scrim"></div>
+
+        <!-- Station names. home/world moves these (style.transform) and toggles .is-off. -->
+        <nav class="labels" id="labels" aria-label="Stations on the route">
+          <span class="w-label is-off" data-station="0"><span class="w-label__chip">Inbound stock</span></span>
+          <a class="w-label w-label--built is-off" data-station="1" href="#case-inventory"><span class="w-label__chip">Inventory allocation</span></a>
+          <span class="w-label is-off" data-station="2"><span class="w-label__chip">Fulfillment centers</span></span>
+          <span class="w-label is-off" data-station="3"><span class="w-label__chip">Checkout</span></span>
+          <a class="w-label w-label--built is-off" data-station="4" href="#case-fraud"><span class="w-label__chip">Fraud detection</span></a>
+          <a class="w-label w-label--built is-off" data-station="5" href="#case-logistics"><span class="w-label__chip">Carrier integrations</span></a>
+          <span class="w-label is-off" data-station="6"><span class="w-label__chip">Carriers</span></span>
+          <span class="w-label is-off" data-station="7"><span class="w-label__chip">Tracking scans</span></span>
+          <a class="w-label w-label--built is-off" data-station="8" href="#case-delay"><span class="w-label__chip">Delay detection</span></a>
+          <span class="w-label is-off" data-station="9"><span class="w-label__chip">Customer email</span></span>
+        </nav>
+      </div>
+
+      <div class="steps">
+
+        <!-- HERO -->
+        <header class="step step--hero" data-step="-1">
+          <div class="wrap">
+            <div class="hero-head">
+              <div class="avatar">
+                <img src="public/pushkar-profile.jpg" alt="" loading="eager" onerror="this.remove()" />
+              </div>
+              <h1>Pushkar Kumar</h1>
+            </div>
+
+            <p class="lede">
+              I build the backend systems that move packages and money. I'm a senior software engineer at ByteDance on TikTok Shop logistics, after eight years at Amazon. I live in Seattle.
+            </p>
+            <p class="lede">
+              I also teach system design on <a href="https://www.youtube.com/@PushkarKumar" target="_blank" rel="noopener">YouTube</a> and run a three-GPU lab at home for local models.
+            </p>
+
+            <p class="hero-key">
+              <span class="key-swatch" aria-hidden="true"></span>
+              One package's trip from port to doorstep. The yellow stops are systems I designed and built at Amazon and ByteDance. Scroll to follow it, or <a href="#experience">skip to the résumé</a>.
+            </p>
+
+            <ul class="print-contact">
+              <li>pushkarkumar1005@gmail.com</li>
+              <li>linkedin.com/in/pushkar1005</li>
+              <li>github.com/pushkarkumar-dev</li>
+              <li>youtube.com/@PushkarKumar</li>
+              <li>Seattle</li>
+            </ul>
           </div>
-          <h1>Pushkar Kumar</h1>
+        </header>
+
+        <!-- WORK: in the order a package meets each system -->
+        <div class="work" id="work">
+          <div class="wrap work-head">
+            <h2 class="work-title">Work</h2>
+            <p class="work-note">Four systems, in the order a package meets them.</p>
+          </div>
+
+          <div class="step step--pass" data-step="0">
+            <div class="wrap"><p class="pass-card"><strong>Inbound stock</strong><span>arrives at a port</span></p></div>
+          </div>
+
+          <article class="step step--case case" id="case-inventory" data-step="1" tabindex="0" aria-labelledby="case-inventory-title">
+            <div class="case-pin">
+              <div class="wrap">
+                <div class="panel">
+                  <div class="case-meta">
+                    <strong>Amazon</strong>
+                    <span class="case-years">2020 to 2022</span>
+                    <span class="case-team">Supply Chain Optimization Technologies</span>
+                    <span class="case-role">SDE</span>
+                  </div>
+                  <h3 id="case-inventory-title">Global inventory allocation for Amazon's supply chain</h3>
+                  <p class="prose">
+                    When international shipments reach a port, this system decides how the inventory fans out to the fulfillment centers downstream. I designed and built it to be highly available at Amazon's scale. The work spanned 5 partner teams, and I shaped their architectures so the whole pipeline could scale end to end.
+                  </p>
+                  <dl class="metrics">
+                    <div><dt>partner teams aligned</dt><dd>5</dd></div>
+                  </dl>
+                  <p class="stack">Java, AWS Step Functions, DynamoDB, EC2, S3, SQS and SNS.</p>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <div class="step step--pass" data-step="2">
+            <div class="wrap"><p class="pass-card"><strong>Fulfillment centers</strong><span>stock is shelved</span></p></div>
+          </div>
+
+          <div class="step step--pass" data-step="3">
+            <div class="wrap"><p class="pass-card"><strong>Checkout</strong><span>a buyer pays</span></p></div>
+          </div>
+
+          <article class="step step--case case" id="case-fraud" data-step="4" tabindex="0" aria-labelledby="case-fraud-title">
+            <div class="case-pin">
+              <div class="wrap">
+                <div class="panel">
+                  <div class="case-meta">
+                    <strong>Amazon</strong>
+                    <span class="case-years">2022 to 2024</span>
+                    <span class="case-team">Business Payments</span>
+                    <span class="case-role">SDE II</span>
+                  </div>
+                  <h3 id="case-fraud-title">Real-time fraud detection for Amazon Business Payments</h3>
+                  <p class="prose">
+                    I led a team of 4 engineers building a real-time fraud detection system from scratch. I owned the architecture, database schema and third-party integrations, and worked with research scientists to run their ML models for live inference. It shipped to production and now safeguards Amazon Business against millions in fraud each month.
+                  </p>
+                  <dl class="metrics">
+                    <div><dt>fraud exposure protected in 2022</dt><dd>$600M+</dd></div>
+                    <div><dt>infrastructure cost saved</dt><dd>$500K+</dd></div>
+                    <div><dt>engineers led</dt><dd>4</dd></div>
+                  </dl>
+                  <p class="stack">Java, TypeScript, DynamoDB, SageMaker, Lambda, ECS, SNS and SQS, MemoryDB.</p>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="step step--case case" id="case-logistics" data-step="5" tabindex="0" aria-labelledby="case-logistics-title">
+            <div class="case-pin">
+              <div class="wrap">
+                <div class="panel">
+                  <div class="case-meta">
+                    <strong>ByteDance</strong>
+                    <span class="case-years">2024 to now</span>
+                    <span class="case-team">TikTok Shop</span>
+                    <span class="case-role">Senior software engineer</span>
+                  </div>
+                  <h3 id="case-logistics-title">Logistics integration platform for TikTok Shop</h3>
+                  <p class="prose">
+                    I lead a team of 7 engineers building the logistics integrations behind TikTok Shop's US shipping: labels, cancellations, rates, real-time tracking and customer returns. I designed a generic integration interface that cut carrier onboarding from weeks to days, and built the allocation engine that picks the carrier for every return.
+                  </p>
+                  <dl class="metrics">
+                    <div><dt>carrier integrations in 12 months</dt><dd>2 → 15+</dd></div>
+                    <div><dt>real-time tracking coverage</dt><dd>20% → 99%</dd></div>
+                    <div><dt>proof-of-delivery coverage</dt><dd>30% → 97%</dd></div>
+                    <div><dt>return shipping cost</dt><dd>−14%</dd></div>
+                  </dl>
+                  <p class="stack">Go, Java, microservices, REST APIs.</p>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <div class="step step--pass" data-step="6">
+            <div class="wrap"><p class="pass-card"><strong>Carriers</strong><span>15+ partners</span></p></div>
+          </div>
+
+          <div class="step step--pass" data-step="7">
+            <div class="wrap"><p class="pass-card"><strong>Tracking scans</strong><span>package in transit</span></p></div>
+          </div>
+
+          <article class="step step--case case" id="case-delay" data-step="8" tabindex="0" aria-labelledby="case-delay-title">
+            <div class="case-pin">
+              <div class="wrap">
+                <div class="panel">
+                  <div class="case-meta">
+                    <strong>Amazon</strong>
+                    <span class="case-years">2016 to 2019</span>
+                    <span class="case-team">Core Transportation</span>
+                    <span class="case-role">SDE, founding engineer</span>
+                  </div>
+                  <h3 id="case-delay-title">Proactive delivery delay detection</h3>
+                  <p class="prose">
+                    If you've ever had a “your package is delayed” email from Amazon, this is the system that noticed. I designed and built it from scratch: a NoSQL schema taking billions of reads and writes a day, and an async framework that turns millions of package signals into delay predictions within minutes. Along the way I moved 26 legacy SQL tables off the critical path. It started as a one-person project and grew into a team of 6.
+                  </p>
+                  <dl class="metrics">
+                    <div><dt>reads and writes per day</dt><dd>10⁹+</dd></div>
+                    <div><dt>legacy SQL tables retired</dt><dd>26</dd></div>
+                    <div><dt>engineers on the team</dt><dd>1 → 6</dd></div>
+                  </dl>
+                  <p class="stack">Java, Google Guice, DynamoDB, SQS and SNS, EC2, S3, trie-based caching.</p>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <div class="step step--pass" data-step="9">
+            <div class="wrap"><p class="pass-card"><strong>Customer email</strong><span>“Your package is delayed”</span></p></div>
+          </div>
         </div>
 
-        <p class="lede">
-          I build the backend systems that move packages and money. I'm a senior software engineer at ByteDance on TikTok Shop logistics, after eight years at Amazon. I live in Seattle.
-        </p>
-        <p class="lede">
-          I also teach system design on <a href="https://www.youtube.com/@PushkarKumar" target="_blank" rel="noopener">YouTube</a> and run a three-GPU lab at home for local models.
-        </p>
-
-        <figure class="flow-figure">
-          <figcaption>
-            One package's trip from port to doorstep. The yellow steps are systems I designed and built at Amazon and ByteDance. Select one to read how it works.
-          </figcaption>
-          <ol class="flow">
-            <li style="--i:0"><span class="node"><span class="node-name">Inbound stock</span><span class="node-meta">arrives at a port</span></span></li>
-            <li style="--i:1"><a class="node node--built" href="#case-inventory"><span class="node-name">Inventory allocation</span><span class="node-meta">Amazon, 2020–22</span></a></li>
-            <li style="--i:2"><span class="node"><span class="node-name">Fulfillment centers</span><span class="node-meta">stock is shelved</span></span></li>
-            <li style="--i:3"><span class="node"><span class="node-name">Checkout</span><span class="node-meta">a buyer pays</span></span></li>
-            <li style="--i:4"><a class="node node--built" href="#case-fraud"><span class="node-name">Fraud detection</span><span class="node-meta">Amazon, 2022–24</span></a></li>
-            <li style="--i:5"><a class="node node--built" href="#case-logistics"><span class="node-name">Carrier integrations</span><span class="node-meta">TikTok Shop, 2024–now</span></a></li>
-            <li style="--i:6"><span class="node"><span class="node-name">Carriers</span><span class="node-meta">15+ partners</span></span></li>
-            <li style="--i:7"><span class="node"><span class="node-name">Tracking scans</span><span class="node-meta">package in transit</span></span></li>
-            <li style="--i:8"><a class="node node--built" href="#case-delay"><span class="node-name">Delay detection</span><span class="node-meta">Amazon, 2016–19</span></a></li>
-            <li style="--i:9"><span class="node"><span class="node-name">Customer email</span><span class="node-meta">“Your package is delayed”</span></span></li>
-          </ol>
-        </figure>
-      </div>
-    </section>
-
-    <!-- ============================================================
-         WORK
-    ============================================================ -->
-    <section class="section" id="work">
-      <div class="wrap">
-        <h2 class="section-title">Work</h2>
-
-        <article class="case split" id="case-logistics">
-          <div class="case-meta">
-            <strong>ByteDance</strong>
-            TikTok Shop<br />
-            2024 to now<br />
-            Senior software engineer
-          </div>
-          <div class="case-body">
-            <h3>Logistics integration platform for TikTok Shop</h3>
-            <p class="prose">
-              I lead a team of 7 engineers building the logistics integrations behind TikTok Shop's US shipping: labels, cancellations, rates, real-time tracking and customer returns. I designed a generic integration interface that cut carrier onboarding from weeks to days, and built the allocation engine that picks the carrier for every return.
-            </p>
-            <dl class="metrics">
-              <div><dt>carrier integrations in 12 months</dt><dd>2 → 15+</dd></div>
-              <div><dt>real-time tracking coverage</dt><dd>20% → 99%</dd></div>
-              <div><dt>proof-of-delivery coverage</dt><dd>30% → 97%</dd></div>
-              <div><dt>return shipping cost</dt><dd>−14%</dd></div>
-            </dl>
-            <p class="stack">Go, Java, microservices, REST APIs.</p>
-          </div>
-        </article>
-
-        <article class="case split" id="case-fraud">
-          <div class="case-meta">
-            <strong>Amazon</strong>
-            Business Payments<br />
-            2022 to 2024<br />
-            SDE II
-          </div>
-          <div class="case-body">
-            <h3>Real-time fraud detection for Amazon Business Payments</h3>
-            <p class="prose">
-              I led a team of 4 engineers building a real-time fraud detection system from scratch. I owned the architecture, database schema and third-party integrations, and worked with research scientists to run their ML models for live inference. It shipped to production and now safeguards Amazon Business against millions in fraud each month.
-            </p>
-            <dl class="metrics">
-              <div><dt>fraud exposure protected in 2022</dt><dd>$600M+</dd></div>
-              <div><dt>infrastructure cost saved</dt><dd>$500K+</dd></div>
-              <div><dt>engineers led</dt><dd>4</dd></div>
-            </dl>
-            <p class="stack">Java, TypeScript, DynamoDB, SageMaker, Lambda, ECS, SNS and SQS, MemoryDB.</p>
-          </div>
-        </article>
-
-        <article class="case split" id="case-inventory">
-          <div class="case-meta">
-            <strong>Amazon</strong>
-            Supply Chain Optimization Technologies<br />
-            2020 to 2022<br />
-            SDE
-          </div>
-          <div class="case-body">
-            <h3>Global inventory allocation for Amazon's supply chain</h3>
-            <p class="prose">
-              When international shipments reach a port, this system decides how the inventory fans out to the fulfillment centers downstream. I designed and built it to be highly available at Amazon's scale. The work spanned 5 partner teams, and I shaped their architectures so the whole pipeline could scale end to end.
-            </p>
-            <dl class="metrics">
-              <div><dt>partner teams aligned</dt><dd>5</dd></div>
-            </dl>
-            <p class="stack">Java, AWS Step Functions, DynamoDB, EC2, S3, SQS and SNS.</p>
-          </div>
-        </article>
-
-        <article class="case split" id="case-delay">
-          <div class="case-meta">
-            <strong>Amazon</strong>
-            Core Transportation<br />
-            2016 to 2019<br />
-            SDE, founding engineer
-          </div>
-          <div class="case-body">
-            <h3>Proactive delivery delay detection</h3>
-            <p class="prose">
-              If you've ever had a “your package is delayed” email from Amazon, this is the system that noticed. I designed and built it from scratch: a NoSQL schema taking billions of reads and writes a day, and an async framework that turns millions of package signals into delay predictions within minutes. Along the way I moved 26 legacy SQL tables off the critical path. It started as a one-person project and grew into a team of 6.
-            </p>
-            <dl class="metrics">
-              <div><dt>reads and writes per day</dt><dd>10⁹+</dd></div>
-              <div><dt>legacy SQL tables retired</dt><dd>26</dd></div>
-              <div><dt>engineers on the team</dt><dd>1 → 6</dd></div>
-            </dl>
-            <p class="stack">Java, Google Guice, DynamoDB, SQS and SNS, EC2, S3, trie-based caching.</p>
-          </div>
-        </article>
+        <!-- Breathing room while the world turns to day -->
+        <div class="step step--finale" data-step="10" aria-hidden="true"></div>
       </div>
     </section>
 
@@ -551,9 +297,13 @@
     <section class="section" id="lab">
       <div class="wrap">
         <h2 class="section-title">Home lab</h2>
-        <div class="split">
-          <p class="muted">Where I try things before I teach or ship them.</p>
-          <div>
+
+        <!-- The rig: a Blender sequence scrubbed by scroll (home/media/rig).
+             Switched off until the frames are rendered: to turn it on, render them with
+             tools/rig/build_rig.py, then change this line to class="rig rig--live" with no data-rig. -->
+        <div class="rig" id="rig" data-rig="off">
+          <div class="rig-copy">
+            <p class="muted rig-kicker">Where I try things before I teach or ship them.</p>
             <div class="prose">
               <p>
                 I run three RTX 5090s at home. They host the Qwen models locally, LangChain pipelines, real-time speech-to-text and text-to-speech, and ComfyUI workflows for image and video generation.
@@ -569,6 +319,101 @@
               <dt>Speech</dt><dd>Real-time speech-to-text and text-to-speech</dd>
             </dl>
           </div>
+
+          <div class="rig-track" id="rigTrack">
+            <figure class="rig-media">
+              <div class="rig-frame" id="rigFrame">
+                <canvas id="rigCanvas" aria-hidden="true"></canvas>
+                <img class="rig-poster" id="rigPoster" alt="An exploded view of the three-GPU rig: three graphics cards lifted off an open frame, with the power supply and motherboard below." hidden />
+                <ul class="rig-callouts" id="rigCallouts" aria-hidden="true">
+                  <li data-anchor="gpu1"><span>RTX 5090, 32 GB</span></li>
+                  <li data-anchor="gpu2"><span>RTX 5090, 32 GB</span></li>
+                  <li data-anchor="gpu3"><span>RTX 5090, 32 GB</span></li>
+                  <li data-anchor="psu"><span>Power supply</span></li>
+                  <li data-anchor="board"><span>Motherboard</span></li>
+                </ul>
+              </div>
+            </figure>
+          </div>
+        </div>
+
+        <!-- What runs on it -->
+        <div class="runs">
+          <h3 class="sub-title" id="runsTitle">What runs on it</h3>
+          <p class="prose" id="runsNote">
+            The models run behind one gateway that queues jobs across the three GPUs and exposes more than 100 workflows to coding agents over MCP.
+          </p>
+
+          <!-- The sentence above as a picture: who calls, what queues, what runs. Every word in it is
+               from this section. The spans marked aria-hidden are the wires and the moving jobs;
+               jobs move only while the figure is on screen (home.js adds .is-live). -->
+          <figure class="gw" id="gw" aria-labelledby="runsTitle" aria-describedby="runsNote">
+            <ol class="gw-flow" role="list">
+              <li class="gw-step gw-step--agents">
+                <div class="gw-node">
+                  <span class="gw-name">Coding agents</span>
+                  <span class="gw-meta">over MCP</span>
+                </div>
+                <span class="gw-wire gw-wire--in" aria-hidden="true"></span>
+              </li>
+              <li class="gw-step gw-step--gateway">
+                <div class="gw-node gw-node--built">
+                  <span class="gw-name">Gateway</span>
+                  <span class="gw-queue" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+                  <span class="gw-meta">queues jobs across the three GPUs</span>
+                </div>
+                <span class="gw-wire gw-wire--fan" aria-hidden="true"><i></i><i></i><i></i><b></b><b></b><b></b></span>
+              </li>
+              <li class="gw-step gw-step--gpus">
+                <ul class="gw-gpus" role="list">
+                  <li class="gw-node"><span class="gw-name">RTX 5090</span> <span class="gw-meta">32 GB</span></li>
+                  <li class="gw-node"><span class="gw-name">RTX 5090</span> <span class="gw-meta">32 GB</span></li>
+                  <li class="gw-node"><span class="gw-name">RTX 5090</span> <span class="gw-meta">32 GB</span></li>
+                </ul>
+                <span class="gw-wire gw-wire--join" aria-hidden="true"><i></i><i></i><i></i></span>
+              </li>
+              <li class="gw-step gw-step--out">
+                <div class="gw-group">
+                  <span class="gw-meta">more than 100 workflows</span>
+                  <ul class="gw-families" role="list">
+                    <li>Images</li>
+                    <li>Video</li>
+                    <li>Speech</li>
+                    <li>Music</li>
+                    <li>3D</li>
+                    <li>Checks</li>
+                  </ul>
+                </div>
+              </li>
+            </ol>
+          </figure>
+
+          <dl class="skills">
+            <dt>Images</dt><dd>Text to image, editing with up to eight reference images, layer splitting, pose and depth control, upscaling.</dd>
+            <dt>Video</dt><dd>Text and image to video with sound, first-and-last-frame shots, motion transfer from a driving video, lip sync, character replacement, upscaling.</dd>
+            <dt>Speech</dt><dd>Cloned and designed voices in English and Hindi, and transcription.</dd>
+            <dt>Music</dt><dd>Songs with vocals, instrumentals, covers, stems, and hum-to-song.</dd>
+            <dt>3D</dt><dd>Meshes and Gaussian splats from a single image, and retexturing.</dd>
+            <dt>Checks</dt><dd>A vision model describes and verifies results, so an agent can check its own output.</dd>
+          </dl>
+        </div>
+
+      </div>
+
+      <!-- The film: generated in the lab (home/media/film). A night band from edge to edge, outside
+           .wrap, and the last thing in #lab. Shown only when its manifest loads. -->
+      <div class="film" id="film">
+        <div class="film-inner">
+          <div class="film-head">
+            <h3 class="sub-title film-title">The same trip, generated</h3>
+            <button type="button" class="btn film-sound" id="filmSound" aria-pressed="false" hidden>Sound on</button>
+          </div>
+          <div class="film-frame">
+            <video id="filmVideo" muted playsinline loop preload="none" aria-describedby="filmCaption"></video>
+          </div>
+          <!-- the filmstrip: home.js adds one button per shot in the manifest -->
+          <ol class="film-shots" id="filmShots" aria-label="Shots"></ol>
+          <p class="film-caption" id="filmCaption"></p>
         </div>
       </div>
     </section>
@@ -579,33 +424,44 @@
     <section class="section" id="teaching">
       <div class="wrap">
         <h2 class="section-title">Teaching</h2>
-        <div class="split">
-          <p class="muted">For engineers preparing for interviews or a bigger scope.</p>
-          <div>
-            <div class="teach-block">
-              <h3><a href="https://www.youtube.com/@PushkarKumar" target="_blank" rel="noopener">YouTube: @PushkarKumar</a></h3>
-              <p class="prose">
-                Tutorials, mock interviews and deep dives on distributed systems, scalable architecture and, more and more, AI infrastructure. Thousands of developers have used the channel to prepare for roles at top tech companies.
-              </p>
-            </div>
+        <p class="muted teach-kicker">For engineers preparing for interviews or a bigger scope.</p>
 
-            <div class="teach-block">
-              <h3>Mentorship</h3>
-              <p class="prose">
-                I mentor engineers one-on-one on career growth, interview prep and taking on bigger problems, both on my own teams and outside them. It's by referral; <a href="#contact">email me</a> if you'd like to talk.
-              </p>
-            </div>
+        <!-- two rows of heading and text, YouTube first and larger -->
+        <div class="teach-block teach-row teach-row--lead">
+          <h3><a href="https://www.youtube.com/@PushkarKumar" target="_blank" rel="noopener">YouTube: @PushkarKumar</a></h3>
+          <p class="prose">
+            Tutorials, mock interviews and deep dives on distributed systems, scalable architecture and, more and more, AI infrastructure. Thousands of developers have used the channel to prepare for roles at top tech companies.
+          </p>
+        </div>
 
-            <div class="teach-block">
-              <h3>Free study material</h3>
-              <ul class="resources">
-                <li><a href="dsa.html"><strong>DSA revision</strong><span>150 interview problems grouped by pattern, with search and animations.</span></a></li>
-                <li><a href="system-design/"><strong>System design</strong><span>System design interview questions worked through, with Java and Spring Boot code.</span></a></li>
-                <li><a href="https://pushkarkumar-dev.github.io/system-design-labs/" target="_blank" rel="noopener"><strong>Build labs</strong><span>60 labs where you build foundational systems from scratch, with real benchmarks.</span><em>external</em></a></li>
-                <li><a href="https://pushkarkumar-dev.github.io/ComputerConceptVisualization/" target="_blank" rel="noopener"><strong>Concept visualizations</strong><span>Interactive cards on distributed systems, storage, networking and ML systems.</span><em>external</em></a></li>
-              </ul>
-            </div>
-          </div>
+        <div class="teach-block teach-row">
+          <h3>Mentorship</h3>
+          <p class="prose">
+            I mentor engineers one-on-one on career growth, interview prep and taking on bigger problems, both on my own teams and outside them. It's by referral; <a href="#contact">email me</a> if you'd like to talk.
+          </p>
+        </div>
+
+        <!-- the four study pages, each card one link: its screenshot (home/media/sites), then title and description -->
+        <div class="teach-block teach-material">
+          <h3>Free study material</h3>
+          <ul class="resources">
+            <li><a href="dsa.html">
+              <img class="res-thumb" src="home/media/sites/dsa.webp" alt="The DSA revision page: a search box, pattern filters and a list of interview problems." width="960" height="600" loading="lazy" decoding="async" onerror="this.remove()" />
+              <span class="res-text"><strong>DSA revision</strong><span>150 interview problems grouped by pattern, with search and animations.</span></span>
+            </a></li>
+            <li><a href="system-design/">
+              <img class="res-thumb" src="home/media/sites/system-design.webp" alt="The system design interview prep page: question counts, with topic and level filters." width="960" height="600" loading="lazy" decoding="async" onerror="this.remove()" />
+              <span class="res-text"><strong>System design</strong><span>System design interview questions worked through, with Java and Spring Boot code.</span></span>
+            </a></li>
+            <li><a href="https://pushkarkumar-dev.github.io/system-design-labs/" target="_blank" rel="noopener">
+              <img class="res-thumb" src="home/media/sites/build-labs.webp" alt="The Build labs home page, with a terminal running a benchmark." width="960" height="600" loading="lazy" decoding="async" onerror="this.remove()" />
+              <span class="res-text"><strong>Build labs</strong><span>60 labs where you build foundational systems from scratch, with real benchmarks.</span><em>external</em></span>
+            </a></li>
+            <li><a href="https://pushkarkumar-dev.github.io/ComputerConceptVisualization/" target="_blank" rel="noopener">
+              <img class="res-thumb" src="home/media/sites/concepts.webp" alt="The Concept visualizations page: a catalog of cards with topic filters." width="960" height="600" loading="lazy" decoding="async" onerror="this.remove()" />
+              <span class="res-text"><strong>Concept visualizations</strong><span>Interactive cards on distributed systems, storage, networking and ML systems.</span><em>external</em></span>
+            </a></li>
+          </ul>
         </div>
       </div>
     </section>
@@ -615,41 +471,46 @@
     ============================================================ -->
     <section class="section" id="experience">
       <div class="wrap">
-        <h2 class="section-title">Experience</h2>
+        <div class="section-head">
+          <h2 class="section-title">Experience</h2>
+          <button type="button" class="btn" id="printBtn">Print résumé</button>
+        </div>
         <ol class="timeline">
-          <li class="split">
+          <!-- A stop on the route per entry. stop--built: a role where he built one of the four
+               systems above (yellow node, heading links to that case study). -->
+          <li class="split stop stop--built">
             <div class="years">2024–now</div>
             <div>
-              <h3>Senior software engineer, ByteDance</h3>
+              <h3><a href="#case-logistics">Senior software engineer, ByteDance</a></h3>
               <p class="where">TikTok Shop logistics, Seattle</p>
               <p class="prose">Leading engineers on TikTok Shop's logistics integration platform: shipping rates, label generation, real-time tracking and returns allocation. Took carrier integrations from 2 to 15+ in a year.</p>
             </div>
           </li>
-          <li class="split">
+          <li class="split stop stop--built">
             <div class="years">2022–24</div>
             <div>
-              <h3>SDE II, Amazon</h3>
+              <h3><a href="#case-fraud">SDE II, Amazon</a></h3>
               <p class="where">Amazon Business Payments, Seattle</p>
               <p class="prose">Led a team of 4 building real-time fraud detection that protected $600M+ in exposure. Owned the architecture, schema design and ML inference integration.</p>
             </div>
           </li>
-          <li class="split">
+          <li class="split stop stop--built">
             <div class="years">2020–22</div>
             <div>
-              <h3>SDE, Amazon</h3>
+              <h3><a href="#case-inventory">SDE, Amazon</a></h3>
               <p class="where">Supply Chain Optimization Technologies, Seattle</p>
               <p class="prose">Designed the global inventory allocation pipeline that decides how international shipments fan out to fulfillment centers, working across 5 partner teams.</p>
             </div>
           </li>
-          <li class="split">
+          <li class="split stop stop--built">
             <div class="years">2016–19</div>
             <div>
-              <h3>SDE, Amazon</h3>
+              <h3><a href="#case-delay">SDE, Amazon</a></h3>
               <p class="where">Core Transportation, Hyderabad</p>
               <p class="prose">Founding engineer on proactive delay detection. The system handles billions of events a day and grew from a one-person project into a team of 6.</p>
             </div>
           </li>
-          <li class="split">
+          <li class="split stop">
             <div class="years">2012–16</div>
             <div>
               <h3>B.Tech in Computer Engineering, Delhi Technological University</h3>
@@ -687,7 +548,7 @@
         <p class="prose">
           I'm happy to hear from engineers, people building with AI, and creators. If my videos helped you, tell me. If you're hiring for hard problems at scale, let's talk.
         </p>
-        <a class="email" href="mailto:pushkarkumar1005@gmail.com">pushkarkumar1005@gmail.com</a>
+        <a class="email" href="mailto:pushkarkumar1005@gmail.com"><span>pushkarkumar1005<wbr>@gmail.com</span></a>
         <ul class="socials">
           <li><a href="https://www.linkedin.com/in/pushkar1005" target="_blank" rel="noopener">LinkedIn</a></li>
           <li><a href="https://www.youtube.com/@PushkarKumar" target="_blank" rel="noopener">YouTube</a></li>
@@ -703,96 +564,16 @@
        FOOTER
   ============================================================ -->
   <footer>
-    <div class="wrap footer-inner">
-      <span>© <span id="year"></span> Pushkar Kumar. Hosted on GitHub Pages.</span>
-      <a href="#top">Back to top</a>
+    <div class="wrap">
+      <p class="colophon">This page: three.js on WebGPU with a WebGL 2 fallback, and a film generated in the home lab. No framework, no build step.</p>
+      <div class="footer-inner">
+        <span>© <span id="year"></span> Pushkar Kumar. Hosted on GitHub Pages.</span>
+        <a href="#top">Back to top</a>
+      </div>
     </div>
   </footer>
 
-  <script>
-    document.getElementById('year').textContent = new Date().getFullYear();
-
-    const nav       = document.getElementById('nav');
-    const navToggle = document.getElementById('navToggle');
-    const navLinks  = document.getElementById('navLinks');
-    const reduced   = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-    // ============================================================
-    // MOBILE NAV
-    // ============================================================
-    const closeMenu = () => {
-      navLinks.classList.remove('open');
-      navToggle.setAttribute('aria-expanded', 'false');
-      navToggle.textContent = 'Menu';
-    };
-    navToggle.addEventListener('click', () => {
-      const open = navLinks.classList.toggle('open');
-      navToggle.setAttribute('aria-expanded', String(open));
-      navToggle.textContent = open ? 'Close' : 'Menu';
-    });
-
-    // ============================================================
-    // LEARN DROPDOWN
-    // ============================================================
-    const learnDropdown = document.getElementById('learnDropdown');
-    if (learnDropdown) {
-      const trigger = learnDropdown.querySelector('.nav-dropdown__trigger');
-      const setOpen = (open) => {
-        learnDropdown.classList.toggle('open', open);
-        trigger.setAttribute('aria-expanded', String(open));
-      };
-      trigger.addEventListener('click', (e) => { e.stopPropagation(); setOpen(!learnDropdown.classList.contains('open')); });
-      document.addEventListener('click', () => setOpen(false));
-      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setOpen(false); });
-    }
-
-    // ============================================================
-    // NAV RULE ON SCROLL
-    // ============================================================
-    const setScrolled = (y) => nav.classList.toggle('scrolled', y > 8);
-
-    // ============================================================
-    // SCROLLING + ANCHORS
-    // Clicking a step in the flow briefly highlights the case it opens.
-    // ============================================================
-    let lenis = null;
-    if (!reduced) {
-      lenis = new Lenis({ lerp: 0.1, smoothWheel: true });
-      (function raf(time) { lenis.raf(time); requestAnimationFrame(raf); })(performance.now());
-      lenis.on('scroll', ({ scroll }) => setScrolled(scroll));
-    } else {
-      window.addEventListener('scroll', () => setScrolled(window.scrollY), { passive: true });
-    }
-    setScrolled(window.scrollY);
-
-    const flag = (el) => {
-      if (!el.classList.contains('case')) return;
-      el.classList.add('is-flagged');
-      setTimeout(() => el.classList.remove('is-flagged'), 1800);
-    };
-
-    document.querySelectorAll('a[href^="#"]').forEach((a) => {
-      a.addEventListener('click', (e) => {
-        const id = a.getAttribute('href');
-        if (id.length < 2) return;
-        const target = document.querySelector(id);
-        if (!target) return;
-        e.preventDefault();
-        closeMenu();
-        const offset = -(nav.offsetHeight + 16);
-        if (lenis) {
-          lenis.scrollTo(target, { offset, duration: 1.2, onComplete: () => flag(target) });
-        } else {
-          window.scrollTo({ top: target.getBoundingClientRect().top + window.scrollY + offset });
-          flag(target);
-        }
-        history.replaceState(null, '', id);
-        if (id === '#top') return;
-        target.setAttribute('tabindex', '-1');
-        target.focus({ preventScroll: true });
-      });
-    });
-  </script>
+  <script type="module" src="home/home.js"></script>
 
 </body>
 </html>

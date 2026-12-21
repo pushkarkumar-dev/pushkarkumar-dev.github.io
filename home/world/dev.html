@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>Flow world: dev harness</title>
+  <!--
+    Not linked from the site. Shows the world on its own, for building and checking stations.
+      ?t=4          frame station 4 (-1 = wide shot, 10 = wide shot by day); default -1
+      ?dawn=1       force day (0..1), whatever the journey says
+      ?time=12.5    freeze the clock at this second (repeatable screenshots)
+      ?quality=high|balanced|fast     ?webgl=1 forces the WebGL 2 backend
+      ?focus=0.68,0.5                 where the subject sits on screen
+      ?labels=0     hide the HTML labels
+      ?hud=0        hide the status line (for captures)
+      ?only=fraud   build only that station (the others are left out), to count its draw calls
+    Keys: left/right move the journey by one station, d toggles day.
+  -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.webgpu.min.js",
+      "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.webgpu.min.js",
+      "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.tsl.min.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.0/examples/jsm/"
+    }
+  }
+  </script>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0B1118; overflow: hidden; font-family: system-ui, sans-serif; }
+    canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+    .labels { position: fixed; inset: 0; pointer-events: none; }
+    .w-label { position: absolute; left: 0; top: 0; padding: 5px 10px; font-size: 13px; font-weight: 600; white-space: nowrap;
+      color: #ECEEEF; background: rgba(17, 27, 38, .86); border-radius: 3px; translate: -50% -100%; }
+    .w-label--built { color: #15202B; background: #FFC628; }
+    .w-label.is-off { display: none; }
+    #hud { position: fixed; left: 10px; bottom: 10px; color: #9AA6B2; font-size: 12px; background: rgba(11, 17, 24, .7); padding: 4px 8px; }
+  </style>
+</head>
+<body>
+  <canvas id="world"></canvas>
+  <div class="labels" id="labels"></div>
+  <div id="hud"></div>
+  <script type="module">
+    import { createWorld } from './index.js';
+    import { STATIONS } from './route.js';
+
+    const q = new URLSearchParams(location.search);
+    const labels = document.getElementById('labels');
+    if (q.get('labels') !== '0') {
+      STATIONS.forEach((s, i) => {
+        const el = document.createElement('span');
+        el.className = 'w-label is-off' + (s.built ? ' w-label--built' : '');
+        el.dataset.station = i;
+        el.textContent = s.name;
+        labels.appendChild(el);
+      });
+    }
+    let t = q.has('t') ? Number(q.get('t')) : -1;
+    const frozen = q.has('time');
+    const world = await createWorld({
+      canvas: document.getElementById('world'),
+      labels: labels.children,
+      reducedMotion: frozen,
+      quality: q.get('quality') || 'auto',
+      forceWebGL: q.get('webgl') === '1',
+      t,
+      time: frozen ? Number(q.get('time')) : undefined,
+      dawn: q.has('dawn') ? Number(q.get('dawn')) : undefined,
+      only: q.get('only') || undefined,
+    });
+    if (q.has('focus')) { const [fx, fy] = q.get('focus').split(',').map(Number); world.setFocus(fx, fy); }
+    const hud = document.getElementById('hud');
+    if (q.get('hud') === '0') hud.hidden = true;
+    const show = () => { hud.textContent = `t ${t}  ${world.backend}  ${world.quality}`; };
+    show();
+    addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight') t = Math.min(10, Math.floor(t) + 1);
+      else if (e.key === 'ArrowLeft') t = Math.max(-1, Math.ceil(t) - 1);
+      else return;
+      world.setJourney(t); show();
+    });
+  </script>
+</body>
+</html>
