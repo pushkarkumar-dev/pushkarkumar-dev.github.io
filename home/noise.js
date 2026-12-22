@@ -10,7 +10,8 @@
 // A picture can also be live (home/live): its scene draws moving things into
 // the picture and light over it. This shader then turns the picture a little
 // in 3D with the pointer (from its depth map) and lets the light fall on
-// whatever is near it. It draws only while the stage is on screen.
+// whatever is near it. It draws only while the stage is on screen. He blinks now and
+// then (live/eyes.js).
 //
 //   const stage = createNoise(canvas, urls, faces)
 //   stage.set(i, s)      picture i at noise level s (0 clean, 1 pure noise)
@@ -136,7 +137,8 @@ export function createNoise(canvas, urls, faces) {      // faces: [x in the pict
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([11, 17, 24, 255]));
     pics.forEach((p) => { p.tex = null; p.scene = null; if (p.img) upload(p); });
-    room = null;
+    room = null; eyes = null;
+    import('./live/eyes.js').then((m) => m.createEyes(gl)).then((e) => { eyes = e; draw(); }, (err) => console.warn('no blinking:', err.message));
     pics.forEach((p, i) => { if (p.make) wake(i); });
   }
   function upload(p) {
@@ -150,7 +152,7 @@ export function createNoise(canvas, urls, faces) {      // faces: [x in the pict
   }
 
   // the two drawings a live scene makes, in the picture's own pixels: the picture with its moving things, and the light
-  let room = null;
+  let room = null, eyes = null;
   function makeRoom() {
     const target = (depth) => {
       const t = gl.createTexture(), f = gl.createFramebuffer();
@@ -170,23 +172,27 @@ export function createNoise(canvas, urls, faces) {      // faces: [x in the pict
     if (dead) return;
     const p = pics[now.i], has = !!(p && p.tex), live = has && p.scene && now.s < 0.97 && !tired;
     let picture = has ? p.tex : tex;
-    if (live) {
-      clock += dt; p.shown = Math.min(1, p.shown + dt * 1.6);
+    const awake = has && eyes && now.s < 0.97 && !tired, shut = awake ? eyes.step(dt, now.s) : 0;       // how closed his eyes are
+    const scene = live ? p.scene : null;
+    if (scene) { clock += dt; p.shown = Math.min(1, p.shown + dt * 1.6); scene.step(dt, pointer); }
+    if (scene || shut > 0) {
       if (!room) makeRoom();
-      const scene = p.scene;
-      scene.step(dt, pointer);
       gl.viewport(0, 0, 1536, 1024); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      if (scene.paint) {
+      if (scene?.paint || shut > 0) {                       // the picture again, with what moves in it
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, room.read); gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, p.tex, 0);
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, room.paint.f); gl.blitFramebuffer(0, 0, p.img.naturalWidth, p.img.naturalHeight, 0, 0, 1536, 1024, gl.COLOR_BUFFER_BIT, gl.NEAREST);
         gl.bindFramebuffer(gl.FRAMEBUFFER, room.paint.f);
-        gl.clear(gl.DEPTH_BUFFER_BIT); scene.paint();
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        scene?.paint?.();
+        if (shut > 0) eyes.draw(now.i, shut);               // last: nothing passes in front of his face
         picture = room.paint.t;
         if (now.s > 0.0005) { gl.bindTexture(gl.TEXTURE_2D, picture); gl.generateMipmap(gl.TEXTURE_2D); }
       }
-      gl.bindFramebuffer(gl.FRAMEBUFFER, room.light.f); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); scene.light();
+      if (scene) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, room.light.f); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); scene.light();
+        gl.bindTexture(gl.TEXTURE_2D, room.light.t); gl.generateMipmap(gl.TEXTURE_2D);
+      }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.disable(gl.BLEND);
-      gl.bindTexture(gl.TEXTURE_2D, room.light.t); gl.generateMipmap(gl.TEXTURE_2D);
     }
     gl.useProgram(prog); gl.bindVertexArray(vao);
     gl.viewport(0, 0, canvas.width, canvas.height);
@@ -209,7 +215,7 @@ export function createNoise(canvas, urls, faces) {      // faces: [x in the pict
     gl.uniform1f(u.Px, Math.max(1, Math.round((canvas.width / canvas.clientWidth) * 1.5)));
     gl.uniform1f(u.Seed, now.i + 1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    if (live) run();
+    if (live || awake) run();
   }
 
   // a live picture keeps drawing, at most 60 times a second, while it is on screen.
@@ -283,7 +289,7 @@ export function createNoise(canvas, urls, faces) {      // faces: [x in the pict
   return {
     load,
     live(i, make, focus) { pics[i].make = make; pics[i].focus = focus; return wake(i); },
-    poke() { pics[now.i].scene?.poke?.(); },                // a click on the picture
+    poke() { pics[now.i].scene?.poke?.(); eyes?.now(); },                // a click on the picture
     status: () => (tired ? '' : pics[now.i].scene?.status?.() || ''),
     hear(fn) { heard = fn; },
     ready: (i) => !!(pics[i] && pics[i].tex),
