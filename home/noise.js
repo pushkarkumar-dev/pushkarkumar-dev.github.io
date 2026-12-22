@@ -43,11 +43,13 @@ vec2 gauss(vec2 cell, float k) {
 
 void main() {
   vec2 px = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
-  vec2 area = vec2(uRes.x, uRes.y * uBand);
+  float side = max(0.0, uRes.x - 2.0 * uRes.y) * 0.5;       // ultrawide: the picture keeps a 2:1 frame in the middle
+  px.x -= side;
+  vec2 area = vec2(uRes.x - 2.0 * side, uRes.y * uBand);
   float k = max(area.x / uPicRes.x, area.y / uPicRes.y);
   vec2 size = uPicRes * k;
   float ox = max(uAnchor * area.x - uFocus * size.x, area.x - size.x);   // may leave a gap on the left
-  vec2 uv = (px - vec2(ox, (area.y - size.y) * 0.35)) / size;
+  vec2 uv = (px - vec2(ox, (area.y - size.y) * (side > 0.0 ? 0.0 : 0.35))) / size;   // ultrawide crops more: keep the head
 
   float s = clamp(uS, 0.0, 1.0);
   float lod = 7.0 * pow(s, 0.75);
@@ -58,7 +60,8 @@ void main() {
         + textureLod(uPic, uv + vec2(e.x, -e.y), lod).rgb + textureLod(uPic, uv + vec2(-e.x, e.y), lod).rgb);
   }
   vec3 night = vec3(0.043, 0.067, 0.094);
-  pic = mix(night, pic, ox > 0.0 ? smoothstep(0.0, 0.16, uv.x) : 1.0);   // the gap, and the edge beside it, fade to night
+  pic = mix(night, pic, ox > 0.0 || side > 0.0 ? smoothstep(0.0, 0.16, uv.x) : 1.0);   // the gap, and the edge beside it, fade to night
+  if (side > 0.0) pic = mix(pic, night, smoothstep(0.87, 1.0, uv.x));
   if (uBand < 0.999) pic = mix(pic, night, smoothstep(0.62, 1.0, px.y / area.y));
 
   vec2 cell = floor(px / uPx);
