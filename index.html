@@ -7,14 +7,14 @@
   <meta name="color-scheme" content="light" />
 
   <title>Pushkar Kumar, software engineer</title>
-  <meta name="description" content="Senior software engineer at ByteDance (TikTok Shop logistics), previously eight years at Amazon on fraud detection, inventory allocation and delivery-delay detection. Teaches system design on YouTube." />
+  <meta name="description" content="Senior software engineer at ByteDance (TikTok Shop logistics), previously eight years at Amazon on fraud detection, inventory allocation and delivery-delay detection. Runs his own AI stack at home and teaches system design on YouTube." />
 
   <!-- Open Graph -->
   <meta property="og:type" content="website" />
   <meta property="og:title" content="Pushkar Kumar, software engineer" />
-  <meta property="og:description" content="Backend systems that move packages and money, at ByteDance and Amazon." />
+  <meta property="og:description" content="Backend systems at ByteDance and Amazon, and an AI lab at home that made every picture on this page." />
   <meta property="og:url" content="https://pushkarkumar-dev.github.io/" />
-  <meta property="og:image" content="https://pushkarkumar-dev.github.io/home/media/poster/hero.jpg" />
+  <meta property="og:image" content="https://pushkarkumar-dev.github.io/home/media/me/card.jpg" />
   <meta name="twitter:card" content="summary_large_image" />
 
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='10' fill='%23FFC628'/%3E%3Ctext x='50' y='70' font-family='Arial,sans-serif' font-size='62' font-weight='800' text-anchor='middle' fill='%2315202B'%3EP%3C/text%3E%3C/svg%3E" />
@@ -24,22 +24,8 @@
     (function () {
       var d = document.documentElement, q = location.search;
       d.classList.remove('no-js'); d.classList.add('js');
-      if (/[?&]noavatar=1/.test(q)) d.classList.add('no-avatar');
       if (/[?&]clean=1/.test(q)) d.classList.add('is-clean');
-      if (/[?&]still=1/.test(q)) d.classList.add('poster-mode');
     })();
-  </script>
-
-  <!-- three.js r186, WebGPU build. Only fetched when home/world/index.js is imported. -->
-  <script type="importmap">
-  {
-    "imports": {
-      "three": "https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.webgpu.min.js",
-      "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.webgpu.min.js",
-      "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.186.0/build/three.tsl.min.js",
-      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.0/examples/jsm/"
-    }
-  }
   </script>
 
   <!-- Archivo: one family; the width axis (62–125) does the display work -->
@@ -47,8 +33,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&display=swap" rel="stylesheet" />
 
-  <link rel="preload" as="image" href="home/media/poster/hero.webp" media="not ((max-width: 899.98px) and (orientation: portrait))" fetchpriority="high" />
-  <link rel="preload" as="image" href="home/media/poster/hero-m.webp" media="(max-width: 899.98px) and (orientation: portrait)" fetchpriority="high" />
+  <link rel="preload" as="image" href="home/media/me/0.webp" fetchpriority="high" />
   <link rel="stylesheet" href="home/home.css" />
 
   <script defer src="https://cdn.jsdelivr.net/npm/lenis@1.1.14/dist/lenis.min.js"></script>
@@ -90,61 +75,34 @@
   <main id="top">
 
     <!-- ============================================================
-         THE FLOW: hero and work
-         A sticky stage (poster, WebGPU canvas, station labels) with the
-         copy scrolling over it. home/home.js turns scroll position into a
-         journey value from -1 (wide shot) through stations 0..9 to 10 (dawn).
+         THE STAGE: hero, work and the lab
+         One picture at a time on a sticky canvas. home/noise.js forms it out of
+         noise; home/home.js turns scroll into which picture and how much noise.
+         data-step on each .step is its picture's number (home/media/me).
     ============================================================ -->
     <section class="flow-world" id="flow">
-
-      <div class="stage" id="stage">
-        <picture>
-          <source media="(max-width: 899.98px) and (orientation: portrait)" srcset="home/media/poster/hero-m.webp" />
-          <img class="stage-poster is-on" id="posterA" src="home/media/poster/hero.webp" alt="" decoding="async" fetchpriority="high" onerror="this.dataset.missing=1;this.hidden=true" />
-        </picture>
-        <img class="stage-poster" id="posterB" alt="" decoding="async" hidden />
-        <canvas id="world" aria-hidden="true"></canvas>
+      <div class="stage" id="stage" aria-hidden="true">
+        <img class="stage-still is-on" id="stillA" alt="" hidden />
+        <img class="stage-still" id="stillB" alt="" hidden />
+        <canvas id="noise"></canvas>
         <div class="stage-scrim"></div>
-
-        <!-- Station names. home/world moves these (style.transform) and toggles .is-off. -->
-        <nav class="labels" id="labels" aria-label="Stations on the route">
-          <span class="w-label is-off" data-station="0"><span class="w-label__chip">Inbound stock</span></span>
-          <a class="w-label w-label--built is-off" data-station="1" href="#case-inventory"><span class="w-label__chip">Inventory allocation</span></a>
-          <span class="w-label is-off" data-station="2"><span class="w-label__chip">Fulfillment centers</span></span>
-          <span class="w-label is-off" data-station="3"><span class="w-label__chip">Checkout</span></span>
-          <a class="w-label w-label--built is-off" data-station="4" href="#case-fraud"><span class="w-label__chip">Fraud detection</span></a>
-          <a class="w-label w-label--built is-off" data-station="5" href="#case-logistics"><span class="w-label__chip">Carrier integrations</span></a>
-          <span class="w-label is-off" data-station="6"><span class="w-label__chip">Carriers</span></span>
-          <span class="w-label is-off" data-station="7"><span class="w-label__chip">Tracking scans</span></span>
-          <a class="w-label w-label--built is-off" data-station="8" href="#case-delay"><span class="w-label__chip">Delay detection</span></a>
-          <span class="w-label is-off" data-station="9"><span class="w-label__chip">Customer email</span></span>
-        </nav>
+        <p class="meter" id="meter"><span class="meter-bar"><i></i></span><span class="meter-text">Noise <b id="meterValue">100%</b></span></p>
       </div>
 
       <div class="steps">
-
-        <!-- HERO -->
-        <header class="step step--hero" data-step="-1">
+        <header class="step step--hero" data-step="0">
           <div class="wrap">
-            <div class="hero-head">
-              <div class="avatar">
-                <img src="public/pushkar-profile.jpg" alt="" loading="eager" onerror="this.remove()" />
-              </div>
-              <h1>Pushkar Kumar</h1>
-            </div>
-
+            <h1><span>Pushkar</span> <span>Kumar</span></h1>
             <p class="lede">
-              I build the backend systems that move packages and money. I'm a senior software engineer at ByteDance on TikTok Shop logistics, after eight years at Amazon. I live in Seattle.
+              I build the backend systems that move packages and money: TikTok Shop logistics at ByteDance now, and eight years at Amazon before that.
             </p>
             <p class="lede">
-              I also teach system design on <a href="https://www.youtube.com/@PushkarKumar" target="_blank" rel="noopener">YouTube</a> and run a three-GPU lab at home for local models.
+              At home I run my own AI stack on three GPUs. <span class="screen-only">It made every picture of me on this page, starting from noise. Scroll and watch it work.</span>
             </p>
-
-            <p class="hero-key">
-              <span class="key-swatch" aria-hidden="true"></span>
-              One package's trip from port to doorstep. The yellow stops are systems I designed and built at Amazon and ByteDance. Scroll to follow it, or <a href="#experience">skip to the résumé</a>.
-            </p>
-
+            <details class="made">
+                    <summary>How this picture was made</summary>
+                    <p>Qwen-Image 2.1 made the scene (seed 622734811), then a second pass put my face in it from one reference picture (seed 1101). From the prompt: “One large soft warm key light from the left models his face, a thin cool blue rim light traces his hair and shoulder. The entire left half of the frame is empty dark ink-blue space.”</p>
+                  </details>
             <ul class="print-contact">
               <li>pushkarkumar1005@gmail.com</li>
               <li>linkedin.com/in/pushkar1005</li>
@@ -155,74 +113,10 @@
           </div>
         </header>
 
-        <!-- WORK: in the order a package meets each system -->
         <div class="work" id="work">
-          <div class="wrap work-head">
-            <h2 class="work-title">Work</h2>
-            <p class="work-note">Four systems, in the order a package meets them.</p>
-          </div>
+          <div class="work-head"><h2 class="work-title">Work</h2></div>
 
-          <div class="step step--pass" data-step="0">
-            <div class="wrap"><p class="pass-card"><strong>Inbound stock</strong><span>arrives at a port</span></p></div>
-          </div>
-
-          <article class="step step--case case" id="case-inventory" data-step="1" tabindex="0" aria-labelledby="case-inventory-title">
-            <div class="case-pin">
-              <div class="wrap">
-                <div class="panel">
-                  <div class="case-meta">
-                    <strong>Amazon</strong>
-                    <span class="case-years">2020 to 2022</span>
-                    <span class="case-team">Supply Chain Optimization Technologies</span>
-                    <span class="case-role">SDE</span>
-                  </div>
-                  <h3 id="case-inventory-title">Global inventory allocation for Amazon's supply chain</h3>
-                  <p class="prose">
-                    When international shipments reach a port, this system decides how the inventory fans out to the fulfillment centers downstream. I designed and built it to be highly available at Amazon's scale. The work spanned 5 partner teams, and I shaped their architectures so the whole pipeline could scale end to end.
-                  </p>
-                  <dl class="metrics">
-                    <div><dt>partner teams aligned</dt><dd>5</dd></div>
-                  </dl>
-                  <p class="stack">Java, AWS Step Functions, DynamoDB, EC2, S3, SQS and SNS.</p>
-                </div>
-              </div>
-            </div>
-          </article>
-
-          <div class="step step--pass" data-step="2">
-            <div class="wrap"><p class="pass-card"><strong>Fulfillment centers</strong><span>stock is shelved</span></p></div>
-          </div>
-
-          <div class="step step--pass" data-step="3">
-            <div class="wrap"><p class="pass-card"><strong>Checkout</strong><span>a buyer pays</span></p></div>
-          </div>
-
-          <article class="step step--case case" id="case-fraud" data-step="4" tabindex="0" aria-labelledby="case-fraud-title">
-            <div class="case-pin">
-              <div class="wrap">
-                <div class="panel">
-                  <div class="case-meta">
-                    <strong>Amazon</strong>
-                    <span class="case-years">2022 to 2024</span>
-                    <span class="case-team">Business Payments</span>
-                    <span class="case-role">SDE II</span>
-                  </div>
-                  <h3 id="case-fraud-title">Real-time fraud detection for Amazon Business Payments</h3>
-                  <p class="prose">
-                    I led a team of 4 engineers building a real-time fraud detection system from scratch. I owned the architecture, database schema and third-party integrations, and worked with research scientists to run their ML models for live inference. It shipped to production and now safeguards Amazon Business against millions in fraud each month.
-                  </p>
-                  <dl class="metrics">
-                    <div><dt>fraud exposure protected in 2022</dt><dd>$600M+</dd></div>
-                    <div><dt>infrastructure cost saved</dt><dd>$500K+</dd></div>
-                    <div><dt>engineers led</dt><dd>4</dd></div>
-                  </dl>
-                  <p class="stack">Java, TypeScript, DynamoDB, SageMaker, Lambda, ECS, SNS and SQS, MemoryDB.</p>
-                </div>
-              </div>
-            </div>
-          </article>
-
-          <article class="step step--case case" id="case-logistics" data-step="5" tabindex="0" aria-labelledby="case-logistics-title">
+          <article class="step step--case case" id="case-logistics" data-step="1" tabindex="0" aria-labelledby="case-logistics-title">
             <div class="case-pin">
               <div class="wrap">
                 <div class="panel">
@@ -243,20 +137,72 @@
                     <div><dt>return shipping cost</dt><dd>−14%</dd></div>
                   </dl>
                   <p class="stack">Go, Java, microservices, REST APIs.</p>
+                  <details class="made">
+                    <summary>How this picture was made</summary>
+                    <p>Qwen-Image 2.1 made the scene (seed 505630213), then a second pass put my face in it from one reference picture (seed 1103). From the prompt: “More than fifteen long steel conveyor belts sweep in from every direction and all converge on the single point where he stands.”</p>
+                  </details>
                 </div>
               </div>
             </div>
           </article>
 
-          <div class="step step--pass" data-step="6">
-            <div class="wrap"><p class="pass-card"><strong>Carriers</strong><span>15+ partners</span></p></div>
-          </div>
+          <article class="step step--case case" id="case-fraud" data-step="2" tabindex="0" aria-labelledby="case-fraud-title">
+            <div class="case-pin">
+              <div class="wrap">
+                <div class="panel">
+                  <div class="case-meta">
+                    <strong>Amazon</strong>
+                    <span class="case-years">2022 to 2024</span>
+                    <span class="case-team">Business Payments</span>
+                    <span class="case-role">SDE II</span>
+                  </div>
+                  <h3 id="case-fraud-title">Real-time fraud detection for Amazon Business Payments</h3>
+                  <p class="prose">
+                    I led a team of 4 engineers building a real-time fraud detection system from scratch. I owned the architecture, database schema and third-party integrations, and worked with research scientists to run their ML models for live inference. It shipped to production and now safeguards Amazon Business against millions in fraud each month.
+                  </p>
+                  <dl class="metrics">
+                    <div><dt>fraud exposure protected in 2022</dt><dd>$600M+</dd></div>
+                    <div><dt>infrastructure cost saved</dt><dd>$500K+</dd></div>
+                    <div><dt>engineers led</dt><dd>4</dd></div>
+                  </dl>
+                  <p class="stack">Java, TypeScript, DynamoDB, SageMaker, Lambda, ECS, SNS and SQS, MemoryDB.</p>
+                  <details class="made">
+                    <summary>How this picture was made</summary>
+                    <p>Qwen-Image 2.1 made the scene (seed 1399437600), then a second pass put my face in it from one reference picture (seed 1109). From the prompt: “Hundreds of blank white paper receipts hang frozen in mid-air like a stopped snowstorm. He has just picked one single sheet out of the storm.”</p>
+                  </details>
+                </div>
+              </div>
+            </div>
+          </article>
 
-          <div class="step step--pass" data-step="7">
-            <div class="wrap"><p class="pass-card"><strong>Tracking scans</strong><span>package in transit</span></p></div>
-          </div>
+          <article class="step step--case case" id="case-inventory" data-step="3" tabindex="0" aria-labelledby="case-inventory-title">
+            <div class="case-pin">
+              <div class="wrap">
+                <div class="panel">
+                  <div class="case-meta">
+                    <strong>Amazon</strong>
+                    <span class="case-years">2020 to 2022</span>
+                    <span class="case-team">Supply Chain Optimization Technologies</span>
+                    <span class="case-role">SDE</span>
+                  </div>
+                  <h3 id="case-inventory-title">Global inventory allocation for Amazon's supply chain</h3>
+                  <p class="prose">
+                    When international shipments reach a port, this system decides how the inventory fans out to the fulfillment centers downstream. I designed and built it to be highly available at Amazon's scale. The work spanned 5 partner teams, and I shaped their architectures so the whole pipeline could scale end to end.
+                  </p>
+                  <dl class="metrics">
+                    <div><dt>partner teams aligned</dt><dd>5</dd></div>
+                  </dl>
+                  <p class="stack">Java, AWS Step Functions, DynamoDB, EC2, S3, SQS and SNS.</p>
+                  <details class="made">
+                    <summary>How this picture was made</summary>
+                    <p>Qwen-Image 2.1 made the scene (seed 633447748), then a second pass put my face in it from one reference picture (seed 1106). From the prompt: “He is a giant compared with the model. With thumb and forefinger he carefully places one tiny shipping container.”</p>
+                  </details>
+                </div>
+              </div>
+            </div>
+          </article>
 
-          <article class="step step--case case" id="case-delay" data-step="8" tabindex="0" aria-labelledby="case-delay-title">
+          <article class="step step--case case" id="case-delay" data-step="4" tabindex="0" aria-labelledby="case-delay-title">
             <div class="case-pin">
               <div class="wrap">
                 <div class="panel">
@@ -276,18 +222,41 @@
                     <div><dt>engineers on the team</dt><dd>1 → 6</dd></div>
                   </dl>
                   <p class="stack">Java, Google Guice, DynamoDB, SQS and SNS, EC2, S3, trie-based caching.</p>
+                  <details class="made">
+                    <summary>How this picture was made</summary>
+                    <p>Qwen-Image 2.1 made the scene (seed 28754892), then a second pass put my face in it from one reference picture (seed 1108). From the prompt: “Hundreds of plain brown cardboard parcels float in mid-air in a perfectly regular three-dimensional grid. Exactly one parcel has slipped out of its place.”</p>
+                  </details>
                 </div>
               </div>
             </div>
           </article>
-
-          <div class="step step--pass" data-step="9">
-            <div class="wrap"><p class="pass-card"><strong>Customer email</strong><span>“Your package is delayed”</span></p></div>
-          </div>
         </div>
 
-        <!-- Breathing room while the world turns to day -->
-        <div class="step step--finale" data-step="10" aria-hidden="true"></div>
+          <article class="step step--case case case--lab" id="ai" data-step="5" tabindex="0" aria-labelledby="ai-title">
+            <div class="case-pin">
+              <div class="wrap">
+                <div class="panel">
+                  <div class="case-meta">
+                    <strong>Home lab</strong>
+                    <span class="case-team">Every picture above was made here</span>
+                  </div>
+                  <h3 id="ai-title">My own AI stack, from CUDA up to the agents</h3>
+                  <p class="prose">
+                    One gateway, three RTX 5090s and more than 100 image, video, speech and music workflows that coding agents can call. I run the whole stack myself, so I know which AI features hold up in production.
+                  </p>
+                  <dl class="metrics">
+                    <div><dt>workflows behind one gateway</dt><dd>100+</dd></div>
+                    <div><dt>RTX 5090s</dt><dd>3</dd></div>
+                  </dl>
+                  <p class="stack"><a href="#lab">See how it fits together</a></p>
+                  <details class="made">
+                    <summary>How this picture was made</summary>
+                    <p>Qwen-Image 2.1 made the scene (seed 479089271), then a second pass put my face in it from one reference picture (seed 1112). From the prompt: “One hand resting on an open-frame computer rig that holds three large black graphics cards side by side.”</p>
+                  </details>
+                </div>
+              </div>
+            </div>
+          </article>
       </div>
     </section>
 
@@ -296,45 +265,23 @@
     ============================================================ -->
     <section class="section" id="lab">
       <div class="wrap">
-        <h2 class="section-title">Home lab</h2>
+        <h2 class="section-title">AI lab</h2>
 
-        <!-- The rig: a Blender sequence scrubbed by scroll (home/media/rig).
-             Switched off until the frames are rendered: to turn it on, render them with
-             tools/rig/build_rig.py, then change this line to class="rig rig--live" with no data-rig. -->
-        <div class="rig" id="rig" data-rig="off">
-          <div class="rig-copy">
-            <p class="muted rig-kicker">Where I try things before I teach or ship them.</p>
-            <div class="prose">
-              <p>
-                I run three RTX 5090s at home. They host the Qwen models locally, LangChain pipelines, real-time speech-to-text and text-to-speech, and ComfyUI workflows for image and video generation.
-              </p>
-              <p>
-                Running the whole stack myself, from CUDA up to the agents, teaches me which AI features hold up in production. It also gives me working examples to teach from.
-              </p>
-            </div>
-            <dl class="specs">
-              <dt>GPUs</dt><dd>3× RTX 5090, 32 GB each</dd>
-              <dt>Models</dt><dd>Qwen series, run locally; OpenAI and Anthropic APIs</dd>
-              <dt>Tools</dt><dd>LangChain, ComfyUI, Stable Diffusion</dd>
-              <dt>Speech</dt><dd>Real-time speech-to-text and text-to-speech</dd>
-            </dl>
+        <div class="lab-copy">
+          <div class="prose">
+            <p>
+              I run three RTX 5090s at home. They host the Qwen models locally, LangChain pipelines, real-time speech-to-text and text-to-speech, and ComfyUI workflows for image and video generation.
+            </p>
+            <p>
+              Running the whole stack myself, from CUDA up to the agents, teaches me which AI features hold up in production. It also gives me working examples to teach from.
+            </p>
           </div>
-
-          <div class="rig-track" id="rigTrack">
-            <figure class="rig-media">
-              <div class="rig-frame" id="rigFrame">
-                <canvas id="rigCanvas" aria-hidden="true"></canvas>
-                <img class="rig-poster" id="rigPoster" alt="An exploded view of the three-GPU rig: three graphics cards lifted off an open frame, with the power supply and motherboard below." hidden />
-                <ul class="rig-callouts" id="rigCallouts" aria-hidden="true">
-                  <li data-anchor="gpu1"><span>RTX 5090, 32 GB</span></li>
-                  <li data-anchor="gpu2"><span>RTX 5090, 32 GB</span></li>
-                  <li data-anchor="gpu3"><span>RTX 5090, 32 GB</span></li>
-                  <li data-anchor="psu"><span>Power supply</span></li>
-                  <li data-anchor="board"><span>Motherboard</span></li>
-                </ul>
-              </div>
-            </figure>
-          </div>
+          <dl class="specs">
+            <dt>GPUs</dt><dd>3× RTX 5090: two desktop, one laptop</dd>
+            <dt>Models</dt><dd>Qwen series, run locally; OpenAI and Anthropic APIs</dd>
+            <dt>Tools</dt><dd>LangChain, ComfyUI, Stable Diffusion</dd>
+            <dt>Speech</dt><dd>Real-time speech-to-text and text-to-speech</dd>
+          </dl>
         </div>
 
         <!-- What runs on it -->
@@ -366,9 +313,9 @@
               </li>
               <li class="gw-step gw-step--gpus">
                 <ul class="gw-gpus" role="list">
-                  <li class="gw-node"><span class="gw-name">RTX 5090</span> <span class="gw-meta">32 GB</span></li>
-                  <li class="gw-node"><span class="gw-name">RTX 5090</span> <span class="gw-meta">32 GB</span></li>
-                  <li class="gw-node"><span class="gw-name">RTX 5090</span> <span class="gw-meta">32 GB</span></li>
+                  <li class="gw-node"><span class="gw-name">RTX 5090</span> <span class="gw-meta">desktop</span></li>
+                  <li class="gw-node"><span class="gw-name">RTX 5090</span> <span class="gw-meta">desktop</span></li>
+                  <li class="gw-node"><span class="gw-name">RTX 5090</span> <span class="gw-meta">laptop</span></li>
                 </ul>
                 <span class="gw-wire gw-wire--join" aria-hidden="true"><i></i><i></i><i></i></span>
               </li>
@@ -398,22 +345,16 @@
           </dl>
         </div>
 
-      </div>
-
-      <!-- The film: generated in the lab (home/media/film). A night band from edge to edge, outside
-           .wrap, and the last thing in #lab. Shown only when its manifest loads. -->
-      <div class="film" id="film">
-        <div class="film-inner">
-          <div class="film-head">
-            <h3 class="sub-title film-title">The same trip, generated</h3>
-            <button type="button" class="btn film-sound" id="filmSound" aria-pressed="false" hidden>Sound on</button>
-          </div>
-          <div class="film-frame">
-            <video id="filmVideo" muted playsinline loop preload="none" aria-describedby="filmCaption"></video>
-          </div>
-          <!-- the filmstrip: home.js adds one button per shot in the manifest -->
-          <ol class="film-shots" id="filmShots" aria-label="Shots"></ol>
-          <p class="film-caption" id="filmCaption"></p>
+        <div class="runs">
+          <h3 class="sub-title">Open source from the lab</h3>
+          <ul class="repos">
+            <li><a href="https://github.com/pushkarkumar-dev/local-ai-launcher" target="_blank" rel="noopener"><strong>local-ai-launcher</strong><span>Runs Claude Code and Codex on your own models.</span></a></li>
+            <li><a href="https://github.com/pushkarkumar-dev/PushkarLLMServer" target="_blank" rel="noopener"><strong>PushkarLLMServer</strong><span>Serves Qwen from three GPUs behind a load balancer, with a live dashboard.</span></a></li>
+            <li><a href="https://github.com/pushkarkumar-dev/voice-agent" target="_blank" rel="noopener"><strong>voice-agent</strong><span>A voice agent in English and Hindi that runs fully on local models.</span></a></li>
+            <li><a href="https://github.com/pushkarkumar-dev/llm-scheduler" target="_blank" rel="noopener"><strong>llm-scheduler</strong><span>Runs prompts on a schedule against a self-hosted model.</span></a></li>
+            <li><a href="https://github.com/pushkarkumar-dev/qwen3.8-flash-spark-opencode" target="_blank" rel="noopener"><strong>qwen3.8-flash-spark-opencode</strong><span>Runs a 176B Qwen model on a DGX Spark as a coding agent.</span></a></li>
+            <li><a href="https://github.com/pushkarkumar-dev/comfyui-free-all-vram" target="_blank" rel="noopener"><strong>comfyui-free-all-vram</strong><span>ComfyUI nodes that free GPU memory between jobs.</span></a></li>
+          </ul>
         </div>
       </div>
     </section>
@@ -565,7 +506,7 @@
   ============================================================ -->
   <footer>
     <div class="wrap">
-      <p class="colophon">This page: three.js on WebGPU with a WebGL 2 fallback, and a film generated in the home lab. No framework, no build step.</p>
+      <p class="colophon">This page: plain HTML, one small WebGL shader for the noise, and pictures generated on the three GPUs in my home lab. No framework, no build step.</p>
       <div class="footer-inner">
         <span>© <span id="year"></span> Pushkar Kumar. Hosted on GitHub Pages.</span>
         <a href="#top">Back to top</a>
