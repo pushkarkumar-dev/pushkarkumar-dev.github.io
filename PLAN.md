@@ -1,6 +1,6 @@
 # Home page plan
 
-Concept: the page behaves like a diffusion model. Noise becomes a portrait; scrolling turns each picture back to noise and forms the next system. One picture at a time, big type, no 3D.
+Concept: the page behaves like a diffusion model. Noise becomes a portrait; picking a topic or asking a question turns it back to noise and forms the next one in place. One screen, no scroll story. A small model runs on the visitor's own GPU, in WebGPU code written for the page, and finds the answer in the page's own words.
 
 1. Portrait
 2. GPU gateway: cables converging into one yellow box

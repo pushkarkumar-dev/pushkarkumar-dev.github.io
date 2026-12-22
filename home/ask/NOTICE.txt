@@ -1,0 +1,4 @@
+model.bin and vocab.txt are all-MiniLM-L6-v2 by sentence-transformers,
+https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2, under the Apache License 2.0
+(https://www.apache.org/licenses/LICENSE-2.0). Changed: weights reduced to 8 bits and packed
+into one file by tools/ask_model.py. engine.js is separate code written for this page.

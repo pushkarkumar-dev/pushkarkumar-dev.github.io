@@ -76,10 +76,11 @@
   <main id="top">
 
     <!-- ============================================================
-         THE STAGE: hero, AI work, the academy and production scale
-         One picture at a time on a sticky canvas. home/noise.js forms it out of
-         noise; home/home.js turns scroll into which picture and how much noise.
-         data-step on each .step is its picture's number (home/media/me).
+         THE STAGE: one screen, no scrolling. A topic or a question picks a picture;
+         home/noise.js dissolves the last one and forms the next, and its copy takes the
+         place of the copy before it. The box runs a small model on the visitor's GPU
+         (home/ask). data-step on each .step is its picture's number (home/media/me).
+         Without JavaScript the steps are simply read one after another.
     ============================================================ -->
     <section class="flow-world" id="flow">
       <div class="stage" id="stage" aria-hidden="true">
@@ -87,6 +88,7 @@
         <img class="stage-still" id="stillB" alt="" hidden />
         <canvas id="noise"></canvas>
         <div class="stage-scrim"></div>
+        <canvas id="mind"></canvas>
         <p class="meter" id="meter"><span class="meter-bar"><i></i></span><span class="meter-text">Noise <b id="meterValue">100%</b></span></p>
       </div>
 
@@ -102,7 +104,7 @@
             </p>
             <details class="made">
               <summary>Why the noise?</summary>
-              <p>A diffusion model makes a picture by removing noise step by step. This page replays that as you scroll, in a small shader I run in your browser. The pictures were made with GPT Image 2 from one reference photo of me.</p>
+              <p>A diffusion model makes a picture by removing noise step by step. This page replays that each time you change topic, in a small shader in your browser. The pictures were made with GPT Image 2 from one reference photo of me.</p>
             </details>
             <ul class="print-contact">
               <li>pushkarkumar1005@gmail.com</li>
@@ -196,6 +198,39 @@
             </div>
           </div>
         </article>
+
+        <article class="step step--case step--answer" id="answer" data-step="0" tabindex="-1" aria-labelledby="answerAsked" hidden>
+          <div class="case-pin"><div class="wrap"><div class="panel">
+            <p class="answer-asked" id="answerAsked"></p>
+            <blockquote class="answer-text" id="answerText"></blockquote>
+            <p class="answer-from" id="answerFrom"></p>
+            <p class="answer-run" id="answerRun"></p>
+            <ul class="answer-more" id="answerMore"></ul>
+          </div></div></div>
+        </article>
+
+        <div class="dock" id="dock" hidden>
+          <div class="wrap">
+            <div class="dock-in">
+              <form class="ask" id="ask">
+                <label for="askInput">Ask about my work</label>
+                <div class="ask-row">
+                  <input id="askInput" name="q" type="text" maxlength="160" autocomplete="off" enterkeyhint="go" placeholder="Have you run models in production?" />
+                  <button type="submit">Ask</button>
+                </div>
+                <p class="ask-note" id="askNote" role="status"></p>
+              </form>
+              <div class="topics" id="topics" role="group" aria-label="Topics">
+                <button type="button" data-go="top">Me</button>
+                <button type="button" data-go="ai">GPU gateway</button>
+                <button type="button" data-go="serving">Model serving</button>
+                <button type="button" data-go="agents">Agents</button>
+                <button type="button" data-go="academy">Academy</button>
+                <button type="button" data-go="scale">At scale</button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 

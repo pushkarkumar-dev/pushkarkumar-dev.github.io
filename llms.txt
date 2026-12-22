@@ -1,0 +1,159 @@
+# Pushkar Kumar
+
+> I build AI infrastructure: GPU fleets, model serving, and the agents that run on them. I'm the founder of AI Infra Academy, with ten years of distributed systems at Amazon and ByteDance behind me.
+
+Contact: pushkarkumar1005@gmail.com. LinkedIn: https://www.linkedin.com/in/pushkar1005. GitHub: https://github.com/pushkarkumar-dev
+
+## GPU gateway
+
+I built the scheduler that runs my GPUs. It sends each job to the card that will finish it soonest, reuses models that are already loaded, retries and fails over, and offers every workflow to coding agents as a tool over MCP.
+
+https://pushkarkumar-dev.github.io/#lab
+
+## Model serving
+
+I run Qwen3.8-Flash-Next on a single DGX Spark with vLLM, building on the open Blazux recipe, and use it as a private coding agent. I benchmarked it against llama.cpp: long prompts are read about five times faster, so the first token of a 32k prompt takes about 11 seconds instead of 60. Smaller models run on three GPUs behind a load balancer I wrote.
+
+https://pushkarkumar-dev.github.io/#serving
+
+## Agents
+
+local-ai-launcher starts Claude Code and Codex on self-hosted models. My voice agent goes from speech to model to speech with no cloud API. The agents that use my GPUs can also check their own output with a vision model before I see it.
+
+https://pushkarkumar-dev.github.io/#agents
+
+## AI Infra Academy
+
+I founded AI Infra Academy to turn model tests, benchmarks and working code into lessons: Claude Code and MCP, retrieval, and fine-tuning. The written lessons are free, and I mentor engineers one-on-one.
+
+https://pushkarkumar-dev.github.io/#teaching
+
+## Production at scale
+
+Before the GPUs, I designed and led backend systems at Amazon and ByteDance, including live ML inference for fraud detection. I bring the same habits to AI: clear interfaces, measured trade-offs and a plan for failure.
+
+https://pushkarkumar-dev.github.io/#work
+
+## AI lab
+
+I run three RTX 5090s and a DGX Spark at home. They serve language models, LangChain pipelines, real-time speech-to-text and text-to-speech, and ComfyUI workflows for image and video generation.
+
+https://pushkarkumar-dev.github.io/#lab
+
+## AI lab
+
+Running the whole stack myself, from CUDA up to the agents, teaches me which AI features hold up in production. It also gives me working examples to teach from.
+
+https://pushkarkumar-dev.github.io/#lab
+
+## AI lab
+
+Generation runs behind one gateway that queues jobs across the three RTX 5090s and exposes more than 100 workflows to coding agents over MCP.
+
+https://pushkarkumar-dev.github.io/#lab
+
+## ByteDance, logistics platform
+
+I led a team of 7 engineers building the logistics integrations behind TikTok Shop's US shipping: labels, cancellations, rates, real-time tracking and customer returns. I designed a generic integration interface that cut carrier onboarding from weeks to days, and built the allocation engine that picks the carrier for every return.
+
+https://pushkarkumar-dev.github.io/#case-logistics
+
+## Amazon, fraud detection
+
+I led a team of 4 engineers building a real-time fraud detection system from scratch. I owned the architecture, database schema and third-party integrations, and worked with research scientists to run their ML models for live inference. It shipped to production and now safeguards Amazon Business against millions in fraud each month.
+
+https://pushkarkumar-dev.github.io/#case-fraud
+
+## Amazon, inventory allocation
+
+When international shipments reach a port, this system decides how the inventory fans out to the fulfillment centers downstream. I designed and built it to be highly available at Amazon's scale. The work spanned 5 partner teams, and I shaped their architectures so the whole pipeline could scale end to end.
+
+https://pushkarkumar-dev.github.io/#case-inventory
+
+## Amazon, delivery delays
+
+If you've ever had a “your package is delayed” email from Amazon, this is the system that noticed. I designed and built it from scratch: a NoSQL schema taking billions of reads and writes a day, and an async framework that turns millions of package signals into delay predictions within minutes. Along the way I moved 26 legacy SQL tables off the critical path. It started as a one-person project and grew into a team of 6.
+
+https://pushkarkumar-dev.github.io/#case-delay
+
+## Education
+
+B.Tech in Computer Engineering, Delhi Technological University. ACM ICPC 2015 regionalist. Solved 1000+ competitive programming problems on UVa, Codeforces, CodeChef, LeetCode and HackerRank. I still lean on that foundation.
+
+https://pushkarkumar-dev.github.io/#experience
+
+## YouTube
+
+Tutorials, mock interviews and deep dives on distributed systems, scalable architecture and, more and more, AI infrastructure. Thousands of developers have used the channel to prepare for roles at top tech companies.
+
+https://pushkarkumar-dev.github.io/#teaching
+
+## Mentorship
+
+I mentor engineers one-on-one on career growth, interview prep and taking on bigger problems, both on my own teams and outside them. Sessions and mock interviews are on AI Infra Academy.
+
+https://pushkarkumar-dev.github.io/#teaching
+
+## Contact
+
+I'm happy to hear from engineers, people building with AI, and creators. If my videos helped you, tell me. If you're hiring for hard problems at scale, let's talk.
+
+https://pushkarkumar-dev.github.io/#contact
+
+## AI infrastructure
+
+AI infrastructure: vLLM, LM Studio, ComfyUI, GPU scheduling and load balancing, quantized serving, benchmarking.
+
+https://pushkarkumar-dev.github.io/#skills
+
+## Agents and LLMs
+
+Agents and LLMs: MCP servers, agent skills, Claude Code, Codex, LangChain, OpenAI and Anthropic APIs, real-time speech.
+
+https://pushkarkumar-dev.github.io/#skills
+
+## Languages
+
+Languages: Java, Go, JavaScript and TypeScript, C++, Python.
+
+https://pushkarkumar-dev.github.io/#skills
+
+## Backend
+
+Backend: Spring, Spring Boot, Google Guice, REST API design, microservices.
+
+https://pushkarkumar-dev.github.io/#skills
+
+## Distributed systems
+
+Distributed systems: Scalable system design, high availability, event-driven architecture, API integration frameworks.
+
+https://pushkarkumar-dev.github.io/#skills
+
+## AWS
+
+AWS: EC2, ECS and Docker, Lambda, Step Functions, SageMaker, SNS and SQS, CloudWatch, CDK, Athena, S3.
+
+https://pushkarkumar-dev.github.io/#skills
+
+## Data stores
+
+Data stores: DynamoDB, Redis, MemoryDB, ElastiCache, NoSQL schema design.
+
+https://pushkarkumar-dev.github.io/#skills
+
+- [local-ai-launcher](https://github.com/pushkarkumar-dev/local-ai-launcher): Runs Claude Code and Codex on your own models.
+- [PushkarLLMServer](https://github.com/pushkarkumar-dev/PushkarLLMServer): Serves Qwen from three GPUs behind a load balancer, with a live dashboard.
+- [voice-agent](https://github.com/pushkarkumar-dev/voice-agent): A voice agent built from scratch on local models. English works end to end; Hindi is in progress.
+- [llm-scheduler](https://github.com/pushkarkumar-dev/llm-scheduler): Runs prompts on a schedule against a self-hosted model.
+- [qwen3.8-flash-spark-opencode](https://github.com/pushkarkumar-dev/qwen3.8-flash-spark-opencode): Runs a 176B Qwen model on a DGX Spark as a coding agent.
+- [comfyui-free-all-vram](https://github.com/pushkarkumar-dev/comfyui-free-all-vram): ComfyUI nodes that free GPU memory between jobs.
+
+## Experience
+
+- Now: Founder, AI Infra Academy (AI Infra Academy LLC, Bellevue)
+- 2024–26: Senior software engineer, ByteDance (TikTok Shop logistics, Seattle)
+- 2022–24: SDE II, Amazon (Amazon Business Payments, Seattle)
+- 2020–22: SDE, Amazon (Supply Chain Optimization Technologies, Seattle)
+- 2016–19: SDE, Amazon (Core Transportation, Hyderabad)
+- 2012–16: B.Tech in Computer Engineering, Delhi Technological University (ACM ICPC 2015 regionalist)

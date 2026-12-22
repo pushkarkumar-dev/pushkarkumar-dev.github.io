@@ -116,7 +116,7 @@ export function createNoise(canvas, urls, faces) {      // faces: [x in the pict
     const has = !!(p && p.tex);
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.bindTexture(gl.TEXTURE_2D, has ? p.tex : tex);
-    const narrow = canvas.clientWidth < 900 && canvas.clientHeight > canvas.clientWidth;
+    const narrow = canvas.clientWidth < 900;             // the same breakpoint as home.css
     gl.uniform2f(u.Res, canvas.width, canvas.height);
     gl.uniform2f(u.PicRes, has ? p.img.naturalWidth : 16, has ? p.img.naturalHeight : 9);
     gl.uniform1f(u.Focus, narrow ? faces[now.i][2] ?? faces[now.i][0] : faces[now.i][0]);

@@ -2,7 +2,8 @@
 // Home page behaviour.
 //
 //   nav, Lenis and anchors
-//   the stage: scroll position -> which picture, and how much noise (home/noise.js draws it)
+//   the stage: a topic or a question -> which picture, and how much noise (home/noise.js draws it)
+//   the question box (home/ask: engine, search, drawing), and the same search as a tool for agents
 //   metric counters, the gateway diagram, the experience line, print
 //
 // Query switches, for checks and captures:
@@ -64,202 +65,6 @@ const jumpTo = (y) => {
 };
 
 // ============================================================
-// THE STAGE
-// Every .step owns a picture. While the middle of the screen is inside
-// a step's hold zone the picture is clean and its copy is read. Between
-// two hold zones t runs from one number to the next: the picture turns
-// to noise, and at the halfway point the next one starts to form.
-// ============================================================
-const flow = $('#flow');
-const stepEls = $$('.step', flow);
-const PICTURES = stepEls.map((el) => `home/media/me/${el.dataset.step}.webp`);
-
-// Where the face is across each picture, and where it goes across a wide screen, clear of the copy.
-// A third number is the x to centre on a phone, where the face alone would crop out the subject.
-// Measured with a face detector: measure again when a picture changes.
-const FACES = [[0.728, 0.74], [0.713, 0.72, 0.75], [0.815, 0.815, 0.74], [0.634, 0.68, 0.7], [0.618, 0.68, 0.72], [0.73, 0.73]];
-
-const HOLD = { hero: [0, 0.55], case: [0.3, 0.7] };       // fractions of the step's height
-const kindOf = (el) => (el.classList.contains('step--hero') ? 'hero' : 'case');
-
-let keys = [];
-let flowBottom = 0;
-let dirty = true;
-
-function measure() {
-  const y0 = window.scrollY;
-  keys = stepEls.map((el) => {
-    const r = el.getBoundingClientRect();
-    const kind = kindOf(el);
-    const top = r.top + y0;
-    return { el, kind, v: Number(el.dataset.step), top, h: r.height,
-      a: top + r.height * HOLD[kind][0], b: top + r.height * HOLD[kind][1] };
-  });
-  const fr = flow.getBoundingClientRect();
-  flowBottom = fr.top + y0 + fr.height;
-  dirty = true;
-}
-
-// yc: the document y at the middle of the screen
-function journeyAt(yc) {
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i], n = keys[i + 1];
-    if (yc <= k.b || !n) return k.v;
-    if (yc < n.a) return k.v + (yc - k.b) / Math.max(1, n.a - k.b);
-  }
-  return 0;
-}
-
-// the scroll position that puts a step where its copy reads best
-function scrollYForStep(el) {
-  const k = keys.find((key) => key.el === el);
-  if (!k || k.kind === 'hero') return 0;
-  const vh = window.innerHeight;
-  const pinned = window.matchMedia('(min-width: 900px) and (min-height: 700px)').matches;
-  // where the copy is a card, stop as the picture comes clean, with the card still below the face
-  return Math.max(0, (pinned ? k.top + k.h / 2 : k.a + vh * 0.05) - vh / 2);
-}
-
-const rawT = qs.has('t') ? parseFloat(qs.get('t')) : NaN;
-const frozenT = Number.isFinite(rawT) ? clamp(rawT, 0, stepEls.length - 1) : null;
-
-const saveData = !!(navigator.connection && navigator.connection.saveData);
-let noise = null;
-if (!reduced && !saveData && qs.get('still') !== '1') {
-  try { noise = createNoise($('#noise'), PICTURES, FACES); } catch (err) { console.warn('noise stage unavailable:', err.message); }
-}
-root.classList.add(noise ? 'has-noise' : 'has-stills');
-
-// Without the shader: two <img>, cross-faded.
-const stills = { front: $('#stillA'), back: $('#stillB'), i: -1 };
-function showStill(i) {
-  if (i === stills.i) return;
-  stills.i = i;
-  const next = stills.back;
-  next.src = PICTURES[i];
-  next.style.setProperty('--face', `${(FACES[i][2] ?? FACES[i][0]) * 100}%`);
-  next.style.setProperty('--shift', `${(FACES[i][1] - FACES[i][0]) * 100}%`);
-  next.hidden = false;
-  next.classList.add('is-on');
-  stills.front.classList.remove('is-on');
-  stills.back = stills.front; stills.front = next;
-}
-
-// The opening: the portrait forms by itself once it has loaded.
-const OPENING = 2200;
-let opening = noise && frozenT === null ? 1 : 0;
-let openedAt = 0;
-if (noise) {
-  noise.load(0).then(() => { openedAt = performance.now(); dirty = true; root.classList.add('is-open'); window.__ready = true; });
-  window.addEventListener('load', () => { for (let i = 1; i < PICTURES.length; i++) noise.load(i); });
-} else {
-  root.classList.add('is-open');
-  window.__ready = true;
-}
-
-const meterBar = $('#meter .meter-bar i');
-const meterValue = $('#meterValue');
-
-function update(y, now) {
-  const t = frozenT !== null ? frozenT : journeyAt(y + window.innerHeight / 2);
-  const i = Math.min(PICTURES.length - 1, Math.round(t));
-  let s = smooth(0, 1, 1 - Math.abs(2 * (t - Math.floor(t)) - 1));
-  if (opening > 0) {
-    const x = openedAt ? clamp((now - openedAt) / OPENING) : 0;
-    opening = Math.pow(1 - x, 2.2);
-    s = Math.max(s, opening);
-    dirty = x < 1;
-    if (x >= 1) opening = 0;
-  }
-  if (noise) noise.set(i, s); else showStill(i);
-  window.__stage = { t, i, s };
-  meterBar.style.transform = `scaleX(${(1 - s).toFixed(3)})`;
-  meterValue.textContent = `${Math.round(s * 100)}%`;
-
-  const theme = y + nav.offsetHeight >= flowBottom ? 'paper' : 'night';
-  if (nav.dataset.theme !== theme) nav.dataset.theme = theme;
-  nav.classList.toggle('scrolled', y > 8);
-}
-
-let lastY = -1;
-function frame(time) {
-  if (lenis) lenis.raf(time);
-  const y = window.scrollY;
-  if (y !== lastY || dirty) { lastY = y; dirty = false; update(y, performance.now()); }
-  requestAnimationFrame(frame);
-}
-
-// ============================================================
-// ANCHORS
-// A case scrolls so its step sits mid-screen (its picture is then
-// clean) and its title is flagged for a moment.
-// ============================================================
-let navTarget = null;       // where an anchor or Tab is taking the page right now
-let userScrolled = false;
-window.addEventListener('wheel', () => { userScrolled = true; }, { passive: true, once: true });
-window.addEventListener('touchmove', () => { userScrolled = true; }, { passive: true, once: true });
-window.addEventListener('keydown', () => { userScrolled = true; }, { once: true });
-
-const flag = (el) => {
-  if (!el.classList.contains('case')) return;
-  el.classList.add('is-flagged');
-  setTimeout(() => el.classList.remove('is-flagged'), 1800);
-};
-
-function targetY(target, id) {
-  if (id === '#top') return 0;
-  if (target.classList.contains('step')) return scrollYForStep(target);
-  return Math.max(0, target.getBoundingClientRect().top + window.scrollY - (nav.offsetHeight + 16));
-}
-
-function goTo(target, id, { instant = false } = {}) {
-  const y = targetY(target, id);
-  navTarget = target;
-  const done = () => { if (navTarget === target) navTarget = null; flag(target); };
-  if (lenis && !instant) {
-    const dist = Math.abs(y - window.scrollY);
-    lenis.scrollTo(y, { duration: clamp(0.9 + dist / 9000, 1.2, 2.6), onComplete: done });
-  } else {
-    jumpTo(y);
-    done();
-  }
-}
-
-$$('a[href^="#"]').forEach((a) => {
-  a.addEventListener('click', (e) => {
-    const id = a.getAttribute('href');
-    if (id.length < 2) return;
-    const target = $(id);
-    if (!target) return;
-    e.preventDefault();
-    setMenu(false);
-    userScrolled = true;
-    goTo(target, id);
-    history.replaceState(null, '', id);
-    if (id === '#top') return;
-    if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
-    target.focus({ preventScroll: true });
-  });
-});
-
-// Tab onto a case: bring its step into view
-$$('.step--case').forEach((el) => {
-  el.addEventListener('focus', () => {
-    if (navTarget === el || !el.matches(':focus-visible')) return;
-    userScrolled = true;
-    goTo(el, `#${el.id}`);
-  });
-});
-
-// Arriving with a hash (other pages link to #work, #lab, …): land on it once the layout has settled
-function settleHash() {
-  if (userScrolled || frozenT !== null || location.hash.length < 2) return;
-  let target = null;
-  try { target = $(location.hash); } catch { /* not a selector */ }
-  if (target) jumpTo(targetY(target, location.hash));
-}
-
-// ============================================================
 // METRICS: count up once, the first time a panel is in view
 // ============================================================
 // A number caught mid-count must never reach paper: printing settles every
@@ -303,6 +108,282 @@ function countUp(dd) {
   requestAnimationFrame(tick);
 }
 
+// ============================================================
+// THE STAGE: one screen
+// Every .step owns a picture. go() dissolves the picture on screen into
+// noise, swaps the copy at the noisiest moment, and lets the next one form.
+// ============================================================
+const flow = $('#flow');
+const stepEls = $$('.step', flow).filter((el) => el.id !== 'answer');
+const answerEl = $('#answer');
+const PICTURES = stepEls.map((el) => `home/media/me/${el.dataset.step}.webp`);
+
+// Where the face is across each picture, and where it goes across a wide screen, clear of the copy.
+// A third number is the x to centre on a phone, where the face alone would crop out the subject.
+// Measured with a face detector: measure again when a picture changes.
+const FACES = [[0.728, 0.74], [0.713, 0.72, 0.75], [0.815, 0.815, 0.74], [0.634, 0.68, 0.7], [0.618, 0.68, 0.72], [0.73, 0.73]];
+
+const rawT = qs.has('t') ? parseFloat(qs.get('t')) : NaN;
+const frozenT = Number.isFinite(rawT) ? clamp(rawT, 0, stepEls.length - 1) : null;
+
+const saveData = !!(navigator.connection && navigator.connection.saveData);
+let noise = null;
+if (!reduced && !saveData && qs.get('still') !== '1') {
+  try { noise = createNoise($('#noise'), PICTURES, FACES); } catch (err) { console.warn('noise stage unavailable:', err.message); }
+}
+root.classList.add(noise ? 'has-noise' : 'has-stills');
+
+// Without the shader: two <img>, cross-faded.
+const stills = { front: $('#stillA'), back: $('#stillB'), i: -1 };
+function showStill(i) {
+  if (i === stills.i) return;
+  stills.i = i;
+  const next = stills.back;
+  next.src = PICTURES[i];
+  next.style.setProperty('--face', `${(FACES[i][2] ?? FACES[i][0]) * 100}%`);
+  next.style.setProperty('--shift', `${(FACES[i][1] - FACES[i][0]) * 100}%`);
+  next.hidden = false;
+  next.classList.add('is-on');
+  stills.front.classList.remove('is-on');
+  stills.back = stills.front; stills.front = next;
+}
+
+const meterBar = $('#meter .meter-bar i');
+const meterValue = $('#meterValue');
+const topics = $$('#topics button');
+
+let mind = null;
+const stage = { i: 0, s: noise ? 1 : 0, live: stepEls[0], turn: 0 };
+function show(i, s) {
+  stage.i = i; stage.s = s;
+  if (noise) noise.set(i, s); else showStill(i);
+  window.__stage = { t: i, i, s };
+  meterBar.style.transform = `scaleX(${(1 - s).toFixed(3)})`;
+  meterValue.textContent = `${Math.round(s * 100)}%`;
+}
+
+// noise level from where it is to `to`; a newer change takes over (resolves false)
+function fade(to, ms, turn) {
+  if (!noise) { show(stage.i, 0); return Promise.resolve(turn === stage.turn); }
+  const from = stage.s, t0 = performance.now();
+  return new Promise((done) => {
+    const tick = (now) => {
+      if (turn !== stage.turn) { done(false); return; }
+      const x = clamp((now - t0) / ms);
+      show(stage.i, from + (to - from) * (to > from ? smooth(0, 1, x) : 1 - Math.pow(1 - x, 2.2)));
+      if (x < 1) requestAnimationFrame(tick); else done(true);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+function reveal(el) {
+  for (const s of [...stepEls, answerEl]) s.classList.toggle('is-live', s === el);
+  answerEl.hidden = el !== answerEl;
+  stage.live = el;
+  topics.forEach((b) => b.setAttribute('aria-pressed', String(el !== answerEl && b.dataset.go === (el.id || 'top'))));
+  if (!reduced && !el.dataset.counted && el !== answerEl) { el.dataset.counted = '1'; $$('.metrics dd', el).forEach(countUp); }
+}
+
+async function go(el, { picture = Number(el.dataset.step), instant = false } = {}) {
+  const turn = ++stage.turn;
+  mindOff();
+  if (noise) noise.load(picture);
+  if (instant) { reveal(el); show(picture, 0); return; }
+  if (stage.live === el && stage.i === picture && el !== answerEl) { await fade(0, 500, turn); return; }
+  if (!(await fade(1, 420, turn))) return;
+  reveal(el);
+  if (noise) await noise.load(picture);
+  if (turn !== stage.turn) return;
+  show(picture, noise ? 1 : 0);
+  await fade(0, 1500, turn);
+}
+
+// The opening: the portrait forms by itself once it has loaded.
+reveal(stepEls[0]);
+if (noise) {
+  noise.load(0).then(() => {
+    root.classList.add('is-open'); window.__ready = true;
+    if (frozenT !== null || stage.turn) return;
+    fade(0, 2200, stage.turn);
+  });
+  window.addEventListener('load', () => { for (let i = 1; i < PICTURES.length; i++) noise.load(i); });
+} else {
+  show(0, 0);
+  root.classList.add('is-open');
+  window.__ready = true;
+}
+if (frozenT !== null) {                                     // ?t=2 shows a picture, ?t=2.5 its noise (check-only)
+  const i = Math.round(frozenT - 0.01), s = smooth(0, 1, 1 - Math.abs(2 * (frozenT % 1) - 1));
+  stage.turn++; reveal(stepEls[i]);
+  Promise.resolve(noise?.load(i)).then(() => show(i, s));
+}
+
+topics.forEach((b) => b.addEventListener('click', () => {
+  const el = b.dataset.go === 'top' ? stepEls[0] : $(`#${b.dataset.go}`);
+  go(el);
+  history.replaceState(null, '', b.dataset.go === 'top' ? location.pathname + location.search : `#${b.dataset.go}`);
+  toStage();
+}));
+// on a phone the picture is above the copy: bring it back into view
+function toStage() { if (window.scrollY > 40 || matchMedia('(max-width: 899.98px)').matches) { if (lenis) lenis.scrollTo(0, { duration: 0.8 }); else window.scrollTo(0, 0); } }
+
+// ============================================================
+// THE QUESTION BOX: home/ask holds the model, the search and the drawing.
+// Nothing of it loads before the first question.
+// ============================================================
+const askForm = $('#ask'), askInput = $('#askInput'), askNote = $('#askNote');
+function mindOff() { root.classList.remove('is-reading'); mind?.cancel(); }
+$('#dock').hidden = false;
+
+const gpuHere = 'gpu' in navigator && !saveData;
+const NOTE = gpuHere ? 'A small AI model reads your question on your own graphics card. It downloads once (23 MB), and your question never leaves this page.'
+  : 'Finds the answer in my own words. Your question never leaves this page.';
+askNote.textContent = NOTE;
+
+const mindArea = (W, H) => (W < 900 ? { x: 20, y: 64, w: W - 40, h: window.innerHeight * 0.39 - 84 } : (() => {
+  const side = Math.max(0, (W - 2 * H) / 2), f = W - 2 * side;
+  return { x: side + f * 0.6, y: H * 0.14, w: f * 0.36, h: H * 0.7 };
+})());
+
+let plain = !gpuHere, busy = 0;
+async function ask(question) {
+  const id = ++busy, turn = ++stage.turn;
+  mindOff(); toStage();
+  askForm.classList.add('is-busy');
+  fade(1, 420, turn);
+  const { search } = await import('./ask/ask.js');
+  const late = () => id !== busy;
+  let a;
+  try {
+    let skip;
+    const skipped = new Promise((r) => { skip = r; });
+    const said = document.createTextNode(''), b = document.createElement('button');
+    b.type = 'button'; b.className = 'link'; b.textContent = 'Use plain search instead';
+    b.addEventListener('click', () => { plain = true; skip(); });
+    const note = (p) => {
+      if (late() || plain) return;
+      said.data = p < 1 ? `Getting the model, ${Math.round(p * 100)}%. ` : 'Starting the model on your graphics card. ';
+      if (!b.isConnected) askNote.replaceChildren(said, b);
+    };
+    const model = plain ? null : search(question, { onProgress: note }).catch((err) => { console.info('plain search:', err.message); return null; });
+    a = (model && await Promise.race([model, skipped])) || await search(question, { model: false });
+  } catch {
+    if (!late()) { askNote.textContent = 'The search could not load. My email is at the end of the page.'; askForm.classList.remove('is-busy'); go(stepEls[0]); }
+    return;
+  }
+  if (late()) return;
+  askNote.textContent = NOTE;
+  if (a.run && turn === stage.turn) {
+    const m = await import('./ask/mind.js');
+    mind ??= m.createMind($('#mind'));
+    if (late() || turn !== stage.turn) { askForm.classList.remove('is-busy'); return; }
+    root.classList.add('is-reading');
+    await mind.play(a.run, { area: mindArea, still: reduced });
+    if (reduced) await new Promise((r) => setTimeout(r, 1200));
+  }
+  askForm.classList.remove('is-busy');
+  if (late() || turn !== stage.turn) return;
+  fill(question, a);
+  await go(answerEl, { picture: a.best ? a.best.scene : 0 });
+}
+
+function fill(question, a) {
+  const link = (p, text) => { const l = document.createElement('a'); l.href = p.href; l.textContent = text; if (/^http/.test(p.href)) { l.target = '_blank'; l.rel = 'noopener'; } else l.addEventListener('click', follow); return l; };
+  $('#answerAsked').textContent = question;
+  $('#answerText').textContent = a.best ? a.best.text : "That isn't on this page, and I won't guess. Email me and I'll answer it myself.";
+  $('#answerText').classList.toggle('is-long', !!a.best && a.best.text.length > 260);
+  $('#answerFrom').replaceChildren(a.best ? link(a.best, `From ${a.best.from}`) : Object.assign(document.createElement('a'), { href: 'mailto:pushkarkumar1005@gmail.com', textContent: 'Email me' }));
+  $('#answerRun').textContent = a.run
+    ? `Read by a 22.7 million parameter model on your ${a.gpu ? `${a.gpu} ` : ''}GPU in ${a.run.ms.toFixed(1)} ms. The engine is WebGPU code written for this page, with no AI library.`
+    : 'Found by plain word search.';
+  $('#answerMore').replaceChildren(...a.more.map((p) => { const li = document.createElement('li'); li.append(link(p, `Also close: ${p.from}`)); return li; }));
+}
+
+askForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const q = askInput.value.trim() || askInput.placeholder;
+  askInput.value = q; askInput.blur();
+  ask(q);
+});
+
+// For AI agents in the browser (WebMCP, window.toolManager): the same search, as a tool.
+if (window.toolManager?.registerTool) {
+  window.toolManager.registerTool({
+    name: 'search_pushkar_kumar',
+    naturalLanguageProperties: {
+      description: 'Search the experience, projects and skills of Pushkar Kumar, AI infrastructure engineer. Returns passages from this page, word for word, with their links.',
+      inputSchema: { type: 'object', properties: { question: { type: 'string', description: 'What you want to know' } }, required: ['question'] },
+    },
+    execute: async ({ question }) => {
+      const a = await (await import('./ask/ask.js')).search(String(question).slice(0, 300), { model: false });
+      return JSON.stringify([a.best, ...a.more].filter(Boolean).map((p) => ({ text: p.text, source: p.from, link: new URL(p.href, location.href).href })));
+    },
+  }).catch((err) => console.info('agent tool not registered:', err.message));
+}
+
+// ============================================================
+// THE FRAME LOOP: smooth scrolling, and the nav's colours
+// ============================================================
+let lastY = -1;
+function frame(time) {
+  if (lenis) lenis.raf(time);
+  const y = window.scrollY;
+  if (y !== lastY) {
+    lastY = y;
+    const theme = y + nav.offsetHeight >= flow.offsetTop + flow.offsetHeight ? 'paper' : 'night';
+    if (nav.dataset.theme !== theme) nav.dataset.theme = theme;
+    nav.classList.toggle('scrolled', y > 8);
+  }
+  requestAnimationFrame(frame);
+}
+
+// ============================================================
+// ANCHORS
+// A topic opens on the stage; a case further down is flagged for a moment.
+// ============================================================
+let userScrolled = false;
+for (const ev of ['wheel', 'touchmove', 'keydown']) window.addEventListener(ev, () => { userScrolled = true; }, { passive: true, once: true });
+
+const flag = (el) => {
+  if (!el.classList.contains('case')) return;
+  el.classList.add('is-flagged');
+  setTimeout(() => el.classList.remove('is-flagged'), 1800);
+};
+const targetY = (target) => Math.max(0, target.getBoundingClientRect().top + window.scrollY - (nav.offsetHeight + 16));
+
+function goTo(target, { instant = false } = {}) {
+  const onStage = target.id === 'top' ? stepEls[0] : stepEls.includes(target) ? target : null;
+  if (onStage) go(onStage, { instant });
+  const y = onStage ? 0 : targetY(target);
+  if (lenis && !instant) lenis.scrollTo(y, { duration: clamp(0.9 + Math.abs(y - window.scrollY) / 9000, 1.2, 2.6), onComplete: () => { if (!onStage) flag(target); } });
+  else { jumpTo(y); if (!onStage) flag(target); }
+}
+
+function follow(e) {
+  const id = e.currentTarget.getAttribute('href');
+  if (id.length < 2) return;
+  const target = $(id);
+  if (!target) return;
+  e.preventDefault();
+  setMenu(false);
+  userScrolled = true;
+  goTo(target);
+  history.replaceState(null, '', id === '#top' ? location.pathname + location.search : id);
+  if (id === '#top') return;
+  if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+  target.focus({ preventScroll: true });
+}
+$$('a[href^="#"]').forEach((a) => a.addEventListener('click', follow));
+
+// Arriving with a hash (other pages link to #work, #lab, …): land on it once the layout has settled
+function settleHash() {
+  if (userScrolled || frozenT !== null || location.hash.length < 2) return;
+  let target = null;
+  try { target = $(location.hash); } catch { /* not a selector */ }
+  if (target && target !== answerEl) goTo(target, { instant: true });
+}
+
 if (!reduced && 'IntersectionObserver' in window) {
   const seen = new IntersectionObserver((entries) => {
     for (const entry of entries) {
@@ -312,7 +393,7 @@ if (!reduced && 'IntersectionObserver' in window) {
       entry.target.classList.add('is-seen');
     }
   }, { threshold: 0.35 });
-  $$('.panel, .paper-case').forEach((p) => seen.observe(p));
+  $$('.paper-case').forEach((p) => seen.observe(p));
 }
 
 // ============================================================
@@ -348,10 +429,5 @@ if (printBtn) printBtn.addEventListener('click', () => { settleCounts(); window.
 // ============================================================
 // START
 // ============================================================
-measure();
-if ('ResizeObserver' in window) new ResizeObserver(() => measure()).observe($('.steps', flow));
-window.addEventListener('resize', measure);
-if (document.fonts && document.fonts.ready) document.fonts.ready.then(measure);
-window.addEventListener('load', () => { measure(); settleHash(); });
-if (frozenT !== null) jumpTo(scrollYForStep(stepEls[Math.round(frozenT)]));
+window.addEventListener('load', settleHash);
 requestAnimationFrame(frame);
