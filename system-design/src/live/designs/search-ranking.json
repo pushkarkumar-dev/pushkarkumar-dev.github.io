@@ -11,7 +11,7 @@
     "dense": { "t": "Meaning index", "sub": "FAISS, one vector a page", "k": "db", "at": [2, 2], "what": "Every page as 768 numbers. Pages with a similar meaning have similar numbers, even with other words." },
     "fuse": { "t": "Rank fusion", "sub": "two lists become one", "k": "app", "at": [3, 1], "what": "Merges by position in each list, because the two kinds of scores cannot be compared." },
     "feat": { "t": "Feature store", "sub": "quality, age, history", "k": "cache", "at": [3, 0], "what": "Extra facts about each page and this user that help decide the order." },
-    "rr": { "t": "Neural re-ranker", "sub": "GPU, reads each match", "k": "brain", "at": [4, 1], "what": "The careful step. It scores each candidate for this exact search and this user." },
+    "rr": { "t": "Neural re-ranker", "sub": "BERT reads the best 50", "k": "brain", "at": [4, 1], "what": "The careful step. It scores each candidate for this exact search and this user." },
     "kafka": { "t": "Kafka", "sub": "clicks and their place", "k": "queue", "at": [1, 2], "what": "Collects which result was clicked, and how high on the page it was." },
     "train": { "t": "Model trainer", "sub": "weekly, fair to clicks", "k": "worker", "at": [3, 2], "what": "Learns from clicks what a good order is, after correcting for where each result was shown." }
   },
@@ -24,7 +24,7 @@
       ["bm", "fuse", "Both lists come together. A page that is high on both goes to the top."],
       ["dense", "fuse", "Duplicates are removed, and about 1,000 candidates remain out of 10 billion pages."],
       ["fuse", "feat", "For each one it reads facts such as quality, age and what this user liked before."],
-      ["fuse", "rr", "Now a strong model scores every candidate on a GPU. That is only possible because so few are left.", { "skip": true }],
+      ["fuse", "rr", "One model scores all 1,000, and a stronger one reads the best 50 on a GPU. That is only possible because so few are left.", { "skip": true }],
       ["rr", "user", "The best 10 appear, in under 200 ms, and not all from the same site."]
     ] },
     { "name": "Learn from clicks", "share": 11, "steps": [

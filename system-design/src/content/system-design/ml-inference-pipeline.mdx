@@ -8,7 +8,7 @@ tags: ["model-serving", "triton", "batching", "canary-deployment", "feature-stor
 companyFlavors: ["Google", "Meta", "Uber", "Airbnb", "Netflix"]
 relatedQuestions: ["recommendation-engine", "feature-store", "fraud-detection"]
 publishedAt: "2025-01-07"
-updatedAt: "2025-01-07"
+updatedAt: "2026-12-22"
 summary: "Design a production ML serving platform that handles model versioning, online and batch inference, adaptive micro-batching, shadow-mode deployment, and canary rollouts with automatic rollback."
 ---
 
@@ -42,7 +42,7 @@ This article designs a production ML serving platform that addresses each of the
 | Question | Ideal Answer | Why It Matters |
 |---|---|---|
 | What model types must be supported? | Classification, regression, ranking, and generative models (LLMs) | Generative models require token streaming and continuous batching; other types use standard batch inference — the architecture differs significantly |
-| What is the online latency SLA? | p99 < 50ms for sub-100MB models | Drives max batch wait timeout; a 50ms p99 budget leaves roughly 5ms for feature retrieval, 5ms for batching overhead, and 40ms for the forward pass |
+| What is the online latency SLA? | p99 < 50ms for sub-100MB models | Drives max batch wait timeout; a 50ms p99 budget leaves roughly 5ms for the forward pass, 5ms for batching overhead, 5ms for the network, and at most 35ms for feature retrieval |
 | What is the peak throughput requirement? | 100K inference RPS online; millions of records per hour for batch | Online serving drives GPU fleet sizing; batch jobs drive distributed compute (Spark or Ray) separately |
 | GPU or CPU inference? | Both — GPU for deep learning models, CPU for gradient boosted trees (XGBoost/LightGBM) | GPU inference requires batching to amortize kernel launch overhead; CPU inference scales horizontally with cores |
 | Online vs. batch inference — both required? | Yes — online for user-facing features, batch for offline scoring pipelines | Online requires sub-50ms with a feature store; batch can tolerate minutes and reads from data warehouse |
@@ -89,13 +89,13 @@ With 50% headroom for load spikes and rolling deployments: $16 \times 1.5 = 24 \
 
 **Micro-batching latency analysis**
 
-Serial serving (no batching): $0.15 \text{ ms per request} \times 32 \text{ sequential requests} = 4.8 \text{ ms total}$.
+Serial serving (no batching): $5 \text{ ms per request} \times 32 \text{ sequential requests} = 160 \text{ ms total}$.
 
 Batched serving: $5 \text{ ms for all 32 requests simultaneously} \approx 0.156 \text{ ms per request}$.
 
-Batching trades a fixed overhead (wait time to fill the batch) for parallelism across 32 requests. At high QPS, the batch fills in under 1ms, so the overhead is negligible.
+Batching trades a fixed overhead (wait time to fill the batch) for parallelism across 32 requests. At high QPS (about 6,000 RPS per GPU), the batch fills in about 5ms, which is small next to the 160ms of serial serving.
 
-$$\text{throughput gain from batching} = \frac{\text{batch size} \times \text{single-request throughput}}{1 + \text{batching overhead ratio}}$$
+$$\text{throughput with batching} = \frac{\text{batch size} \times \text{single-request throughput}}{1 + \text{batching overhead ratio}}$$
 
 At batch size 32, single-request throughput 200 RPS/GPU, and 10% overhead ratio:
 
@@ -111,7 +111,7 @@ Available for model replicas: $80 - 10 = 70 \text{ GB}$, fitting $\lfloor 70 / 1
 
 **Feature store retrieval budget**
 
-With a 50ms p99 SLA and 5ms model forward pass, feature retrieval must complete in: $50 - 5 - 5 = 40 \text{ ms}$ (5ms batching overhead, 5ms network/serialization).
+With a 50ms p99 SLA and 5ms model forward pass, feature retrieval must complete in: $50 - 5 - 5 - 5 = 35 \text{ ms}$ (after the forward pass, 5ms batching overhead and 5ms network/serialization).
 
 Redis p99 < 1ms for hot features; DynamoDB p99 < 10ms for cold features. Feature enrichment pipeline must complete within $\leq 10 \text{ ms}$ to leave headroom.
 
@@ -172,13 +172,15 @@ CREATE TABLE traffic_config (
 );
 
 CREATE TABLE prediction_log (
-    request_id      UUID PRIMARY KEY,
+    request_id      UUID NOT NULL,
     model_id        VARCHAR(100) NOT NULL,
     model_version   VARCHAR(50) NOT NULL,
     input_hash      VARCHAR(64),     -- for cache/dedup
+    inputs          JSONB,           -- feature values the model saw, for a 1% sample (else NULL)
     prediction      JSONB NOT NULL,
     latency_ms      INT NOT NULL,
-    created_at      TIMESTAMPTZ DEFAULT NOW()
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (request_id, created_at)  -- must include the partition column
 ) PARTITION BY RANGE (created_at);
 ```
 
@@ -186,7 +188,7 @@ The `model_versions` table is the source of truth for all artifact metadata. The
 
 The `traffic_config` table uses a separate `shadow_version` column rather than encoding shadow in the `weights` array. Shadow mode is architecturally distinct from A/B testing: shadow traffic does not affect user-facing responses and should not count toward the percentage weights. Keeping shadow separate in the schema makes the intent unambiguous and prevents accidental inclusion of shadow traffic in A/B analysis.
 
-The `prediction_log` is partitioned by `created_at` (daily or weekly). Retaining prediction logs enables: (1) feature drift detection by comparing logged input distributions against training data; (2) label join — after ground truth arrives (e.g., did the user click? did the transaction complete?), the log is joined against outcomes to compute online model performance; (3) debugging canary regressions by replaying logged inputs through both model versions.
+The `prediction_log` is partitioned by `created_at` (daily or weekly). Retaining prediction logs enables: (1) feature drift detection by comparing logged input distributions against training data; (2) label join — after ground truth arrives (e.g., did the user click? did the transaction complete?), the log is joined against outcomes to compute online model performance; (3) debugging canary regressions by replaying logged inputs through both model versions. Drift detection and replay need the feature values themselves, not their hash, so `inputs` keeps them for a 1% sample of requests: at 2 KB each that is 2 MB/s, against 200 MB/s for all of them.
 
 ## Architecture
 
@@ -236,7 +238,7 @@ The adaptive timeout is computed continuously: if the rolling 10-second average 
 
 NVIDIA Triton Inference Server implements dynamic batching natively: set `max_queue_delay_microseconds` (the timeout) and `preferred_batch_size` (target batch size). Triton queues requests and forms batches that satisfy both constraints. Triton also supports sequence batching for RNN models and in-flight batching (continuous batching) for generative models — each requiring different configuration but sharing the same underlying queuing mechanism.
 
-For Transformer models, variable-length input sequences must be padded to a uniform length before batching. Naive padding to the longest sequence in the batch wastes computation: a batch where one sequence has 512 tokens and 31 sequences have 10 tokens pads all 31 short sequences to 512 tokens, multiplying computation by roughly 50×. Efficient packing (bin-packing sequences by length into sub-batches) reduces wasted padding computation by 30–50%. Triton exposes this as the `sequence_batching` policy with `max_sequence_idle_microseconds`.
+For Transformer models, variable-length input sequences must be padded to a uniform length before batching. Naive padding to the longest sequence in the batch wastes computation: a batch where one sequence has 512 tokens and 31 sequences have 10 tokens pads all 31 short sequences to 512 tokens, so the GPU processes 16,384 tokens for 822 real ones, roughly 20× as many. Efficient packing (bin-packing sequences by length into sub-batches) reduces wasted padding computation by 30–50%. Triton does not do this for you: by default its dynamic batcher only combines requests whose inputs have the same shape, so pad or group sequences by length before you send them, or set `allow_ragged_batch` on the input and let the backend handle the mixed lengths.
 
 ## Deep dive: Shadow mode deployment
 
@@ -364,6 +366,7 @@ The `run_batch_loop` coroutine is started once per `ModelServer` instance via `a
 ## Python integration — Part B: ModelRouter
 
 ```python
+import asyncio
 import hashlib
 import redis
 import json
@@ -376,18 +379,20 @@ class ModelRouter:
     """Routes requests to model versions based on traffic config from Redis."""
 
     def __init__(self, redis_client: redis.Redis, servers: dict,
-                 shadow_server=None):
+                 production_version: str, shadow_server=None):
         self.redis = redis_client
         self.servers = servers          # {"v2": ModelServer, "v3": ModelServer}
+        self.production = production_version  # e.g. "v2", status PRODUCTION in the registry
         self.shadow = shadow_server
+        self._shadow_tasks: set[asyncio.Task] = set()
 
     def get_version_for_request(self, model_id: str, user_id: str) -> str:
         config_raw = self.redis.get(f"traffic:{model_id}")
         if not config_raw:
-            return "production"
+            return self.production
 
         config = json.loads(config_raw)
-        weights = config.get("weights", [{"version": "production", "percent": 100}])
+        weights = config.get("weights", [{"version": self.production, "percent": 100}])
 
         bucket = int(hashlib.md5(user_id.encode()).hexdigest(), 16) % 100
         cumulative = 0
@@ -407,9 +412,11 @@ class ModelRouter:
         result = await server.predict(request_id, inputs)
 
         if self.shadow is not None:
-            asyncio.create_task(
+            task = asyncio.create_task(
                 self._run_shadow(request_id, inputs, result["prediction"])
             )
+            self._shadow_tasks.add(task)  # the event loop keeps only a weak reference
+            task.add_done_callback(self._shadow_tasks.discard)
         return result
 
     async def _run_shadow(self, request_id: str, inputs: dict, prod_pred):
@@ -421,7 +428,7 @@ class ModelRouter:
             logger.warning("Shadow inference failed: %s", e)
 ```
 
-The `ModelRouter` uses MD5 as the hash function for bucket assignment — not for security but for consistent, fast bucket assignment. MD5 produces a uniform distribution across [0, 100), ensuring that traffic splits are accurate at scale. The `asyncio.create_task` call for shadow inference is the key concurrency primitive: it fires off the shadow prediction without awaiting the result, so the client's response is not delayed by shadow latency. Shadow failures are logged as warnings, not errors — shadow infrastructure degradation must never affect production serving.
+The `ModelRouter` uses MD5 as the hash function for bucket assignment — not for security but for consistent, fast bucket assignment. MD5 produces a uniform distribution across [0, 100), ensuring that traffic splits are accurate at scale. When Redis has no traffic config for a model, every request goes to the production version. The `asyncio.create_task` call for shadow inference is the key concurrency primitive: it fires off the shadow prediction without awaiting the result, so the client's response is not delayed by shadow latency. Shadow failures are logged as warnings, not errors — shadow infrastructure degradation must never affect production serving.
 
 <TradeoffTable title="Model Serving Frameworks Compared">
 

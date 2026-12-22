@@ -35,9 +35,9 @@
     ] },
     { "name": "Follow a game live", "share": 10, "steps": [
       ["fans", "conn", "The app opens a line to any of the servers. After a lost connection, it also names the last event it saw."],
-      ["conn", "state", "The list of events is in Redis, so any server can look up what the fan has missed."],
-      ["conn", "pub", "The server tunes in to the channel of this game, unless it already did for another fan."],
-      ["conn", "fans", "The missed goals arrive in the right order. From then on, everything comes live."]
+      ["conn", "pub", "First, the server tunes in to the channel of this game, unless it already did for another fan."],
+      ["conn", "state", "Then it looks up what the fan has missed. The list of events is in Redis, so any server can."],
+      ["conn", "fans", "The missed goals arrive, and everything new comes live. The app ignores an event it already has."]
     ] }
   ],
   "breaks": {

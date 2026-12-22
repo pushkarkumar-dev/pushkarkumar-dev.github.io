@@ -12,7 +12,7 @@
     "api": { "t": "API servers", "sub": "links, views, lists", "k": "app", "at": [1, 2], "what": "Answer the small questions. The heavy video files never pass through them." },
     "kafka": { "t": "Kafka", "sub": "videos to encode", "k": "queue", "at": [3, 2], "what": "Holds the encoding jobs, so an upload does not wait for them." },
     "rec": { "t": "Recommender", "sub": "what to watch next", "k": "brain", "at": [1, 3], "what": "A fast model picks 500 out of 800 million videos. A slower, better one puts them in order." },
-    "count": { "t": "Redis", "sub": "counts the views", "k": "cache", "at": [2, 3], "what": "Adds up views in memory, millions every second." },
+    "count": { "t": "Redis", "sub": "counts the views", "k": "cache", "at": [2, 3], "what": "Adds up views in memory, about 100,000 every second." },
     "db": { "t": "MySQL", "sub": "video details, totals", "k": "db", "at": [3, 3], "what": "Titles, status and view totals. It gets one update per video now and then, not one per view." }
   },
   "links": [["viewer", "edge"], ["edge", "region"], ["region", "s3"], ["viewer", "api"], ["api", "rec"], ["api", "count"], ["count", "db"], ["creator", "s3"], ["creator", "api"], ["api", "kafka"], ["kafka", "trans"], ["trans", "s3"]],
@@ -25,7 +25,7 @@
     ] },
     { "name": "Count a view", "share": 10, "steps": [
       ["viewer", "api", "After 30 seconds of watching, the player reports one view."],
-      ["api", "count", "Redis adds one to a number in memory. A database could not write millions of views a second."],
+      ["api", "count", "Redis adds one to a number in memory. A database could not keep up with one write per view."],
       ["count", "db", "Every 5 minutes, the totals are written to MySQL. That is why the number you see is a little old.", { "later": true }]
     ] },
     { "name": "Suggest the next video", "share": 9, "steps": [

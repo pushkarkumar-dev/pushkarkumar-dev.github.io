@@ -9,7 +9,7 @@ companyFlavors: ["AWS S3", "Google Cloud Storage", "Azure Blob Storage", "MinIO"
 prerequisites: ["consistent-hashing"]
 relatedQuestions: ["dropbox-google-drive", "hdfs-distributed-file-system", "photo-storage-haystack"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design a petabyte-scale object storage system supporting 11 nines of durability using erasure coding, multi-region replication, and an eventually-consistent bucket listing — covering data placement, multipart upload, storage classes, and lifecycle policies."
 javaPackages: ["software.amazon.awssdk:s3:2.25.0", "org.springframework.boot:spring-boot-starter-webflux:3.3.0"]
 ---
@@ -26,8 +26,8 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 <Bookmark slug="s3-object-storage" title="Design S3-like Object Storage" />
 
 <Tldr>
-- **11 nines of durability (99.999999999%) via erasure coding**: Reed-Solomon (6+3) splits each object into 6 data shards and 3 parity shards stored on 9 different storage nodes — any 4 can fail simultaneously and the object is still recoverable. Three-way replication delivers the same durability class at 3× storage cost; erasure coding achieves it at 1.5×.
-- **Separate metadata from data**: a small, highly available, Raft-based metadata service tracks `{bucket, key} → {data node locations, size, ETag, storageClass}`. Data nodes are intentionally dumb — they store raw shard bytes and know nothing about object semantics. Keeping the control plane lean is what enables the metadata service to fit in RAM on a handful of nodes.
+- **11 nines of durability (99.999999999%) via erasure coding**: Reed-Solomon (6+3) splits each object into 6 data shards and 3 parity shards stored on 9 different storage nodes — any 3 can fail simultaneously and the object is still recoverable. Three-way replication reaches only 9 nines and costs 3× the storage; erasure coding reaches 11 nines at 1.5×.
+- **Separate metadata from data**: a highly available, Raft-based metadata service tracks `{bucket, key} → {data node locations, size, ETag, storageClass}`. Data nodes are intentionally dumb — they store raw shard bytes and know nothing about object semantics. Keeping the control plane lean is what lets the metadata service scale by adding more Raft groups.
 - **Eventual consistency for LIST operations**: `LIST` does not reflect objects uploaded in the last few milliseconds because the metadata index is distributed and sharded by key prefix. This is a deliberate architectural trade-off — a strongly consistent global index across 100 million objects per bucket would require coordinated writes to a single shard on every PUT, creating a throughput bottleneck of catastrophic proportions.
 - **Multipart upload for large objects**: split any object larger than 100 MB into parts, upload each part independently (even from different clients or machines), and commit the final object in a single atomic request. Individual failed parts can be retried without restarting the entire upload, and parts are assembled at commit time rather than streamed serially.
 - **Storage classes drive economics at scale**: hot (SSD, sub-millisecond access), standard (HDD, millisecond access), infrequent access (50% cheaper, retrieval fee applies), and Glacier (10× cheaper, 4-hour restore). Lifecycle policies automate transitions between classes based on age and access frequency — the same data that starts its life as a hot object is automatically archived to Glacier after 180 days without a single line of application code change.
@@ -73,8 +73,8 @@ Nail down these eight questions before drawing a single box. Each one changes th
 - **Durability**: 11 nines (99.999999999%) annually — erasure coding with 6+3 Reed-Solomon across 9 nodes in 3 availability zones
 - **Availability**: 99.99% for GET and PUT operations; LIST operations degrade gracefully to 99.9% under metadata partition
 - **Latency**: time-to-first-byte (TTFB) < 50 ms p99 for hot objects on SSD; < 200 ms p99 for standard HDD objects; Glacier restore within 4 hours
-- **Object size**: 1 byte to 5 TB per object; multipart upload required for objects > 100 MB
-- **Throughput**: 10,000 PUT or GET requests per second per bucket; aggregate cluster throughput > 1 TB/sec read and 100 GB/sec write
+- **Object size**: 1 byte to 5 TB per object; multipart upload recommended above 100 MB and required above 5 GB
+- **Throughput**: 10,000 PUT or GET requests per second per bucket; aggregate cluster throughput of at least 1 TB/sec read and 1 TB/sec write
 - **Scale**: support 100 trillion objects across the fleet; 100 million objects per bucket without degradation
 - **Replication**: cross-region replication lag < 60 seconds for 99th percentile of objects under 100 MB
 
@@ -87,10 +87,10 @@ Nail down these eight questions before drawing a single box. Each one changes th
 At 100 trillion objects with 1 KB of metadata per object (bucket name, key, size, ETag, storageClass, shardLocations, createdAt, contentType):
 
 $$
-\text{raw metadata} = 10^{14} \times 1\ \text{KB} = 10^{14}\ \text{KB} = 100\ \text{TB}
+\text{raw metadata} = 10^{14} \times 1\ \text{KB} = 10^{14}\ \text{KB} = 100\ \text{PB}
 $$
 
-100 TB of metadata is large but manageable — it fits on a distributed KV store with commodity NVMe SSDs. With 3× replication of metadata for durability, the metadata cluster requires 300 TB of storage, which is ~50 nodes with 6 TB NVMe each.
+100 PB of metadata is a large storage system of its own, even though it is only 0.1% of the data it describes (1 KB per 1 MB object). It needs a distributed KV store on NVMe SSDs, split into many Raft groups. With 3× replication of metadata for durability, the metadata cluster requires 300 PB of storage, which is ~50,000 NVMe drives of 6 TB each.
 
 **Erasure coding storage overhead**
 
@@ -100,7 +100,7 @@ $$
 \text{EC overhead} = \frac{6 + 3}{6} = 1.5\times
 $$
 
-Compare to 3× replication for the same durability class:
+Compare to 3× replication, which reaches only 9 nines:
 
 $$
 \text{replication overhead} = 3.0\times
@@ -112,7 +112,7 @@ $$
 \Delta = (3.0 - 1.5) \times 1\ \text{EB} = 1.5\ \text{EB of storage}
 $$
 
-At $0.023 per GB per month (S3 Standard pricing), that is roughly $35 million per month in storage savings per exabyte of raw data.
+At \$0.023 per GB per month (S3 Standard pricing), that is roughly \$35 million per month in storage savings per exabyte of raw data.
 
 **Durability math for EC (6+3)**
 
@@ -126,7 +126,7 @@ $$
 \approx \binom{9}{4}(0.01)^4(0.99)^5 \approx 126 \times 10^{-8} \times 0.951 \approx 1.2 \times 10^{-6}\ \text{per object per year}
 $$
 
-With rack-awareness ensuring shards span 3 AZs, correlated failures within an AZ reduce this further by several orders of magnitude — arriving at the $10^{-11}$ range that defines 11 nines.
+This sum assumes that nobody replaces a failed disk for a whole year. In practice the lost shard is rebuilt on another node, so data is lost only if 4 failures fall into the same short repair window. With a 3-day rebuild, the same 1% AFR gives about $3 \times 10^{-12}$ per object per year, below the $10^{-11}$ that defines 11 nines. This holds for independent failures. Correlated failures raise the risk, and that is why the shards span 3 AZs: one outage can take at most 3 of them.
 
 **Write throughput and ingress**
 
@@ -142,13 +142,13 @@ $$
 \text{data node write RPCs/sec} = 10^6 \times 9 = 9 \times 10^6\ \text{RPCs/sec}
 $$
 
-With 10,000 data nodes, each node receives:
+The number of data nodes follows from the capacity. 100 trillion objects of 1 MB, times 1.5 for erasure coding, are 150 EB. With 1.5 PB of disk per node (75 drives of 20 TB), that takes 100,000 data nodes, and each node receives:
 
 $$
-\text{RPCs per node} = \frac{9 \times 10^6}{10{,}000} = 900\ \text{write RPCs/sec}
+\text{RPCs per node} = \frac{9 \times 10^6}{100{,}000} = 90\ \text{write RPCs/sec}
 $$
 
-900 write RPCs/sec per data node is extremely low — modern NVMe SSDs sustain 500,000 IOPS, so data nodes are network-bound, not disk-bound. The bottleneck at scale is the network fabric between the API layer and the data nodes.
+90 write RPCs/sec per data node is low: a shard is about 170 KB (1 MB / 6), so that is 15 MB/sec, spread over 75 drives. Capacity sets the number of data nodes, not write speed. The bottleneck at scale is the network fabric between the API layer and the data nodes, which carries 1.5 TB/sec of new shards.
 
 </Capacity>
 
@@ -271,7 +271,7 @@ MultipartUpload {
 <Mermaid caption="Object storage system: the API layer orchestrates metadata lookups and shard placement. Data nodes are dumb — they store shard bytes and serve them on demand. The replication agent handles async cross-region copy." diagram={`graph TB
   Client --> LB[Load Balancer]
   LB --> API[API Layer\nRequest Router]
-  API --> Meta[Metadata Service\nRaft cluster — 5 nodes]
+  API --> Meta[Metadata Service\nMany Raft groups, 3 copies each]
   API --> DN1[Data Node 1\nShard storage]
   API --> DN2[Data Node 2\nShard storage]
   API --> DN3[...Data Nodes N\nShard storage]
@@ -284,7 +284,7 @@ MultipartUpload {
   Meta --> LifecycleSvc[Lifecycle Scanner\nBackground service]
   LifecycleSvc --> DN1`} />
 
-<Mermaid caption="PUT flow: the API layer encodes the object into 9 EC shards and writes them to 9 data nodes in parallel. After 6 acks (the minimum for reconstruction), it commits the object metadata and returns 200 to the client." diagram={`sequenceDiagram
+<Mermaid caption="PUT flow: the API layer encodes the object into 9 EC shards and writes them to 9 data nodes in parallel. Only after all 9 acks does it commit the object metadata and return 200 to the client. 6 acks would be enough to read the object, but then the loss of one more shard would lose it. If a node does not answer, its shard goes to another node." diagram={`sequenceDiagram
   autonumber
   participant C as Client
   participant A as API Node
@@ -299,10 +299,10 @@ MultipartUpload {
   A->>D1: Write shard 1-6 (parallel)
   A->>D2: Write shard 7-9 (parallel, parity)
   D1-->>A: ACK x6
+  D2-->>A: ACK x3
   A->>M: Commit ObjectMetadata {nodeIds, etag, size}
   M-->>A: 200 OK
-  A-->>C: 200 OK + ETag
-  D2-->>A: ACK x3 (arrives after response — not blocking)`} />
+  A-->>C: 200 OK + ETag`} />
 
 ## Deep dives
 
@@ -310,9 +310,9 @@ MultipartUpload {
 
 Reed-Solomon (6+3) is the workhorse of S3-class durability. The algorithm treats the object as a polynomial over a Galois field. Concretely: split the object into 6 equal data shards of size $S/6$ where $S$ is the total object size. Compute 3 parity shards by evaluating the polynomial at 3 additional points. Store each of the 9 shards on a different physical storage node. The mathematical guarantee: any 6 of the 9 shards are sufficient to reconstruct the original 6 data shards via Lagrange interpolation. This means up to 3 simultaneous shard losses are tolerable — a rack failure that takes down 3 nodes loses at most 3 shards, which is exactly within tolerance.
 
-The read path under erasure coding has a deliberate asymmetry. A healthy read fetches only the 6 data shards — no parity shard needed, no computation beyond reassembly. This keeps the common-case read path clean. When a data node is unavailable, the system falls back to a degraded read: fetch any 6 of the 8 remaining shards and run the Reed-Solomon reconstruction algorithm (matrix inversion over GF(2^8)) to recover the missing shard. Reconstruction is CPU-intensive — roughly 50 MB/sec per core on commodity hardware. For warm or cold tiers where objects live on HDD, this CPU overhead is acceptable relative to the 10–100 ms disk seek latency. For hot objects on SSD where latency is measured in microseconds, this reconstruction penalty is unacceptable — which is exactly why S3 Standard uses 3× replication for hot objects and reserves erasure coding for Standard-IA and Glacier tiers.
+The read path under erasure coding has a deliberate asymmetry. A healthy read fetches only the 6 data shards — no parity shard needed, no computation beyond reassembly. This keeps the common-case read path clean. When a data node is unavailable, the system falls back to a degraded read: fetch any 6 of the 8 remaining shards and run the Reed-Solomon reconstruction algorithm (matrix inversion over GF(2^8)) to recover the missing shard. Reconstruction is CPU-intensive, because every missing byte is computed from six others. As a yardstick for this kind of arithmetic: Backblaze's Java library encodes 17+3 shards at 149 MB/sec on one core. For warm or cold tiers where objects live on HDD, this CPU overhead is acceptable relative to the 10–100 ms disk seek latency. For hot objects on SSD where latency is measured in microseconds, this reconstruction penalty is unacceptable — which is why this design can keep the hottest objects as 3 full copies on SSD and use erasure coding for everything on HDD and colder tiers.
 
-The hedged-reads strategy optimizes the common-case read latency under erasure coding: issue GET requests to all 9 shards simultaneously and return as soon as any 6 arrive. The 3 slowest nodes are simply ignored. This eliminates the tail latency contribution of slow nodes — the p99 latency of a (6+3) hedged read is approximately the p67 latency of a single node read, because you are taking the 6th-order statistic of 9 independent requests. The wasted 3 RPCs are a bandwidth cost, not a latency cost: the result is returned before the 3 stragglers finish. For petabyte-scale storage, this bandwidth overhead is more than offset by the 1.5× storage efficiency compared to 3× replication.
+The hedged-reads strategy optimizes the common-case read latency under erasure coding: issue GET requests to all 9 shards simultaneously and return as soon as any 6 arrive. The 3 slowest nodes are simply ignored. This eliminates the tail latency contribution of slow nodes — the p99 latency of a (6+3) hedged read is approximately the p89 latency of a single node read, because you are taking the 6th-order statistic of 9 independent requests. A read that waits for 6 fixed shards needs all six to be fast, so its p99 is about the p99.8 of a single node. The wasted 3 RPCs are a bandwidth cost, not a latency cost: the result is returned before the 3 stragglers finish. For petabyte-scale storage, this bandwidth overhead is more than offset by the 1.5× storage efficiency compared to 3× replication.
 
 ### Data placement and rack-awareness
 
@@ -345,7 +345,7 @@ For Range requests (`Range: bytes=500-1499`), the API node calculates which shar
 
 The consequence: an application that uploads 10,000 objects and immediately LISTs to verify all arrived will see between 0 and 10,000 of them, depending on how recently each was committed and how quickly its shard's Raft commit propagated to the LIST coordinator. In practice, the lag is typically sub-second, but it can stretch to seconds under high write load.
 
-The practical pattern for applications that need a reliable inventory of uploaded objects is to maintain a separate metadata database (DynamoDB, PostgreSQL) as the canonical list. On every successful PUT (confirmed by a non-error ETag response), write a record to the application database. Treat S3 as the byte store and the application database as the index. `LIST` operations on S3 are then reserved for disaster recovery and consistency audits, not for operational reads.
+The practical pattern for applications that need a reliable inventory of uploaded objects is to maintain a separate metadata database (DynamoDB, PostgreSQL) as the canonical list. On every successful PUT (confirmed by a non-error ETag response), write a record to the application database. Treat the object store as the byte store and the application database as the index. `LIST` operations are then reserved for disaster recovery and consistency audits, not for operational reads.
 
 Delete consistency is handled by tombstone records. When an object is deleted without versioning enabled, the metadata service writes a tombstone entry for that key. The tombstone entry prevents future GETs from returning a result and is propagated to all metadata replicas via the Raft log. Periodic GC jobs physically remove tombstones after a configurable grace period. If a LIST runs during the window between the write and the tombstone propagation, the deleted object may still appear in results — this is the other direction of eventual consistency.
 
@@ -511,7 +511,7 @@ Presigned URLs are generated entirely in memory — `S3Presigner` computes the H
 
 <Pitfall title="Assuming LIST lag is sub-millisecond — it can be seconds under high write load">
 
-In high-throughput workloads, `LIST` can lag behind `PUT` by seconds, not milliseconds. An application that uploads 10,000 objects in a burst and immediately LISTs to verify all objects arrived will see an inconsistent snapshot — potentially missing thousands of recently written objects. The failure mode is subtle: the application logs no errors (the PUTs all returned 200), but its verification step silently passes with incomplete data, leading to downstream processing that skips objects. The correct pattern is to treat S3 as a byte store and maintain a separate strongly-consistent metadata database (DynamoDB with conditional writes, or Postgres) as the canonical index. Write a record to the application database only after the S3 PUT returns successfully. Use `LIST` only for bulk reconciliation and disaster recovery, not for operational read paths.
+In high-throughput workloads, `LIST` can lag behind `PUT` by seconds, not milliseconds. An application that uploads 10,000 objects in a burst and immediately LISTs to verify all objects arrived will see an inconsistent snapshot — potentially missing thousands of recently written objects. The failure mode is subtle: the application logs no errors (the PUTs all returned 200), but its verification step silently passes with incomplete data, leading to downstream processing that skips objects. The correct pattern is to treat the object store as a byte store and maintain a separate strongly-consistent metadata database (DynamoDB with conditional writes, or Postgres) as the canonical index. Write a record to the application database only after the PUT returns successfully. Use `LIST` only for bulk reconciliation and disaster recovery, not for operational read paths.
 
 </Pitfall>
 
@@ -549,7 +549,7 @@ Each part in a multipart upload is an independent EC-encoded mini-object — the
 
 ## Further reading
 
-- [Amazon S3 Consistency Model](https://aws.amazon.com/s3/consistency/) — AWS's official documentation on the strong read-after-write consistency model introduced in December 2020. Explains the implementation mechanism (a distributed cache layer in front of the metadata service that provides linearizable reads for GET and HEAD) and the remaining eventual-consistency surface areas (bucket listing under high write load, presigned URL propagation delay).
+- [Amazon S3 Consistency Model](https://aws.amazon.com/s3/consistency/) — AWS's page on the strong read-after-write consistency introduced in December 2020. It covers GET, PUT and LIST: in S3 today, a new object appears in a LIST as soon as its PUT has succeeded. The design in this article keeps the older, eventual LIST. For the mechanism (a witness that tells the metadata cache when its copy is stale), read [Diving Deep on S3 Consistency](https://www.allthingsdistributed.com/2021/04/s3-strong-consistency.html) by Amazon's CTO, Werner Vogels.
 - [Reed-Solomon Erasure Coding — A Primer](https://en.wikipedia.org/wiki/Reed%E2%80%93Solomon_error_correction) — The mathematical foundations of Reed-Solomon codes, including the Galois field arithmetic that makes shard reconstruction possible. For a practical implementation reference, the [Backblaze Reed-Solomon library](https://github.com/Backblaze/JavaReedSolomon) is open-source Java and shows exactly how the encoding and reconstruction matrices are computed.
 - [Google Colossus Architecture](https://cloud.google.com/blog/products/storage-data-transfer/a-peek-behind-colossus-googles-file-system) — Google's successor to GFS, which underpins Google Cloud Storage. Covers the metadata service (Curators), the storage layer (D servers), and how the architecture evolved from the GFS design to support petabyte-scale object workloads with sub-millisecond metadata lookups.
 - [Finding a needle in Haystack: Facebook's photo storage](https://www.usenix.org/legacy/event/osdi10/tech/full_papers/Beaver.pdf) — Beaver et al., OSDI 2010. Facebook's solution to the small-object storage problem — billions of photos where each photo is hundreds of kilobytes. Covers the index-in-memory design that eliminates disk seeks for metadata, the append-only data layout that amortizes fsync cost across thousands of writes, and the CDN offload strategy. Essential reading for understanding how object storage systems optimize for the small-object case that dominates real workloads by count, even if large objects dominate by bytes.

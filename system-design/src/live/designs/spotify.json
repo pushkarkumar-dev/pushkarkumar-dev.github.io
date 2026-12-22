@@ -20,8 +20,8 @@
       ["app", "play", "You tap a song. The playback service picks the audio file that fits your device and connection."],
       ["play", "user", "It checks your plan, because the best quality, 320 kbps, is for Premium only."],
       ["play", "app", "The app gets a signed link. From here on, the servers have nothing more to do."],
-      ["app", "cdn", "The music streams from the nearest CDN edge. 90% of plays are popular songs that wait there already.", { "stop": 0.9 }],
-      ["cdn", "store", "A rare song is not at the edge, so the CDN fetches it from the main storage."],
+      ["app", "cdn", "The music streams from the CDN nearby. 90% of plays are popular songs that wait there already.", { "stop": 0.9 }],
+      ["cdn", "store", "A rare song is not in the CDN yet, so the CDN fetches it from the main storage."],
       ["app", "cdn", "With 30 seconds left, the app loads and decodes the next song. That is why you hear no gap.", { "later": true }],
       ["app", "kafka", "The play is noted in Kafka, on the side.", { "later": true }]
     ] },

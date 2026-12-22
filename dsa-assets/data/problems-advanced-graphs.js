@@ -12,14 +12,15 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Dijkstra from source k. Min-heap of (time, node). Relax edges greedily. Answer is the max shortest path across all nodes — if any node is unreachable, return -1.",
     "coreIdeaHinglish": "Dijkstra karo source k se. Min-heap me (time, node). Sabse kam time wala pehle process karo. Sabhi nodes ka shortest path ka max = answer. Koi unreachable? Return -1.",
     "approach": [
-      "Build adjacency list; dist = {k: 0}; heap = [(0, k)]",
-      "While heap: t, node = heappop; if t > dist[node]: skip; relax neighbors",
-      "Return max(dist.values()) if len(dist)==n else -1"
+      "Build adj; fill dist with Integer.MAX_VALUE, dist[k] = 0; offer {0, k} to pq",
+      "Poll the entry with the smallest time d, at node u; skip it if d > dist[u]",
+      "For each edge of u: nd = d + its time; if nd is smaller than the neighbor's dist, save it and offer it",
+      "Go through nodes 1 to n: if one is still Integer.MAX_VALUE return -1, else return the largest"
     ],
     "time": "O((V+E) log V)",
     "space": "O(V+E)",
     "pitfalls": [
-      "Skip stale heap entries: if t > dist[node]: continue",
+      "Skip stale heap entries: if (d > dist[u]) continue;",
       "Dijkstra only works with non-negative weights",
       "Answer is MAX of all shortest paths (slowest to reach all nodes)"
     ],
@@ -39,18 +40,19 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "use all flight tickets exactly once; lexicographically smallest itinerary",
       "Eulerian path — Hierholzer's algorithm"
     ],
-    "coreIdea": "Sort neighbors lexicographically. DFS: always take the smallest available destination first. Append to result AFTER all edges from a node are used (post-order). Reverse at the end.",
-    "coreIdeaHinglish": "Neighbors ko sort karo. DFS: hamesha sabse chhota destination pehle. Node ke saare edges use ho jaayein, tab result me add karo (post-order). Reverse karo akhir me.",
+    "coreIdea": "Keep each airport's destinations in a PriorityQueue. DFS: always take the smallest available destination first. Add an airport at the FRONT of route AFTER all its tickets are used (post-order).",
+    "coreIdeaHinglish": "Har airport ke destinations PriorityQueue me rakho. DFS: hamesha sabse chhota destination pehle. Airport ke saare tickets use ho jaayein, tab use route ke aage (index 0 pe) add karo (post-order), isliye akhir me reverse nahi karna padta.",
     "approach": [
-      "adj = {src: sorted(dests) for each ticket}",
-      "dfs(node): while adj[node]: dfs(adj[node].pop(0)); result.append(node)",
-      "Return result reversed"
+      "adj: for each airport, a PriorityQueue of its destinations",
+      "dfs(airport): while its queue is not empty: dfs(pq.poll())",
+      "After that loop: route.add(0, airport), at the front",
+      "Call dfs(\"JFK\") and return route"
     ],
-    "time": "O(E log E) sorting",
+    "time": "O(E²) for E tickets: route.add(0, …) shifts the whole list; O(E log E) if you append and reverse once at the end",
     "space": "O(V+E)",
     "pitfalls": [
-      "Post-order append — add node AFTER all its outgoing edges are exhausted",
-      "Use a sorted list and pop from front (or sort reversed, pop from end for efficiency)",
+      "Add the airport only AFTER all its tickets are used, and at the front of route",
+      "Take a destination with poll(), not peek(): poll() gives the smallest one and also uses up the ticket",
       "Guaranteed to have a valid Eulerian path from 'JFK'"
     ],
     "code": "Map<String,PriorityQueue<String>> adj=new HashMap<>();\nfor(String[] t:tickets) adj.computeIfAbsent(t[0],k->new PriorityQueue<>()).add(t[1]);\nList<String> route=new ArrayList<>();\nvoid dfs(String airport) {\n    PriorityQueue<String> pq=adj.get(airport);\n    while(pq!=null&&!pq.isEmpty()) dfs(pq.poll());\n    route.add(0,airport);\n}\ndfs(\"JFK\");\nreturn route;",
@@ -71,15 +73,15 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Modified Dijkstra: min-heap of (max_elevation_on_path, r, c). For each neighbor, the cost is max(current_max, grid[nr][nc]). Find the path that minimizes the maximum cell value.",
     "coreIdeaHinglish": "Dijkstra karo, par cost = max elevation path pe. Har step pe max(current_max, grid[nr][nc]) track karo. Bottom-right tak minimum max elevation = answer.",
     "approach": [
-      "heap = [(grid[0][0], 0, 0)]; visited = set()",
-      "Pop (cost, r, c): if (n-1,n-1): return cost",
-      "Push neighbors with max(cost, grid[nr][nc])"
+      "dist: best level found per cell, Integer.MAX_VALUE except dist[0][0] = grid[0][0]; offer the start to pq",
+      "Poll the entry with the lowest level d; skip it if d > dist[r][c]; if it is the last cell, return d",
+      "For each neighbor: nd = Math.max(d, grid[nr][nc]); if nd < dist[nr][nc], save it and offer it"
     ],
     "time": "O(n² log n)",
     "space": "O(n²)",
     "pitfalls": [
       "Cost is the MAX elevation on the path, not sum — modified Dijkstra",
-      "Mark visited before pushing (or on pop) to avoid reprocessing",
+      "Offer a neighbor only when nd < dist[nr][nc]: with <=, neighbors at the same level keep putting each other back in pq",
       "Binary search + BFS is an alternative: binary search on answer, BFS to check feasibility"
     ],
     "code": "int n=grid.length;\nint[][] dist=new int[n][n];\nfor (int[] r:dist) Arrays.fill(r,Integer.MAX_VALUE);\ndist[0][0]=grid[0][0];\nPriorityQueue<int[]> pq=new PriorityQueue<>((a,b)->a[0]-b[0]);\npq.offer(new int[]{grid[0][0],0,0});\nint[][] dirs={{0,1},{0,-1},{1,0},{-1,0}};\nwhile (!pq.isEmpty()) {\n    int[] cur=pq.poll(); int d=cur[0],r=cur[1],c=cur[2];\n    if (d>dist[r][c]) continue;\n    if (r==n-1&&c==n-1) return d;\n    for (int[] dir:dirs) {\n        int nr=r+dir[0],nc=c+dir[1];\n        if (nr>=0&&nr<n&&nc>=0&&nc<n) {\n            int nd=Math.max(d,grid[nr][nc]);\n            if (nd<dist[nr][nc]) { dist[nr][nc]=nd; pq.offer(new int[]{nd,nr,nc}); }\n        }\n    }\n}\nreturn dist[n-1][n-1];",
@@ -98,7 +100,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "derive character ordering from sorted alien word list",
       "topological sort on character dependency graph"
     ],
-    "coreIdea": "Compare adjacent words to extract ordering constraints (u comes before v). Build a directed graph and topological sort (Kahn's BFS). If cycle → return ''.",
+    "coreIdea": "Compare adjacent words to extract ordering constraints (u comes before v). Build a directed graph and topological sort (Kahn's BFS). If cycle → return \"\".",
     "coreIdeaHinglish": "Adjacent words compare karo — pehla alag char batata hai order. Graph banao, topological sort karo. Cycle hai? Return empty string.",
     "approach": [
       "Extract edges: for each adjacent word pair, find first differing char",
@@ -108,7 +110,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "time": "O(C) where C = total chars in all words",
     "space": "O(1) — 26 chars max",
     "pitfalls": [
-      "If word2 is a prefix of word1 and comes first → invalid (['abc','ab']) return ''",
+      "If a longer word comes before its own prefix ([\"abc\", \"ab\"]), no order is possible: return \"\"",
       "Only compare adjacent words (not all pairs)",
       "All unique chars must appear in the output — check length for cycle detection"
     ],
@@ -128,19 +130,21 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "cheapest flight from src to dst with at most k stops",
       "Bellman-Ford for k relaxations (not Dijkstra — K-stop constraint)"
     ],
-    "coreIdea": "Bellman-Ford with exactly k+1 relaxations. After i relaxations, prices[v] = cheapest price using at most i edges. Use a copy of prices per round to avoid using edges from the same round.",
-    "coreIdeaHinglish": "Bellman-Ford k+1 rounds chalao. i-th round ke baad prices[v] = i edges me cheapest cost. Har round me copy use karo — same round ke edges avoid karne ke liye.",
+    "coreIdea": "Bellman-Ford with exactly k+1 relaxations. After i relaxations, dist[v] = cheapest price using at most i edges. Use a copy of dist per round to avoid using edges from the same round.",
+    "coreIdeaHinglish": "Bellman-Ford k+1 rounds chalao. i-th round ke baad dist[v] = zyada se zyada i edges me cheapest cost. Har round me copy use karo — same round ke edges avoid karne ke liye.",
     "approach": [
-      "prices = [inf]*n; prices[src]=0",
-      "For _ in range(k+1): tmp = prices.copy(); for each edge (u,v,w): tmp[v] = min(tmp[v], prices[u]+w)",
-      "prices = tmp; Return prices[dst] if != inf else -1"
+      "Fill dist with Integer.MAX_VALUE; dist[src] = 0",
+      "Run k + 1 rounds, each with tmp = dist.clone()",
+      "For each flight u → v with price w: if dist[u] is reached and dist[u] + w < tmp[v], tmp[v] = dist[u] + w",
+      "End of the round: dist = tmp",
+      "Return -1 if dist[dst] is still Integer.MAX_VALUE, else dist[dst]"
     ],
-    "time": "O(K·E)",
+    "time": "O(K·(n + E)) where E = number of flights; the n is for copying dist",
     "space": "O(n)",
     "pitfalls": [
-      "Use a COPY of prices at the start of each round — prevents using multiple edges from the same round",
+      "Use a COPY of dist at the start of each round — prevents using multiple edges from the same round",
       "k STOPS means k+1 edges — run k+1 rounds",
-      "Dijkstra doesn't work here — the K constraint changes which path is optimal"
+      "Plain Dijkstra doesn't work here — the K constraint changes which path is optimal"
     ],
     "code": "int[] dist=new int[n]; Arrays.fill(dist,Integer.MAX_VALUE); dist[src]=0;\nfor(int i=0;i<=k;i++){   // k stops = k+1 flights\n    int[] tmp=dist.clone();\n    for(int[] f:flights){\n        int u=f[0],v=f[1],w=f[2];\n        if(dist[u]!=Integer.MAX_VALUE && dist[u]+w<tmp[v]) tmp[v]=dist[u]+w;\n    }\n    dist=tmp;\n}\nreturn dist[dst]==Integer.MAX_VALUE ? -1 : dist[dst];",
     "variants": [

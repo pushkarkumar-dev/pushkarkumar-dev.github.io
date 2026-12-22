@@ -9,7 +9,7 @@ companyFlavors: ["Twitter Snowflake", "Instagram", "Discord", "MongoDB ObjectId"
 prerequisites: []
 relatedQuestions: ["distributed-rate-limiter", "consistent-hashing", "distributed-kv-store"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design a service that generates globally unique, roughly time-sortable 64-bit IDs at millions per second across distributed nodes — covering Snowflake layout, clock skew handling, and monotonicity guarantees without coordination."
 javaPackages: ["com.twitter:snowflake_2.13:1.0.0"]
 ---
@@ -57,7 +57,7 @@ The engineering community converged on a purpose-built solution: embed a millise
 ## Functional requirements
 
 - Generate globally unique IDs on demand with no central coordinator
-- Each ID must fit in a 64-bit signed integer (compatible with most database engines and JSON without precision loss)
+- Each ID must fit in a 64-bit signed integer (compatible with most database engines; sent as a string in JSON, because JavaScript loses digits above 2^53)
 - IDs must be k-sortable: IDs generated within the same millisecond window may arrive in any order relative to each other, but IDs from different milliseconds must sort in wall-clock order
 - IDs must be opaque enough that machine ID and timestamp are not immediately obvious from the raw integer without documentation
 - The system must support horizontal scaling by adding new generator nodes without coordination beyond initial machine ID assignment
@@ -116,7 +116,7 @@ Response:
 
 ```json
 {
-  "id": "1750234567890432001",
+  "id": "708105889898328064",
   "generatedAtMs": 1746662400123
 }
 ```
@@ -130,12 +130,12 @@ GET /id/batch?count=500
 Response:
 
 ```json
-[1750234567890432001, 1750234567890432002, ...]
+["708105889898328064", "708105889898328065", ...]
 ```
 
 Constraints:
 - `count` capped at 1000 per request to bound response size
-- IDs returned as JSON strings when targeting JavaScript clients (64-bit integers exceed `Number.MAX_SAFE_INTEGER`)
+- IDs are always returned as JSON strings, for the sake of JavaScript clients (64-bit integers exceed `Number.MAX_SAFE_INTEGER`)
 - No authentication required if the endpoint is internal-only; add mTLS or a service mesh policy if exposed externally
 
 ## Data model
@@ -179,7 +179,7 @@ sequenceDiagram
   IDNode->>IDNode: if timestamp == lastMs → seq++\nelse → seq = 0, lastMs = timestamp
   IDNode->>IDNode: if seq overflows → spinwait for next ms
   IDNode->>IDNode: id = (timestamp - epoch) << 22 | machineId << 12 | seq
-  IDNode-->>Client: { id: "1750234567890432007" }
+  IDNode-->>Client: { id: "708105889898328064" }
 ```
 </Mermaid>
 
@@ -303,18 +303,18 @@ public class IdController {
     @GetMapping
     public IdResponse generate() {
         long id = generator.nextId();
-        return new IdResponse(id, SnowflakeIdGenerator.extractTimestamp(id));
+        return new IdResponse(String.valueOf(id), SnowflakeIdGenerator.extractTimestamp(id));
     }
 
     @GetMapping("/batch")
-    public List<Long> batch(@RequestParam(defaultValue = "100") int count) {
+    public List<String> batch(@RequestParam(defaultValue = "100") int count) {
         if (count > 1000) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         return LongStream.range(0, count)
-            .mapToObj(_ -> generator.nextId())
+            .mapToObj(_ -> String.valueOf(generator.nextId()))
             .toList();
     }
 
-    record IdResponse(long id, long generatedAtMs) {}
+    record IdResponse(String id, long generatedAtMs) {} // a string: JavaScript would round the number
 }
 ```
 
@@ -381,15 +381,15 @@ When the node restarts, `lastTimestamp` is initialized to `-1L` (or read from du
 </Curveball>
 
 <Curveball>
-**"You need to shard a users table by ID. A Snowflake ID in the shard key means new rows always land on the same hot shard for ~1 ms. How do you fix this?"**
+**"You need to shard a users table by ID. A Snowflake ID in the shard key means new rows keep landing on the same hot shard. Why, and how do you fix this?"**
 
-This is the monotonic key hot-partition problem. Because the timestamp occupies the high bits, all IDs generated in the current millisecond share the same high-bit prefix, which routes them to the same shard if your sharding function is `id % N`. Two mitigations:
+This is the hot-partition problem, and the cause depends on how you shard. With **range sharding**, the timestamp in the high bits makes every new ID the largest so far, so all inserts go to the last range. With **`id % N`**, the timestamp hardly matters: for N = 8 or 16 only the lowest bits count, and they belong to the sequence. The sequence restarts at 0 every millisecond, so when a node makes at most one ID per millisecond, every ID ends in zeros and goes to shard 0. Only at a high rate do the IDs of one millisecond spread evenly. Two mitigations:
 
-1. **Shard by a derived attribute**, not the ID itself. Shard by `user_id % N` (where `user_id` is a Snowflake ID) rather than `id % N` for unrelated tables. The writes are still hot on the user table but scattered across shards for writes that reference the user.
+1. **Hash the Snowflake ID for shard routing.** Use `hash(id) % N` with a hash that mixes all bits, such as MurmurHash3. The stored ID is unchanged; only the sharding function uses the hash, so sortability in the stored value is preserved. XOR with a fixed salt is not enough: IDs that end in the same bits still end in the same bits afterwards. The price is that a time-range query has to ask every shard.
 
-2. **Bit-shuffle the Snowflake ID for shard routing.** XOR the ID with a per-deployment salt or reverse the bit order before computing `id % N`. The stored ID is unchanged; the sharding function just uses a shuffled version. This distributes current-millisecond IDs across shards while preserving sortability in the stored value.
+2. **Shard related tables by their owner**, not by their own ID. Use `hash(user_id) % N` for orders or posts. All rows of one user stay on one shard, and writes spread out because many users write at the same time.
 
-For new designs, consider putting the machine ID or sequence bits in the most significant position for sharding purposes (not storage) — a technique called ID smearing. CockroachDB uses a similar trick internally.
+For range-sharded databases, put a small shard number computed from the hash in front of the ID in the index key. CockroachDB offers this as hash-sharded indexes.
 </Curveball>
 
 <Curveball>

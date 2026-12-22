@@ -8,7 +8,7 @@ tags: ["game-loop", "UDP", "lag-compensation", "state-sync", "redis", "matchmaki
 companyFlavors: ["Riot Games", "Epic Games", "Blizzard", "Valve"]
 relatedQuestions: ["live-sports-scores", "collaborative-editor", "zoom-video-conferencing"]
 publishedAt: "2025-01-07"
-updatedAt: "2025-01-07"
+updatedAt: "2026-12-22"
 summary: "Design an authoritative game server with deterministic tick-based simulation, client-side prediction, lag compensation via history buffers, and a matchmaking service that pairs players by skill rating."
 ---
 
@@ -54,7 +54,7 @@ This design covers a 5v5 competitive FPS as the primary case (League of Legends 
 
 ## Functional requirements
 
-- Real-time game state synchronization across all players in a match, delivered at 64 Hz server tick rate
+- Real-time game state synchronization across all players in a match, simulated at a 64 Hz server tick rate and sent to each player 20 times a second
 - Authoritative server model: the server owns all game state; clients submit inputs and receive state updates; no client can self-report positions, health, or hit outcomes
 - Matchmaking by skill rating (ELO/TrueSkill), including lobby creation, ready-check, and match assignment to a dedicated game server
 - Player input processing at a fixed tick rate: keyboard state, mouse direction, and action inputs are batched per tick
@@ -133,6 +133,7 @@ Game session (WebSocket / UDP):
     InputPacket {
       tick:     uint32,        // client's local tick number
       sequence: uint32,        // monotonically increasing sequence
+      ackTick:  uint32,        // newest serverTick this client has received
       inputs:   bitfield,      // W=0x01, A=0x02, S=0x04, D=0x08, SHOOT=0x10, etc.
       yaw:      float32,       // camera horizontal angle
       pitch:    float32        // camera vertical angle
@@ -141,6 +142,7 @@ Game session (WebSocket / UDP):
   Server → Client:
     StatePacket {
       serverTick: uint32,
+      baseTick:   uint32,      // the changes are against this tick (0 = full state)
       entities: [
         { id, posX, posY, posZ, velX, velY, velZ, health, animState }
       ],
@@ -180,6 +182,9 @@ CREATE TABLE match_players (
     assists         INT DEFAULT 0,
     rating_before   INT NOT NULL,
     rating_after    INT,
+    result          VARCHAR(10),   -- WIN | LOSS | ABANDONED
+    disconnect_at   TIMESTAMPTZ,
+    reconnected     BOOLEAN,
     PRIMARY KEY (match_id, player_id)
 );
 
@@ -246,16 +251,17 @@ every 15.6ms:
   2. Apply inputs to simulation: move entities, apply physics
   3. Run collision detection and damage calculation
   4. Advance game state to tick N+1
-  5. Serialize delta-compressed state snapshot
-  6. Send state to all clients (or relevant subset for large worlds)
-  7. Store snapshot in history buffer (for lag compensation)
+  5. Store snapshot in history buffer (for lag compensation and deltas)
+  6. On every 3rd or 4th tick (20 per second), for each client:
+     serialize the changes since the last state it acknowledged
+  7. Send them to that client (or relevant subset for large worlds)
 ```
 
 The tick loop uses a high-resolution timer (`System.nanoTime()` on the JVM) to stay frame-aligned. If a tick runs over budget — say, a complex collision frame takes 18ms instead of 15.6ms — the loop skips the sleep and catches up on the next cycle. Sustained overruns indicate under-provisioned compute for the match complexity; the fleet manager monitors this via a tick-overrun counter exported as a Prometheus metric.
 
 The history buffer retains the last 64 snapshots (1 second at 64 Hz). This is sufficient to rewind for any client with RTT under 1 second — which covers p99.9 of all players on a properly region-matched server. At 1.5 KB per snapshot, the per-match history buffer consumes $64 \times 1.5 \text{ KB} = 96 \text{ KB}$ of in-process memory — negligible.
 
-Delta compression reduces state packet size significantly. Rather than sending all 10 entity states on every packet, the server only includes entities whose state changed since the last acknowledged packet for that client. For a 10-player match where only 3 players are moving in a given tick, the packet shrinks by ~70%.
+Delta compression reduces state packet size significantly. Rather than sending all 10 entity states on every packet, the server only includes entities whose state changed since the last acknowledged packet for that client. Every input packet carries that acknowledgment (`ackTick`), so when a state packet is lost, the next one still builds on a state the client has. For a 10-player match where only 3 players are moving in a given tick, the packet shrinks by ~70%.
 
 ## Deep dive: client-side prediction and reconciliation
 
@@ -270,7 +276,7 @@ One hundred milliseconds of input lag is immediately perceptible and makes the g
 
 1. Client presses W and **immediately** applies the move locally (optimistic render)
 2. Input packet is sent to the server, tagged with client tick number
-3. Server processes the input at tick N (arriving ~4 ticks late at 64 Hz with 62.5ms RTT)
+3. Server processes the input at tick N (arriving ~2 ticks late at 64 Hz with 62.5ms RTT, because the input only travels one way)
 4. Server sends authoritative state for tick N
 5. Client receives the server state and **reconciles**
 
@@ -314,13 +320,13 @@ The matchmaking algorithm runs as a scheduled job every 500ms:
 
 1. Pull candidates from the Redis sorted set, ordered by join time (oldest first for fairness)
 2. For each candidate, compute their current acceptable skill band based on wait time: `band = BASE_BAND + (waitSecs / 15) * BAND_EXPAND_PER_15S`
-3. Anchor on the first candidate's rating; accept subsequent candidates within the band
+3. Anchor on the first candidate's rating; accept other candidates within the anchor's band. If fewer than 10 players fit, try the next candidate as the anchor, so that one player with a rare rating does not block everybody behind them
 4. When 10 players are assembled, balance teams by minimizing the difference in sum-of-ratings between teams (greedy assignment works well for 10 players)
 5. Remove all matched players from the queue atomically using `ZREM`
 6. Request a game server allocation from the fleet manager
 7. Publish a `MatchFormedEvent` to Kafka for downstream notification
 
-The timeout relaxation (expanding the band every 15 seconds) prevents players at the tails of the skill distribution from waiting indefinitely. A brand-new player at 1000 ELO facing no one else near their rating will eventually match against players at 1150 ELO after 30 seconds of waiting — acceptable for casual play, but in ranked modes the band expansion can be capped at ±200 ELO to protect rating integrity.
+The timeout relaxation (expanding the band every 15 seconds) prevents players at the tails of the skill distribution from waiting indefinitely. A brand-new player at 1000 ELO facing no one else near their rating will eventually match against players at 1200 ELO after 30 seconds of waiting — acceptable for casual play, but in ranked modes the band expansion can be capped at ±200 ELO to protect rating integrity.
 
 Team balance is a constraint satisfaction problem that becomes NP-hard at large player counts, but for 10 players a greedy sort-and-assign (sort players by rating, alternate assignment) finds near-optimal balance quickly.
 
@@ -338,8 +344,10 @@ public class GameTickLoop implements Runnable {
     private final HistoryBuffer historyBuffer;
 
     private static final int TICK_RATE_HZ = 64;
+    private static final int SEND_RATE_HZ = 20;
     private static final long TICK_NANOS = 1_000_000_000L / TICK_RATE_HZ;
 
+    private final Map<UUID, Long> ackedTick = new HashMap<>();  // newest state each client has
     private volatile boolean running = true;
     private long currentTick = 0;
 
@@ -366,13 +374,20 @@ public class GameTickLoop implements Runnable {
         List<InputPacket> inputs = inputBuffer.drain();
         for (InputPacket input : inputs) {
             state.applyInput(input.getPlayerId(), input.getInputs(), currentTick);
+            ackedTick.merge(input.getPlayerId(), input.getAckTick(), Math::max);
         }
         state.simulate(TICK_NANOS);
         GameSnapshot snapshot = state.takeSnapshot(currentTick);
         historyBuffer.store(currentTick, snapshot);
-        byte[] delta = serializer.deltaEncode(snapshot,
-            historyBuffer.get(currentTick - 1));
-        gateway.broadcastToMatch(state.getMatchId(), delta, currentTick);
+
+        // 20 of the 64 ticks in a second also send a packet
+        if (currentTick * SEND_RATE_HZ / TICK_RATE_HZ
+                == (currentTick - 1) * SEND_RATE_HZ / TICK_RATE_HZ) return;
+        for (UUID playerId : state.getPlayerIds()) {
+            // null when nothing is acknowledged or it left the buffer: then encode the full state
+            GameSnapshot base = historyBuffer.get(ackedTick.getOrDefault(playerId, 0L));
+            gateway.send(playerId, serializer.deltaEncode(snapshot, base), currentTick);
+        }
     }
 
     public HitResult evaluateHit(ShootEvent event, long clientTick) {
@@ -402,6 +417,8 @@ public class MatchmakingService {
     private static final int BASE_BAND = 100;
     private static final int BAND_EXPAND_PER_15S = 50;
 
+    private record Waiting(String playerId, double rating, int band) {}
+
     @Scheduled(fixedDelay = 500)
     public void runMatchmaking() {
         for (String mode : List.of("ranked_5v5", "unranked_5v5")) {
@@ -417,9 +434,7 @@ public class MatchmakingService {
             redis.opsForZSet().rangeWithScores(queueKey, 0, 99);
         if (candidates == null || candidates.size() < PLAYERS_PER_MATCH) return;
 
-        List<String> matched = new ArrayList<>();
-        double anchorRating = -1;
-
+        List<Waiting> waiting = new ArrayList<>(); // oldest first
         for (ZSetOperations.TypedTuple<String> entry : candidates) {
             String playerId = entry.getValue();
             Map<Object, Object> meta = redis.opsForHash()
@@ -428,13 +443,17 @@ public class MatchmakingService {
             long joinedAt = Long.parseLong((String) meta.getOrDefault("joinedAt",
                 String.valueOf(now)));
             int waitSecs = (int) ((now - joinedAt) / 1000);
-            int band = BASE_BAND + (waitSecs / 15) * BAND_EXPAND_PER_15S;
+            waiting.add(new Waiting(playerId, rating,
+                BASE_BAND + (waitSecs / 15) * BAND_EXPAND_PER_15S));
+        }
 
-            if (anchorRating < 0 || Math.abs(rating - anchorRating) <= band) {
-                if (anchorRating < 0) anchorRating = rating;
-                matched.add(playerId);
-                if (matched.size() == PLAYERS_PER_MATCH) break;
-            }
+        // The oldest player is the first anchor; if too few others fit, the next one is
+        List<String> matched = List.of();
+        for (Waiting anchor : waiting) {
+            matched = Stream.concat(Stream.of(anchor), waiting.stream().filter(p -> p != anchor
+                    && Math.abs(p.rating() - anchor.rating()) <= anchor.band()))
+                .limit(PLAYERS_PER_MATCH).map(Waiting::playerId).toList();
+            if (matched.size() == PLAYERS_PER_MATCH) break;
         }
 
         if (matched.size() < PLAYERS_PER_MATCH) return;
@@ -484,13 +503,13 @@ First, distinguish a temporary disconnect (flaky WiFi) from a permanent rage-qui
 3. If the player reconnects within 30 seconds, the game server sends a full state snapshot to resync the client (delta encoding won't work here — the client has missed multiple seconds of state)
 4. If the window expires, the entity is removed from the match; depending on game design, an AI bot takes over or the team plays short
 
-Rating penalties for disconnects deserve careful design. A first disconnect in 30 days should carry no penalty — network issues happen. Repeated disconnects within a short window (>3 in 7 days) trigger a warning and eventually a matchmaking ban. The `match_players` table records a `disconnect_at` timestamp and `reconnected` boolean for this analysis. Never apply a rating loss for a disconnect mid-match; instead, mark the match result as `ABANDONED` for that player, which counts as a loss but without the full ELO delta.
+Rating penalties for disconnects deserve careful design. A first disconnect in 30 days should carry no penalty — network issues happen. Repeated disconnects within a short window (>3 in 7 days) trigger a warning and eventually a matchmaking ban. The `match_players` table records a `disconnect_at` timestamp and `reconnected` boolean for this analysis. For a disconnect that does count, do not apply the full rating loss; mark the match result as `ABANDONED` for that player, which counts as a loss with a reduced ELO delta.
 
 </Curveball>
 
 <Curveball title="How would you support 100-player Battle Royale instead of 10-player team fights?">
 
-The 10-player state snapshot at ~1.5 KB per packet scales linearly — 100 players would produce ~15 KB packets at 20 pps, or 300 KB/s per player, which is 3 MB/s aggregate egress per match. That is untenable on residential connections and expensive at fleet scale.
+The 10-player state snapshot at ~1.5 KB per packet scales linearly — 100 players would produce ~15 KB packets at 20 pps, or 300 KB/s per player, which is 30 MB/s aggregate egress per match. That is hard on weak connections (2.4 Mbit/s for every player) and expensive at fleet scale.
 
 The solution is area-of-interest (AOI) filtering: each player only receives state updates for entities within their visibility radius (e.g., 200m in a Battle Royale shrinking zone). Implementation:
 
@@ -508,9 +527,9 @@ For the tick loop, 100 players means more collision pairs and a larger simulatio
 
 <Curveball title="Your game server fleet is in us-east-1 only. Players in Southeast Asia are getting 250ms RTT. How do you fix this?">
 
-250ms RTT in a competitive FPS is unplayable — lag compensation only helps up to ~150ms, and client-side prediction cannot hide 250ms of input latency. The fix requires multi-region deployment.
+250ms RTT is far over the 150ms limit for acceptable play. Lag compensation can still rewind that far, but targets then get hit long after they reached cover, and client-side prediction hides the delay only for your own movement, not for what other players do. The fix requires multi-region deployment.
 
-**Phase 1 — Add AP and EU regions**: deploy game server fleets in AP-Southeast-1 (Singapore, covering Southeast Asia and Australia) and EU-West-1 (Frankfurt, covering Europe and MENA). This alone brings RTT from 250ms to 20–60ms for most players in those regions.
+**Phase 1 — Add AP and EU regions**: deploy game server fleets in AP-Southeast-1 (Singapore, covering Southeast Asia and Australia) and EU-Central-1 (Frankfurt, covering Europe and MENA). This alone brings RTT from 250ms to 20–60ms for most players in those regions.
 
 **Phase 2 — Region-aware matchmaking**: during matchmaking, record each player's reported region (or auto-detect from IP geolocation). The matchmaking service filters candidates to the same region first. Cross-region matches are only attempted when wait time exceeds a configurable threshold (e.g., 90 seconds), and only if the RTT between regions via a relay is below the 150ms threshold.
 

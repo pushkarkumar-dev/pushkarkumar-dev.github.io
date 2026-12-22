@@ -9,7 +9,7 @@ companyFlavors: ["Amazon DynamoDB", "Apache Cassandra", "Riak", "Voldemort", "Sc
 prerequisites: ["consistent-hashing"]
 relatedQuestions: ["consistent-hashing", "design-a-cache", "distributed-locking-service"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design an eventually-consistent, leaderless distributed key-value store in the style of Amazon Dynamo — covering quorum reads and writes, vector clocks for conflict resolution, gossip-based membership, Merkle trees for anti-entropy, and sloppy quorums for availability under partitions."
 javaPackages: ["redis.clients:jedis:5.1.3", "com.google.guava:guava:33.2.1", "org.springframework.boot:spring-boot-starter:3.3.0"]
 ---
@@ -54,12 +54,12 @@ Lock down these eight questions before sketching any architecture. Each one gate
 | Do we need ordered range scans or just point lookups? | Point lookups only | Range scans require ordered storage (B-tree or sorted SSTable indexes); point lookups work with any partitioning scheme including hash partitioning |
 | What failure domains must we tolerate? | Single AZ failure with optional multi-region active-active | AZ-aware replica placement ensures no two replicas share an AZ; cross-region adds replication lag as a consistency dimension |
 | What conflict resolution strategy? | Last-write-wins for most keys; surfaced conflicts for shopping cart semantics | LWW is simple but lossy; vector clocks + client merge preserves all concurrent writes at the cost of application complexity |
-| Expected key/value size and TTL support? | Keys < 256 bytes, values < 64 KB, TTL support required for session keys | TTL requires a background compaction process and a per-key expiry index; large values affect memtable sizing |
+| Expected key/value size and TTL support? | Keys < 256 bytes, values up to 10 KB, TTL support required for session keys | TTL requires a background compaction process and a per-key expiry index; large values affect memtable sizing |
 
 ## Functional requirements
 
 - `GET(key)` — return the value and vector clock for a key; return nil if the key does not exist or has expired
-- `PUT(key, value, vectorClock)` — write a value with the client-supplied vector clock; if no clock is supplied, the coordinator generates a new one; return the updated vector clock
+- `PUT(key, value, vectorClock)` — write a value with the client-supplied vector clock; if no clock is supplied, the coordinator builds on the stored clock, so the write replaces whatever is there; return the updated vector clock
 - `DELETE(key)` — logically delete the key by writing a tombstone; tombstones are compacted after a configurable grace period to prevent resurrection from stale replicas
 - TTL support: `PUT(key, value, ttlSeconds)` — the key is automatically expired after the TTL elapses; a background sweeper thread handles physical deletion
 - Range scans are explicitly out of scope — this is a hash-partitioned store; ordered access requires a separate secondary index layer
@@ -69,14 +69,14 @@ Lock down these eight questions before sketching any architecture. Each one gate
 - **Read latency**: p99 GET < 5 ms at N=3, R=2 quorum; p50 GET < 1 ms
 - **Write latency**: p99 PUT < 10 ms at W=2 quorum; the coordinator blocks until W acks are received; the third replica write is asynchronous
 - **Availability**: 99.99% (< 52 minutes per year); the system must serve reads and writes during single-node failures and single-AZ outages
-- **Fault tolerance**: survive 2-node failures in a 5-node cluster with N=3, R=2, W=2 quorum (any 3-node subset can still form a quorum)
-- **Scale**: support 100 TB total data with consistent hashing and horizontal sharding; adding nodes should move at most O(k/n) keys
+- **Fault tolerance**: survive any single node failure with N=3, R=2, W=2 (two of a key's three replicas still form a quorum); surviving 2 failures needs N=5, R=3, W=3
+- **Scale**: support 1 TB of data (3 TB with replicas) with consistent hashing and horizontal sharding; adding nodes should move at most O(k/n) keys
 - **Throughput**: 100,000 reads/sec and 10,000 writes/sec sustained across the cluster
 - **Durability**: a confirmed write (W ack) must survive the loss of any single node; data is fsynced to the write-ahead log before the ack is returned
 
 ## Capacity estimation
 
-<Capacity title="Storage, replication, and throughput sizing for a 100 TB dataset">
+<Capacity title="Storage, replication, and throughput sizing for a 1 TB dataset">
 
 **Storage with replication**
 
@@ -92,7 +92,7 @@ $$
 \text{total cluster storage} = 1\ \text{TB} \times 3 = 3\ \text{TB}
 $$
 
-Across 10 nodes with 150 GB of SSD each (e.g., `i3.2xlarge`), the usable storage is:
+Across 10 nodes with 150 GB of SSD each, the usable storage is:
 
 $$
 \text{usable per node} = 150\ \text{GB} \Rightarrow \text{total usable} = 10 \times 150\ \text{GB} = 1.5\ \text{TB}
@@ -259,12 +259,12 @@ The `generation` field disambiguates a restarted node from a node that was merel
 
 The coordinator first determines the preference list: the top N distinct physical nodes clockwise from `hash(key)` on the consistent hash ring. For a write, the coordinator increments its own entry in the vector clock, then sends the write to all N nodes in parallel using a virtual thread per RPC. It waits for W acks before returning to the client. For a read, it sends GET to all N nodes in parallel and waits for R responses. If all R responses carry the same vector clock, it returns that value. If responses carry different clocks, the coordinator compares them:
 
-- If one clock dominates the others (has a strictly greater counter for every node in the other clock), the coordinator returns the dominant version and triggers a **read repair** for the stale nodes.
+- If one clock dominates the others (every counter is at least as high as in the other clocks, and at least one is higher), the coordinator returns the dominant version and triggers a **read repair** for the stale nodes.
 - If no clock dominates (concurrent writes), the coordinator either returns both versions (siblings) for client-side resolution, or applies LWW by wall-clock timestamp if the client has opted into that simpler model.
 
 **Read repair** is the key mechanism that keeps replicas converging without a dedicated sync process. After a quorum read, any replica that returned a stale version receives a background write of the latest version. Over time, any key that is read at least once will converge across all its replicas. Keys that are never read again must be handled by anti-entropy — the Merkle tree mechanism covered below.
 
-The latency profile of quorum reads is bounded by the R-th fastest response out of N parallel requests. With N=3 and R=2, you wait for the 2nd fastest response and ignore the 3rd. This is the **hedged request** property: by firing at all 3 nodes simultaneously, you automatically absorb the variance of the slowest node. The p99 latency of a quorum-2 read is roughly the p66 latency of a single node read — a dramatic improvement over waiting for the median node.
+The latency profile of quorum reads is bounded by the R-th fastest response out of N parallel requests. With N=3 and R=2, you wait for the 2nd fastest response and ignore the 3rd. This is the **hedged request** property: by firing at all 3 nodes simultaneously, you automatically absorb the variance of the slowest node. The p99 latency of a quorum-2 read is roughly the p94 latency of a single node read — a clear improvement over waiting for all three nodes.
 
 ### Vector clocks for conflict detection
 
@@ -275,6 +275,8 @@ A vector clock is a map from node ID to a monotonically increasing counter. Ever
 - **Concurrent**: neither A happens-before B nor B happens-before A. Both writes are equally valid in causal time; the system cannot automatically resolve this.
 
 Consider a shopping cart. Client 1 reads `{items: [A], clock: {node1: 3}}` and adds item B, writing `{items: [A, B], clock: {node1: 4}}`. Meanwhile, Client 2 (having cached the old version) adds item C and writes `{items: [A, C], clock: {node1: 3, node2: 1}}`. Neither clock dominates the other: `{node1: 4}` vs `{node1: 3, node2: 1}` — node1's counter is higher in the first, node2's counter is higher in the second. These are concurrent writes. The correct resolution for a shopping cart is the union: `[A, B, C]`. The API surface must return both siblings to the client, which applies domain-specific merge logic and writes back the resolved value with a merged clock.
+
+One case needs extra care: both clients read `{node1: 3}` and both write through node 1. If node 1 simply added one each time, both versions would carry `{node1: 4}`. Equal clocks mean "same version", so one of the two carts would be lost without a trace. A node therefore never gives out the same counter twice for a key. When its counter has already moved past the one the client saw, the write is concurrent and gets an entry of its own: `{node1: 3, node1/7f3c: 1}` next to `{node1: 4}`. Neither dominates, so both survive as siblings. The same rule holds on every replica: it drops a version only when the clock of another one dominates it, and keeps versions that are concurrent.
 
 Last-write-wins (LWW) resolves the conflict by picking the version with the higher wall-clock timestamp. This is what DynamoDB does by default. LWW is dangerous when clocks drift: NTP jitter of ±100 ms means a write that happened causally later can be assigned a lower timestamp than the write it overwrote. For a shopping cart, LWW means silently losing one client's items. This is why Dynamo's original paper advocates for vector clocks and client-side resolution for data where conflicts must be preserved — not wall-clock ordering.
 
@@ -333,6 +335,9 @@ public final class QuorumCoordinator {
     private final int readQuorum;        // R
     private final int writeQuorum;       // W
     private final ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
+    // Last counter this node gave out for each key. A real node stores it with the data,
+    // so that a restart keeps it
+    private final Map<String, Long> lastCounter = new HashMap<>();
 
     public QuorumCoordinator(ConsistentHashRing<KvNode> ring, int n, int r, int w) {
         this.ring = ring;
@@ -341,35 +346,52 @@ public final class QuorumCoordinator {
         this.writeQuorum = w;
     }
 
-    public VersionedValue get(String key) throws Exception {
+    public List<VersionedValue> get(String key) throws Exception {
         List<KvNode> nodes = ring.getReplicaNodes(key, replicationFactor);
         var futures = nodes.stream()
             .map(node -> CompletableFuture.supplyAsync(() -> node.get(key), pool))
             .toList();
 
-        List<VersionedValue> responses = waitForQuorum(futures, readQuorum);
+        // A node answers with every version it holds. Without the key, it answers with
+        // an empty clock, which any real version replaces
+        List<VersionedValue> responses = waitForQuorum(futures, readQuorum).stream()
+            .flatMap(List::stream).toList();
 
-        // Return the value with the highest vector clock
-        VersionedValue latest = responses.stream()
-            .max(Comparator.comparing(VersionedValue::vectorClock, VectorClock::compareTo))
-            .orElseThrow();
+        // Keep every version that no other version replaces: two or more are siblings
+        var current = new LinkedHashMap<VectorClock, VersionedValue>();
+        for (VersionedValue r : responses)
+            if (responses.stream().noneMatch(o -> r.vectorClock().happensBefore(o.vectorClock())))
+                current.putIfAbsent(r.vectorClock(), r);
 
-        // Read repair: write latest to any stale nodes in background
-        responses.stream()
-            .filter(r -> !r.vectorClock().equals(latest.vectorClock()))
-            .forEach(stale -> pool.execute(() -> stale.node().put(key, latest)));
+        // Read repair: only a node with a replaced version gets the newer one, in background
+        for (VersionedValue stale : responses)
+            current.values().stream()
+                .filter(v -> stale.vectorClock().happensBefore(v.vectorClock()))
+                .forEach(v -> pool.execute(() -> stale.node().put(key, v)));
 
-        return latest;
+        current.remove(VectorClock.empty()); // no node has the key: return an empty list
+        return List.copyOf(current.values());
     }
 
-    public void put(String key, byte[] value, VectorClock clock) throws Exception {
-        VectorClock nextClock = clock.increment(localNodeId());
+    public VectorClock put(String key, byte[] value, VectorClock clock) throws Exception {
+        VectorClock nextClock = clock.increment(clockEntry(key, clock));
         List<KvNode> nodes = ring.getReplicaNodes(key, replicationFactor);
         var futures = nodes.stream()
             .map(node -> CompletableFuture.runAsync(() ->
                 node.put(key, new VersionedValue(value, nextClock)), pool))
             .toList();
         waitForQuorum(futures, writeQuorum);
+        return nextClock;
+    }
+
+    // If another client wrote through this node after this client's read, the two writes are
+    // concurrent. An entry of its own keeps this one from getting the same clock as the other
+    private synchronized String clockEntry(String key, VectorClock seen) {
+        long next = seen.counter(localNodeId()) + 1;
+        if (next <= lastCounter.getOrDefault(key, 0L))
+            return localNodeId() + "/" + UUID.randomUUID();
+        lastCounter.put(key, next);
+        return localNodeId();
     }
 
     private <T> List<T> waitForQuorum(List<CompletableFuture<T>> futures, int quorum)
@@ -385,7 +407,7 @@ public final class QuorumCoordinator {
         }));
         if (!latch.await(100, TimeUnit.MILLISECONDS))
             throw new QuorumException("Failed to reach quorum of " + quorum);
-        return results;
+        return new ArrayList<>(results); // a copy: late answers still add to results
     }
 
     private String localNodeId() {
@@ -410,10 +432,12 @@ public class KvController {
 
     @GetMapping("/{key}")
     public ResponseEntity<KvResponse> get(@PathVariable String key) throws Exception {
-        VersionedValue val = coordinator.get(key);
+        List<VersionedValue> versions = coordinator.get(key);
+        if (versions.isEmpty()) return ResponseEntity.notFound().build();
         return ResponseEntity.ok()
-            .header("X-Vector-Clock", val.vectorClock().encode())
-            .body(new KvResponse(key, val.value()));
+            .header("X-Vector-Clock", mergedClock(versions).encode())
+            .header("X-Version-Siblings", String.valueOf(versions.size()))
+            .body(new KvResponse(key, versions.stream().map(VersionedValue::value).toList()));
     }
 
     @PutMapping("/{key}")
@@ -424,16 +448,22 @@ public class KvController {
             throws Exception {
         VectorClock clock = clockHeader != null
             ? VectorClock.decode(clockHeader)
-            : VectorClock.empty();
-        coordinator.put(key, value, clock);
-        return ResponseEntity.noContent().build();
+            : mergedClock(coordinator.get(key)); // no clock: replace whatever is stored now
+        VectorClock next = coordinator.put(key, value, clock);
+        return ResponseEntity.noContent().header("X-Vector-Clock", next.encode()).build();
     }
 
-    record KvResponse(String key, byte[] value) {}
+    // One clock that covers all versions, so the next PUT replaces every sibling
+    private static VectorClock mergedClock(List<VersionedValue> versions) {
+        return versions.stream().map(VersionedValue::vectorClock)
+            .reduce(VectorClock.empty(), VectorClock::merge);
+    }
+
+    record KvResponse(String key, List<byte[]> values) {}
 }
 ```
 
-The vector clock round-trips through the client: the client reads the `X-Vector-Clock` header on every GET, caches it, and sends it back on the next PUT for the same key. This is the mechanism by which the coordinator knows the causal history of the write and can detect concurrent versions. A client that forgets to send the vector clock (or sends `VectorClock.empty()`) will produce a write with an uninformed clock — the coordinator will not be able to detect conflicts with concurrent writers, effectively forcing LWW behavior for that write. The API design makes this opt-in: `required = false` allows stateless clients to omit the clock, accepting LWW semantics.
+The vector clock round-trips through the client: the client reads the `X-Vector-Clock` header on every GET and PUT response, caches it, and sends it back on the next PUT for the same key. This is the mechanism by which the coordinator knows the causal history of the write and can detect concurrent versions. A client that sends no clock makes a blind write. With an empty clock the new value can look older than the stored one and be thrown away, so the coordinator first reads the stored versions and builds on their merged clock. The write then replaces all of them, even versions this client never saw — effectively LWW behavior for that write, at the price of one extra quorum read. The API design makes this opt-in: `required = false` allows stateless clients to omit the clock, accepting LWW semantics.
 
 <TradeoffTable title="Consistency model comparison for distributed KV stores">
 
@@ -466,19 +496,19 @@ Read repair is free in terms of additional RPCs — you are already reading from
 
 <Curveball question="A network partition splits your 5-node ring into groups [A, B] and [C, D, E]. With N=3, R=2, W=2, which partition can still serve reads? Writes? What happens when the partition heals?">
 
-With N=3 and W=2, a write requires 2 acks from the preference list. For any key whose preference list spans both partitions, the [A, B] partition has at most 2 nodes — it can form a W=2 write quorum only if both A and B are in the preference list for that key. The [C, D, E] partition has 3 nodes and can always form W=2 and R=2 quorums. In practice, the majority partition [C, D, E] continues to serve full read/write traffic. The minority partition [A, B] can serve reads for keys where both A and B are in the preference list (R=2 quorum from 2 nodes — exactly meeting quorum, so zero tolerance for node errors within the partition). Writes from the minority partition either fail quorum or, with sloppy quorum enabled, succeed by writing to nodes outside the preference list with hints. When the partition heals, the Merkle tree anti-entropy process compares root hashes between all replica pairs and streams divergent key ranges. Concurrent writes that occurred on both sides of the partition surface as vector clock conflicts and are resolved by the client or by LWW depending on the configured strategy. The most important operational point: the majority partition's writes are canonical — minority partition writes that conflict are the ones requiring resolution.
+With N=3, R=2 and W=2, every read and write needs 2 acks from the key's own 3 replicas, so what counts is which side holds at least two of them. Of the 10 ways to place 3 replicas on 5 nodes, 7 put two or three in [C, D, E] and 3 put both A and B on the other side. With a strict quorum, the majority partition [C, D, E] can form W=2 and R=2 for every key with at least two replicas there, roughly 70% of keys. The minority partition [A, B] can serve the other 30%, the keys where both A and B are in the preference list (2 nodes exactly meet the quorum, so zero tolerance for node errors within the partition). On the side that holds only one replica of a key, reads and writes fail quorum. With sloppy quorum enabled, writes succeed there too, by writing to nodes outside the preference list with hints, but reads of existing data still fail, because the stand-in nodes do not have it. When the partition heals, hinted handoff delivers those writes, and the Merkle tree anti-entropy process compares root hashes between all replica pairs and streams divergent key ranges. Concurrent writes that occurred on both sides of the partition surface as vector clock conflicts and are resolved by the client or by LWW depending on the configured strategy. The most important operational point: the larger side's writes are not canonical. If both sides accepted a write to the same key, neither version wins by default, and the two need resolution.
 
 </Curveball>
 
 <Curveball question="Two clients simultaneously write different values to the same key with clock {A:1}. After quorum, the cluster has two conflicting versions. How does the client resolve it, and what should your API surface look like?">
 
-The two writes produce clocks `{A:2, nodeX:1}` and `{A:2, nodeY:1}` — neither dominates the other (node X counter is higher in the first, node Y counter is higher in the second). When a subsequent read assembles R=2 responses, it may receive both conflicting versions if different replicas hold different versions. The coordinator detects the conflict by comparing clocks and returns an HTTP 200 with `X-Version-Siblings: 2` and a multipart body containing both versions with their respective clocks. The client is expected to apply domain-specific merge logic — for a shopping cart, union of items; for a counter, sum; for a user profile, last-edited-field wins. The client then writes back the merged value with a merged clock: `{A:2, nodeX:1, nodeY:1}` — this clock dominates both conflicting versions, resolving the conflict on all replicas that receive the next write. The API must be designed to make siblings visible: a simple 200 with a single body silently loses one of the conflicting versions. The Riak HTTP API (`X-Riak-Vclock`, `multipart/mixed` response body for siblings) is the canonical reference implementation for this pattern.
+The two writes, one through node X and one through node Y, produce clocks `{A:1, nodeX:1}` and `{A:1, nodeY:1}` — neither dominates the other (node X counter is higher in the first, node Y counter is higher in the second). When a subsequent read assembles R=2 responses, it may receive both conflicting versions if different replicas hold different versions. The coordinator detects the conflict by comparing clocks and returns an HTTP 200 with `X-Version-Siblings: 2` and a multipart body containing both versions with their respective clocks. The client is expected to apply domain-specific merge logic — for a shopping cart, union of items; for a counter, sum; for a user profile, last-edited-field wins. The client then writes back the merged value with a merged clock: `{A:1, nodeX:1, nodeY:1}` — this clock dominates both conflicting versions, resolving the conflict on all replicas that receive the next write. The API must be designed to make siblings visible: a simple 200 with a single body silently loses one of the conflicting versions. The Riak HTTP API (`X-Riak-Vclock`, `multipart/mixed` response body for siblings) is the canonical reference implementation for this pattern.
 
 </Curveball>
 
-<Curveball question="Your Merkle tree anti-entropy detects a 10% key-range divergence between two nodes after a 30-minute partition. Syncing 10% of 1 TB = 100 GB. How do you sync this without impacting live traffic?">
+<Curveball question="Your Merkle tree anti-entropy detects a 10% key-range divergence between two nodes after a 30-minute partition. Each node holds 3 TB / 25 = 120 GB, so that is up to 12 GB. How do you sync this without impacting live traffic?">
 
-Naively streaming 100 GB at full network speed on a 10 Gbps link takes about 80 seconds — but saturating the NIC during sync would starve live read/write traffic. The mitigation is rate-limited, priority-queued streaming. The sync process runs as a background goroutine (or virtual thread) with a token bucket rate limiter capped at 10–20% of available network bandwidth — roughly 1–2 Gbps, allowing sync to complete in 7–14 minutes while leaving 80% of bandwidth for live traffic. Within the sync, prioritize recently written keys (those with high vector clock counters or recent WAL entries) over cold keys — the hot keys are more likely to be read and will benefit most from being consistent first. The Merkle tree narrows the divergence to specific leaf ranges rather than requiring a full key scan: only keys in the 10% divergent range are streamed. Additionally, the sync is idempotent — if it is interrupted and restarted, it simply compares Merkle hashes again and resumes from where the trees still diverge. The key interview point is demonstrating awareness of the backpressure mechanism: unlimited sync bandwidth is a common operational anti-pattern that has caused cascading failures when syncing a recovered node overwhelms the rest of the cluster.
+Naively streaming 12 GB at full network speed on a 10 Gbps link takes about 10 seconds — but saturating the NIC during sync would starve live read/write traffic. The mitigation is rate-limited, priority-queued streaming. The sync process runs as a background goroutine (or virtual thread) with a token bucket rate limiter capped at 10–20% of available network bandwidth — roughly 1–2 Gbps, allowing sync to complete in 1–2 minutes while leaving 80% of bandwidth for live traffic. Within the sync, prioritize recently written keys (those with high vector clock counters or recent WAL entries) over cold keys — the hot keys are more likely to be read and will benefit most from being consistent first. The Merkle tree narrows the divergence to specific leaf ranges rather than requiring a full key scan: only keys in the 10% divergent range are streamed. Additionally, the sync is idempotent — if it is interrupted and restarted, it simply compares Merkle hashes again and resumes from where the trees still diverge. The key interview point is demonstrating awareness of the backpressure mechanism: unlimited sync bandwidth is a common operational anti-pattern that has caused cascading failures when syncing a recovered node overwhelms the rest of the cluster.
 
 </Curveball>
 

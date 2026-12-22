@@ -9,7 +9,7 @@ companyFlavors: ["Google", "Bing", "Common Crawl", "Apify", "Scrapy Cloud"]
 prerequisites: []
 relatedQuestions: ["top-k-trending", "distributed-unique-id-generator", "design-a-cache"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design a distributed web crawler that discovers and indexes billions of pages — balancing politeness (robots.txt, rate limits per domain), deduplication at scale (Bloom filters + URL fingerprinting), and recrawl scheduling (freshness vs cost)."
 javaPackages: ["org.jsoup:jsoup:1.17.2", "com.google.guava:guava:33.2.1", "org.springframework.kafka:spring-kafka:3.2.0", "org.springframework.boot:spring-boot-starter:3.3.0"]
 ---
@@ -27,7 +27,7 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 
 <Tldr>
 - **BFS is the correct traversal strategy** (not DFS) — it naturally discovers high-PageRank pages first since popular pages have many inbound links; DFS risks sinking deep into one corner of the web before surfacing anything useful
-- **Politeness is mandatory**: obey `robots.txt`, enforce per-domain crawl delay (1 req/sec default), rotate `User-Agent`, and handle `429` responses with exponential backoff — ignoring politeness gets your IP banned and creates legal exposure
+- **Politeness is mandatory**: obey `robots.txt`, enforce per-domain crawl delay (1 req/sec default), send one honest `User-Agent` that names your bot, and handle `429` responses with exponential backoff — ignoring politeness gets your IP banned and creates legal exposure
 - **URL deduplication**: Bloom filter (0.1% false positive rate, zero false negatives) in front of a Redis hash store — never enqueue a URL that has already been seen
 - **Recrawl scheduling**: use a priority queue weighted by page change frequency — news sites need recrawls every few hours; static documentation pages can wait weeks
 - **Trap detection**: detect infinite URL spaces (session IDs, calendar links that extend arbitrarily into the future) via URL normalization and max-depth limits — without these your frontier grows without bound
@@ -107,7 +107,7 @@ $$
 \text{monthly raw storage} = 1{,}000{,}000{,}000 \times 100 \; \text{KB} = 100 \; \text{TB/month}
 $$
 
-At 3-month retention: 300 TB. On S3 Standard at $0.023/GB this is ~$6,900/month — or $2,300/month on S3 Intelligent-Tiering once access patterns stabilize.
+At 3-month retention: 300 TB. On S3 Standard at \$0.023/GB this is ~\$6,900/month — or $2,300/month on S3 Intelligent-Tiering once access patterns stabilize.
 
 **URL frontier storage**
 
@@ -189,14 +189,14 @@ Consumers can also request webhook delivery on a per-domain basis for real-time 
 
 ## Data model
 
-**URL metadata table** (Cassandra — wide-column, write-optimized, partition by domain for locality)
+**URL metadata table** (Cassandra — wide-column, write-optimized, partitioned by `url_hash` so a huge site is spread over all nodes)
 
 ```
 url_hash        TEXT    PRIMARY KEY    -- SHA-256 of normalized URL
 url             TEXT                   -- canonical URL string
 domain          TEXT                   -- extracted hostname
 last_crawled_at TIMESTAMP              -- wall clock of last successful fetch
-crawl_frequency INTERVAL               -- estimated recrawl interval (e.g., 6h, 7d)
+crawl_frequency DURATION               -- estimated recrawl interval (e.g., 6h, 7d)
 page_rank_est   DOUBLE                 -- estimated importance score for priority queue
 status          TEXT                   -- 'pending' | 'crawled' | 'error' | 'blocked'
 http_status     INT                    -- last HTTP status code
@@ -295,9 +295,9 @@ Deduplication operates at three layers, each catching different classes of dupli
 
 **Layer 2 — Bloom filter** (fast RAM lookup, ~18 GB): The Bloom filter answers the question "has this normalized URL hash been seen before?" with zero false negatives. A false positive (the Bloom filter says "seen" when the URL is actually new) results in skipping a URL — acceptable at a 0.1% rate. The filter is initialized on startup by streaming all URL hashes from the Cassandra URL table. New URLs are inserted into the filter as they are enqueued. The filter is sharded across workers by URL hash range so each worker maintains a local shard; cross-shard lookups go to a Redis Bloom filter (using RedisBloom / Bloom-in-Redis Bit operations) as the authoritative shared store.
 
-**Layer 3 — Exact hash set in Redis**: On a Bloom filter miss (the URL might be new), perform an exact lookup in a Redis set: `SISMEMBER seen-urls <url_sha256>`. On confirmed new URL: `SADD seen-urls <url_sha256>` and enqueue. This two-step prevents the Bloom filter's false positives from causing real URLs to be silently dropped by adding an exact confirmation layer that has no false positives.
+**Layer 3 — Exact hash set in Redis**: On a Bloom filter miss (the URL is new), run `SADD seen-urls <url_sha256>` and enqueue the URL only if the reply is `1`. `SADD` is atomic, so when two workers find the same new URL at the same moment, only one of them enqueues it. This layer does not rescue the Bloom filter's false positives: those 0.1% are hits, so they are skipped in Layer 2 and never get here.
 
-**Content deduplication** (detecting near-duplicate pages): Many domains serve the same content at multiple URLs (printer-friendly versions, mobile variants, pagination variants). SimHash computes a 64-bit fingerprint of page content using the XOR of hashed shingles. Two pages whose SimHash fingerprints differ by fewer than 3 bits (Hamming distance < 3) are considered near-duplicates. Only one is indexed. SimHash computation runs in the parser stage and is stored in the URL metadata table under `content_simhash`.
+**Content deduplication** (detecting near-duplicate pages): Many domains serve the same content at multiple URLs (printer-friendly versions, mobile variants, pagination variants). SimHash computes a 64-bit fingerprint of page content by a vote over the hashed shingles: each bit is 1 if most of the shingle hashes have a 1 there. Two pages whose SimHash fingerprints differ by fewer than 3 bits (Hamming distance < 3) are considered near-duplicates. Only one is indexed. SimHash computation runs in the parser stage and is stored in the URL metadata table under `content_simhash`.
 
 ### Recrawl scheduling
 
@@ -347,7 +347,7 @@ public final class CrawlWorker {
     public CrawlWorker(UrlFrontier frontier, ContentStore store, PolitenessScheduler politeness) {
         this.seenUrls = BloomFilter.create(
             Funnels.stringFunnel(StandardCharsets.UTF_8),
-            10_000_000_000L,  // 10B expected URLs
+            1_000_000_000L,   // this node's shard: 10B URLs over 10 nodes
             0.001             // 0.1% FPR
         );
         this.frontier  = frontier;
@@ -356,9 +356,6 @@ public final class CrawlWorker {
     }
 
     public void crawl(String url) throws Exception {
-        if (seenUrls.mightContain(url)) return; // Bloom filter fast-path
-        seenUrls.put(url);
-
         String domain = URI.create(url).getHost();
         politeness.awaitCrawlSlot(domain); // blocks until polite to crawl
 
@@ -368,13 +365,18 @@ public final class CrawlWorker {
             .get();
 
         store.save(url, doc.html());
+        seenUrls.put(url); // a seed was never checked as a link
 
         Set<String> links = doc.select("a[href]").stream()
             .map(a -> a.absUrl("href"))
             .filter(this::isEligible)
             .collect(Collectors.toSet());
 
-        links.forEach(frontier::enqueue);
+        for (String link : links) {
+            if (seenUrls.mightContain(link)) continue; // Bloom filter fast-path
+            frontier.enqueue(link);
+            seenUrls.put(link); // after the enqueue, so a failure loses no URL
+        }
     }
 
     private boolean isEligible(String url) {
@@ -387,7 +389,7 @@ public final class CrawlWorker {
 }
 ```
 
-The `BloomFilter.create` call with `10_000_000_000L` and `0.001` instructs Guava to size the underlying bit array automatically — it computes the optimal bit count and number of hash functions. In production this filter lives in a single JVM process per fetcher node, which is sufficient given that the Bloom filter is also mirrored to a shared Redis instance (RedisBloom) for cross-node lookups. The `isEligible` trap detection is deliberately simple here — production variants add regex-based pattern matching for known spider trap signatures (repetitive path segments, calendar date sequences, query-string depth explosion).
+The `BloomFilter.create` call with `1_000_000_000L` and `0.001` instructs Guava to size the underlying bit array automatically — it computes the optimal bit count (about 1.8 GB here) and number of hash functions. Each fetcher node holds only its own shard, because Guava cannot build one filter for all 10 billion URLs: that needs 144 billion bits, and its bit array ends at about 137 billion. In production, a link outside the node's hash range is looked up in the shared Redis filter (RedisBloom) instead, a step this sample leaves out. The `isEligible` trap detection is deliberately simple here — production variants add regex-based pattern matching for known spider trap signatures (repetitive path segments, calendar date sequences, query-string depth explosion).
 
 ### Part B — Spring Boot Kafka-driven crawler
 
@@ -395,7 +397,9 @@ The `BloomFilter.create` call with `10_000_000_000L` and `0.001` instructs Guava
 package dev.pushkar.crawler;
 
 import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.kafka.annotation.RetryableTopic;
 import org.springframework.kafka.support.Acknowledgment;
+import org.springframework.retry.annotation.Backoff;
 import org.springframework.stereotype.Component;
 import org.springframework.stereotype.Service;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -409,19 +413,19 @@ public class CrawlConsumer {
         this.worker = worker;
     }
 
+    // A failed URL waits in a retry topic (1, 2, 4 minutes), then goes to the dead letter topic
+    @RetryableTopic(
+        attempts = "4",
+        backoff  = @Backoff(delay = 60_000, multiplier = 2, maxDelay = 600_000)
+    )
     @KafkaListener(
         topics    = "url-frontier",
         groupId   = "crawler-workers",
         concurrency = "20"
     )
-    public void onUrl(String url, Acknowledgment ack) {
-        try {
-            worker.crawl(url);
-            ack.acknowledge();
-        } catch (Exception e) {
-            // Negative-ack causes Kafka to redeliver after backoff
-            log.warn("Failed to crawl {}: {}", url, e.getMessage());
-        }
+    public void onUrl(String url, Acknowledgment ack) throws Exception {
+        worker.crawl(url); // do not catch: the exception is what triggers the retry
+        ack.acknowledge();
     }
 }
 
@@ -434,17 +438,16 @@ public class PolitenessScheduler {
         .build();
 
     public void awaitCrawlSlot(String domain) throws InterruptedException {
-        long now  = System.currentTimeMillis();
-        Long next = nextSlot.getIfPresent(domain);
-        if (next != null && next > now) {
-            Thread.sleep(next - now);
-        }
-        nextSlot.put(domain, System.currentTimeMillis() + 1_000); // 1 req/sec
+        long now = System.currentTimeMillis();
+        // merge is atomic per domain, so two threads never get the same slot
+        long next = nextSlot.asMap().merge(domain, now + 1_000,
+            (free, first) -> Math.max(free, now) + 1_000); // 1 req/sec
+        Thread.sleep(next - 1_000 - now); // our slot is one second before the next one
     }
 }
 ```
 
-A few design decisions worth calling out explicitly in an interview. The `concurrency = "20"` annotation on `@KafkaListener` creates 20 consumer threads per application instance, matching the 20-worker assumption in the capacity estimation. The `ack.acknowledge()` call is manual — the `enable-auto-commit=false` Kafka consumer config ensures that a URL is not marked consumed until the crawl actually succeeds. A worker crash between fetching a page and writing to S3 will cause Kafka to redeliver that URL to another worker — an at-least-once delivery guarantee that is correct for a crawler (crawling a page twice is safe; missing a page is not).
+A few design decisions worth calling out explicitly in an interview. The `concurrency = "20"` annotation on `@KafkaListener` creates 20 consumer threads per application instance, matching the 20-worker assumption in the capacity estimation. The `ack.acknowledge()` call is manual — the `enable-auto-commit=false` Kafka consumer config ensures that a URL is not marked consumed until the crawl actually succeeds or the URL is safe in a retry topic. The retry topic also keeps one dead site from holding up every URL behind it. A worker crash between fetching a page and writing to S3 will cause Kafka to redeliver that URL to another worker — an at-least-once delivery guarantee that is correct for a crawler (crawling a page twice is safe; missing a page is not).
 
 The `PolitenessScheduler` implementation above is per-JVM. In a cluster, each fetcher node independently enforces politeness, which means the effective crawl rate per domain is `1 req/sec × number_of_fetcher_nodes` at the cluster level — far too aggressive. The production implementation uses the Redis Lua script shown in the deep dive to enforce a globally shared per-domain slot, replacing the local Caffeine cache with a distributed Redis sorted set.
 
@@ -542,7 +545,7 @@ The key principle: a technical capability to bypass access controls does not imp
 
 - **Common Crawl** — an open repository of web crawl data, crawling roughly 3 billion pages per crawl run, approximately monthly. Their [blog](https://commoncrawl.org/blog) documents engineering decisions including WARC file format (the standard for archiving crawl data), URL deduplication at petabyte scale, and politeness infrastructure. Their architecture is a practical reference for anyone building a general-purpose crawler.
 
-- **Robots Exclusion Protocol** — the IETF draft RFC for `robots.txt` (draft-rep-wg-topic-00) is the authoritative specification, covering syntax, per-user-agent rules, `Crawl-delay`, and `Sitemap` directives. Available at [tools.ietf.org](https://www.rfc-editor.org/rfc/rfc9309).
+- **Robots Exclusion Protocol** (RFC 9309, 2022) — the IETF standard for `robots.txt`, covering syntax, per-user-agent rules, caching, and what to do when the file cannot be fetched. `Crawl-delay` is not part of it: it is an extension that some crawlers honor and Googlebot ignores. Available at [rfc-editor.org](https://www.rfc-editor.org/rfc/rfc9309).
 
 - **Bloom Filters by Example** (llimllib) — an interactive visualization of Bloom filter sizing, false positive rates, and the effect of varying `m` (bits) and `k` (hash functions). Useful for building intuition before deriving the sizing math from first principles.
 

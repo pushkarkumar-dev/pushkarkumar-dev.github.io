@@ -8,7 +8,7 @@ tags: ["OT", "CRDT", "operational-transformation", "conflict-resolution", "webso
 companyFlavors: ["Google Docs", "Notion", "Figma", "Quip", "Dropbox Paper"]
 relatedQuestions: ["multiplayer-game-backend", "live-sports-scores", "slack"]
 publishedAt: "2025-01-07"
-updatedAt: "2025-01-07"
+updatedAt: "2026-12-22"
 summary: "Implement conflict-free concurrent editing with Operational Transformation or CRDTs, maintain causal consistency across all collaborators, persist document history, and fan-out changes in real-time to all active editors."
 ---
 
@@ -201,13 +201,12 @@ CREATE TABLE doc_permissions (
     PRIMARY KEY (doc_id, user_id)
 );
 
-CREATE INDEX ON doc_revisions (doc_id, applied_at)
-    WHERE applied_at > NOW() - INTERVAL '30 days';
+CREATE INDEX ON doc_revisions (applied_at);
 ```
 
-The `doc_revisions` table is the heart of the system. The composite primary key `(doc_id, revision)` makes the range query `WHERE doc_id = ? AND revision BETWEEN ? AND ?` a narrow index scan. The partial index on `applied_at` supports efficient TTL-based cleanup of revisions older than 30 days without scanning the full table.
+The `doc_revisions` table is the heart of the system. The composite primary key `(doc_id, revision)` makes the range query `WHERE doc_id = ? AND revision BETWEEN ? AND ?` a narrow index scan. The index on `applied_at` supports efficient TTL-based cleanup of revisions older than 30 days without scanning the full table.
 
-Redis session state tracks live document state so the OT transform service can read the current revision without a PostgreSQL round-trip on every keystroke:
+Redis session state tracks live document state so the OT transform service can read the current revision without a PostgreSQL round-trip on every keystroke. If the number is missing, for example after a Redis restart, the service takes the larger of `MAX(revision)` and `snapshot_rev` from PostgreSQL:
 
 ```text
 HASH doc:{docId}:session
@@ -220,39 +219,33 @@ SET doc:{docId}:editors
   TTL: none — managed by connect/disconnect events
 
 STRING doc:{docId}:lock
-  → clientId (of the operation currently being applied)
+  → random token of the operation currently being applied
   TTL: 5 seconds — safety valve against lock leaks
 ```
 
-The Redis lock key `doc:{docId}:lock` is the per-document serialization mechanism that OT correctness requires. It is held only during the transform-and-write critical section (typically &lt;5ms) and released immediately after the revision is persisted. A 5-second TTL prevents lock leaks if the transform service crashes mid-operation.
+The Redis lock key `doc:{docId}:lock` is the per-document serialization mechanism that OT correctness requires. It is held only during the transform-and-write critical section (typically &lt;5ms) and released immediately after the revision is persisted. A 5-second TTL prevents lock leaks if the transform service crashes mid-operation. The service deletes the lock only while its own token is still in it, because after a long pause another server may already hold it. If two operations ever aim for the same revision that way, the primary key lets only one of them in.
 
 ## Architecture diagram
 
 <Mermaid diagram={`flowchart TD
-    A[Browser Client A] -->|WebSocket OperationMessage revision=50| B[WebSocket Server 1]
-    C[Browser Client B] -->|WebSocket OperationMessage revision=50| D[WebSocket Server 2]
+    A[Browser Client A] <-->|OperationMessage revision=50, cursor=42, Ack revision=56| B[WebSocket Server 1]
+    C[Browser Client B] -->|OperationMessage revision=50| D[WebSocket Server 2]
     B -->|applyClientOp docId clientRevision op| E[OT Transform Service]
     D -->|applyClientOp docId clientRevision op| E
-    E -->|SETNX doc:id:lock| F[Redis Cluster]
-    E -->|HGET doc:id:session revision| F
-    E -->|SELECT ops WHERE revision BETWEEN 51 AND 55| G[PostgreSQL Revision Log]
-    E -->|INSERT revision 56 transformedOp| G
-    E -->|HSET doc:id:session revision 56| F
+    E -->|Lock doc:id, read its revision, set it to 56| F[Redis Cluster]
+    E -->|SELECT ops 51 to 55, INSERT op 56| G[PostgreSQL Revision Log]
     E -->|Produce key=docId| H[Kafka doc-ops topic]
-    H -->|Consumer group ws-fanout| B
-    H -->|Consumer group ws-fanout| D
-    B -->|OpBroadcast revision=56 to Client B| C
-    D -->|OpBroadcast revision=56 to Client A| A
+    H -->|Own consumer group ws-fanout-1| B
+    H -->|Own consumer group ws-fanout-2| D
+    D -->|OpBroadcast revision=56, cursor of Client A| C
     subgraph Reconnect Flow
     I[Offline Client C] -->|GET /api/v1/docs/id snapshot| J[REST API]
     J -->|SELECT content_snapshot snapshot_rev| G
-    I -->|WebSocket OperationMessage with buffered ops| B
+    I -->|buffered ops| B
     end
     subgraph Presence Flow
-    A -->|PresenceMessage cursor=42| B
     B -->|PUBLISH doc:id:presence cursor event| F
     F -->|SUB doc:id:presence| D
-    D -->|PresenceUpdate to Client B| C
     end`} />
 
 **Online editing flow (step by step)**
@@ -264,7 +257,7 @@ The Redis lock key `doc:{docId}:lock` is the per-document serialization mechanis
 5. The service transforms Client A's operation against each of the 5 missed operations using the OT transform function. The result is a transformed operation that is semantically equivalent to what Client A intended but adjusted for the concurrent changes made by others.
 6. The transformed operation is written to PostgreSQL as revision 56. The Redis session hash is updated atomically to `revision=56`. The lock is released.
 7. The transformed operation is published to the Kafka topic `doc-ops` with the document ID as the partition key.
-8. Both WebSocket servers (1 and 2) are Kafka consumers in the `ws-fanout` consumer group. Each receives the event from Kafka. Server 1 sends an `AckMessage` with `revision=56` to Client A (the sender). Server 2 broadcasts an `OpBroadcast` with `revision=56` to Client B (the other editor).
+8. Both WebSocket servers (1 and 2) are Kafka consumers, each in its own consumer group (`ws-fanout-1`, `ws-fanout-2`), so each receives every event. (In one shared group, only one of them would.) Server 1 sends an `AckMessage` with `revision=56` to Client A (the sender). Server 2 broadcasts an `OpBroadcast` with `revision=56` to Client B (the other editor).
 9. Client B receives the broadcast, applies the operation to its local document, and updates its revision pointer to 56. Client B also transforms any pending local operations against the received operation before retransmitting them.
 
 **Reconnect/offline sync flow**
@@ -289,19 +282,19 @@ Example:
   Document at revision 5: "Hello World"
 
   User A (from revision 5): Insert(5, ",")  → intends "Hello, World"
-  User B (from revision 5): Delete(6, 5)    → intends "Hello" (removes " World")
+  User B (from revision 5): Delete(6, 5)    → intends "Hello " (removes "World")
 
   Server receives A first (revision 6 = "Hello, World"):
     Transform B against A:
       B was Delete(6, 5). A inserted 1 char at position 5, shifting everything after.
-      New B' = Delete(7, 5) → applies to "Hello, World" → "Hello,"
+      New B' = Delete(7, 5) → applies to "Hello, World" → "Hello, "
 
-  Server receives B first (revision 6 = "Hello"):
+  Server receives B first (revision 6 = "Hello "):
     Transform A against B:
       A was Insert(5, ","). B deleted positions 6–10, which are after position 5.
-      A's position 5 is not affected. A' = Insert(5, ",") → applies to "Hello" → "Hello,"
+      A's position 5 is not affected. A' = Insert(5, ",") → applies to "Hello " → "Hello, "
 
-  Both orderings converge to "Hello," ✓
+  Both orderings converge to "Hello, " ✓
 ```
 
 This example illustrates the critical property: the transformation must account for how one operation shifts the positions that subsequent operations reference. The full set of cases — Insert-after-Insert, Insert-after-Delete, Delete-after-Insert, Delete-after-Delete, each with overlapping and non-overlapping ranges — must all be handled correctly. Missing any case leads to document divergence that is extremely difficult to debug in production.
@@ -384,56 +377,90 @@ public class OperationTransformService {
     private final KafkaTemplate<String, DocOpEvent> kafka;
     private final StringRedisTemplate redis;
 
+    // Deletes the lock only if it is still ours: after 5 seconds another server may hold it
+    private static final RedisScript<Long> RELEASE_LOCK = RedisScript.of("""
+        if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+        return 0
+        """, Long.class);
+
     public AppliedOp applyClientOp(String docId, UUID clientId,
                                     long clientRevision, Operation clientOp) {
         String lockKey = "doc:%s:lock".formatted(docId);
+        String sessionKey = "doc:%s:session".formatted(docId);
+        String token = UUID.randomUUID().toString();
         Boolean locked = redis.opsForValue()
-            .setIfAbsent(lockKey, clientId.toString(), Duration.ofSeconds(5));
+            .setIfAbsent(lockKey, token, Duration.ofSeconds(5));
         if (Boolean.FALSE.equals(locked)) {
             throw new ConcurrentEditException("Retry: op in flight for " + docId);
         }
         try {
-            long serverRevision = getCurrentRevision(docId);
-            Operation transformedOp = clientOp;
+            long serverRevision = getCurrentRevision(docId, sessionKey);
+            List<Operation> transformedOps = List.of(clientOp);
             if (clientRevision < serverRevision) {
-                List<DocRevision> missed = revisionRepo.findByDocIdAndRevisionBetween(
+                List<DocRevision> missed = revisionRepo.findByDocIdAndRevisionBetweenOrderByRevision(
                     docId, clientRevision + 1, serverRevision);
                 for (DocRevision past : missed) {
-                    transformedOp = transform(transformedOp, past.getOperation());
+                    for (Operation part : past.getOperation()) {
+                        transformedOps = transformedOps.stream()
+                            .flatMap(op -> transform(op, part).stream()).toList();
+                    }
                 }
             }
             long newRevision = serverRevision + 1;
-            revisionRepo.save(DocRevision.builder()
+            revisionRepo.insert(DocRevision.builder() // plain INSERT, never an update
                 .docId(docId).revision(newRevision).clientId(clientId)
-                .operation(transformedOp).appliedAt(Instant.now()).build());
-            redis.opsForHash().put("doc:%s:session".formatted(docId),
-                "revision", String.valueOf(newRevision));
+                .operation(transformedOps).appliedAt(Instant.now()).build());
+            redis.opsForHash().put(sessionKey, "revision", String.valueOf(newRevision));
             kafka.send("doc-ops", docId,
-                DocOpEvent.of(docId, clientId, newRevision, transformedOp));
-            return new AppliedOp(transformedOp, newRevision);
+                DocOpEvent.of(docId, clientId, newRevision, transformedOps));
+            return new AppliedOp(transformedOps, newRevision);
+        } catch (DataIntegrityViolationException e) { // revision taken: the number in Redis is stale
+            redis.opsForHash().delete(sessionKey, "revision");
+            throw new ConcurrentEditException("Retry: revision taken for " + docId);
         } finally {
-            redis.delete(lockKey);
+            redis.execute(RELEASE_LOCK, List.of(lockKey), token);
         }
     }
 
-    private Operation transform(Operation incoming, Operation concurrent) {
+    // Returns a list because a delete can split in two. The right part comes first,
+    // so applying it does not shift the left one.
+    private List<Operation> transform(Operation incoming, Operation concurrent) {
         if (incoming instanceof InsertOp ins && concurrent instanceof InsertOp cIns) {
             if (cIns.getPosition() <= ins.getPosition()) {
-                return new InsertOp(ins.getPosition() + cIns.getText().length(), ins.getText());
+                return List.of(
+                    new InsertOp(ins.getPosition() + cIns.getText().length(), ins.getText()));
             }
         } else if (incoming instanceof InsertOp ins && concurrent instanceof DeleteOp cDel) {
             if (cDel.getPosition() < ins.getPosition()) {
-                return new InsertOp(
+                return List.of(new InsertOp(
                     Math.max(cDel.getPosition(), ins.getPosition() - cDel.getLength()),
-                    ins.getText());
+                    ins.getText()));
             }
+        } else if (incoming instanceof DeleteOp del && concurrent instanceof InsertOp cIns) {
+            int before = cIns.getPosition() - del.getPosition();
+            int added = cIns.getText().length();
+            if (before <= 0) {
+                return List.of(new DeleteOp(del.getPosition() + added, del.getLength()));
+            } else if (before < del.getLength()) { // typed inside the range: delete around it
+                return List.of(
+                    new DeleteOp(cIns.getPosition() + added, del.getLength() - before),
+                    new DeleteOp(del.getPosition(), before));
+            }
+        } else if (incoming instanceof DeleteOp del && concurrent instanceof DeleteOp cDel) {
+            int start = del.getPosition(), cStart = cDel.getPosition();
+            int overlap = Math.max(0, Math.min(start + del.getLength(), cStart + cDel.getLength())
+                - Math.max(start, cStart));
+            return List.of(new DeleteOp( // length 0 if the other delete already removed it all
+                start <= cStart ? start : Math.max(cStart, start - cDel.getLength()),
+                del.getLength() - overlap));
         }
-        return incoming;
+        return List.of(incoming);
     }
 
-    private long getCurrentRevision(String docId) {
-        Object rev = redis.opsForHash().get("doc:%s:session".formatted(docId), "revision");
-        return rev != null ? Long.parseLong(rev.toString()) : 0L;
+    private long getCurrentRevision(String docId, String sessionKey) {
+        Object rev = redis.opsForHash().get(sessionKey, "revision");
+        return rev != null ? Long.parseLong(rev.toString())
+            : revisionRepo.findLatestRevision(docId); // PostgreSQL: MAX(revision) or snapshot_rev
     }
 }
 ```
@@ -451,8 +478,11 @@ public class DocWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
+        // Edits of two peers arrive on two threads, and a plain session does not allow two senders
+        WebSocketSession safe = new ConcurrentWebSocketSessionDecorator(session, 5_000, 65_536);
+        session.getAttributes().put("safe", safe);
         docSessions.computeIfAbsent(extractDocId(session),
-            k -> ConcurrentHashMap.newKeySet()).add(session);
+            k -> ConcurrentHashMap.newKeySet()).add(safe);
     }
 
     @Override
@@ -462,28 +492,39 @@ public class DocWebSocketHandler extends TextWebSocketHandler {
         String docId = extractDocId(session);
         AppliedOp result = otService.applyClientOp(
             docId, msg.getClientId(), msg.getRevision(), msg.getOp());
-        session.sendMessage(new TextMessage(mapper.writeValueAsString(
-            Map.of("type", "ack", "revision", result.getRevision()))));
+        send((WebSocketSession) session.getAttributes().get("safe"), mapper.writeValueAsString(
+            Map.of("type", "ack", "revision", result.getRevision())));
         String broadcast = mapper.writeValueAsString(Map.of(
             "type", "op", "fromClientId", msg.getClientId(),
-            "revision", result.getRevision(), "op", result.getOp()));
+            "revision", result.getRevision(), "ops", result.getOps()));
         for (WebSocketSession peer : docSessions.getOrDefault(docId, Set.of())) {
             if (peer.isOpen() && !peer.getId().equals(session.getId()))
-                peer.sendMessage(new TextMessage(broadcast));
+                send(peer, broadcast);
+        }
+    }
+
+    // A peer that is gone or too slow must not stop the loop: close it, it reconnects and catches up
+    private void send(WebSocketSession target, String json) throws IOException {
+        try {
+            target.sendMessage(new TextMessage(json));
+        } catch (Exception e) {
+            target.close(CloseStatus.SESSION_NOT_RELIABLE);
         }
     }
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
-        docSessions.values().forEach(s -> s.remove(session));
+        Object safe = session.getAttributes().get("safe");
+        docSessions.values().forEach(s -> s.remove(safe));
     }
+
     private String extractDocId(WebSocketSession session) {
         return session.getUri().getPath().replaceAll(".*/doc/", "");
     }
 }
 ```
 
-Note that `DocWebSocketHandler` handles the local fan-out (to clients on the same WebSocket server node). The Kafka consumer, running in the same service, handles fan-out from operations that arrived at a different node — when another WebSocket server publishes to Kafka, this server's Kafka consumer receives the broadcast and calls a similar loop over `docSessions` to push to locally connected peers. This two-path design (direct local push + Kafka cross-node fan-out) ensures every editor receives every operation regardless of which WebSocket server they are connected to.
+Note that `DocWebSocketHandler` handles the local fan-out (to clients on the same WebSocket server node). The Kafka consumer, running in the same service, handles fan-out from operations that arrived at a different node — when another WebSocket server publishes to Kafka, this server's Kafka consumer receives the broadcast and calls a similar loop over `docSessions` to push to locally connected peers. Each server reads every event, its own included, so a client ignores a revision it has already applied. This two-path design (direct local push + Kafka cross-node fan-out) ensures every editor receives every operation regardless of which WebSocket server they are connected to.
 
 <TradeoffTable title="OT vs CRDT vs Lock-Based Approaches">
 
@@ -552,7 +593,7 @@ The intellectual foundation of Operational Transformation begins with the origin
 
 For practical implementations, **ShareDB** (formerly ShareJS, now maintained by the ShareDB community) is the definitive Node.js OT library — it provides a client-server OT framework with pluggable backends (MongoDB, PostgreSQL) and is the basis of several production collaborative editing products. The ShareDB codebase is small enough to read in a weekend and is invaluable for understanding how the client-side pending operation queue interacts with server acknowledgements.
 
-On the CRDT side, **Y.js** (by Kevin Jahns) is the state-of-the-art open-source CRDT library for collaborative editing. Y.js's technical blog posts explain its YATA algorithm, which achieves O(1) amortized insertion complexity — a significant improvement over naive RGA. **Automerge** (by Martin Kleppmann, author of "Designing Data-Intensive Applications") takes a more academically rigorous approach and supports arbitrary JSON documents as CRDTs, not just text. Kleppmann's 2011 paper with colleagues at Cambridge, "A comprehensive study of Convergent and Commutative Replicated Data Types" (Shapiro et al.), remains the foundational reference for the theoretical underpinnings of CRDTs.
+On the CRDT side, **Y.js** (by Kevin Jahns) is the state-of-the-art open-source CRDT library for collaborative editing. Y.js's technical blog posts explain its YATA algorithm, which achieves O(1) amortized insertion complexity — a significant improvement over naive RGA. **Automerge** (by Martin Kleppmann, author of "Designing Data-Intensive Applications") takes a more academically rigorous approach and supports arbitrary JSON documents as CRDTs, not just text. The 2011 INRIA report "A comprehensive study of Convergent and Commutative Replicated Data Types" by Shapiro, Preguiça, Baquero and Zawirski remains the foundational reference for the theoretical underpinnings of CRDTs.
 
 Figma's engineering blog post "How Figma's multiplayer technology works" (2019) provides an exceptional real-world case study of applying CRDT principles to a non-text collaborative tool — a vector graphics editor — and explains why Figma chose a custom CRDT over OT for its scene graph. Notion's engineering blog has described their migration from a custom conflict resolution system to Y.js, providing insight into the operational challenges of running a CRDT in production at scale.
 

@@ -9,7 +9,7 @@ companyFlavors: ["Amazon", "eBay", "Alibaba", "Shopify"]
 prerequisites: ["google-search", "design-a-cache", "distributed-unique-id-generator"]
 relatedQuestions: ["stripe-payment-gateway", "ticketmaster", "airbnb"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design Amazon's product catalog: a 350M-item database with real-time inventory, per-seller pricing, product search with faceted filtering, and the availability guarantee that drives 'Buy Now' at Black Friday scale."
 javaPackages:
   - "org.springframework.boot:spring-boot-starter-data-elasticsearch:3.3.0"
@@ -91,7 +91,7 @@ Approximately 30% of page views originate from a search result click, giving:
 
 $$4{,}630 \times 0.30 \approx 1{,}389 \text{ search queries/s baseline}$$
 
-Each search query fans out across multiple Elasticsearch shards. With 50 shards per index, each query triggers $\approx 50$ sub-queries internally.
+Each search query fans out across multiple Elasticsearch shards. With 20 primary shards per index, a query that stays in one category triggers $\approx 20$ sub-queries internally.
 
 **Inventory write throughput:**
 
@@ -107,7 +107,7 @@ This includes purchases, returns, warehouse receiving events, and inventory corr
 - Elasticsearch index (search documents): $350\text{M} \times 500\text{ B/doc} = 175\text{ GB}$ compressed, distributed across a cluster.
 - Redis product cache: top 1M products account for $\approx 90\%$ of page views (power-law distribution). Caching top 1M products: $1\text{M} \times 10\text{ KB} = 10\text{ GB}$ — fits comfortably in a Redis cluster.
 
-**Cache impact:** a 90% cache hit rate at the Redis layer means only $\approx 4{,}630 \text{ reads/s}$ reach DynamoDB at baseline — roughly $463\text{ reads/s}$ — a manageable load.
+**Cache impact:** a 90% cache hit rate at the Redis layer means only $\approx 463\text{ reads/s}$ reach DynamoDB at baseline, and $\approx 4{,}630\text{ reads/s}$ at the Prime Day peak — a manageable load.
 </Capacity>
 
 ## API design
@@ -381,16 +381,17 @@ DynamoDB conditional expressions solve this without any locking:
 ```
 UpdateExpression:    SET quantity_available = quantity_available - :qty,
                          quantity_reserved = quantity_reserved + :qty,
-                         last_updated = :now
+                         last_updated = :now,
+                         reservation_#orderId = :orderId
 ConditionExpression: quantity_available >= :qty
                      AND attribute_not_exists(reservation_#orderId)
 ```
 
-The second condition — `attribute_not_exists(reservation_#orderId)` — provides idempotency. If the same order ID attempts to reserve again (network retry, duplicate request), the condition fails on the attribute_exists check and DynamoDB returns ConditionalCheckFailedException, which the Inventory Service maps to a "already reserved" response rather than "out of stock."
+The second condition — `attribute_not_exists(reservation_#orderId)` — provides idempotency. If the same order ID attempts to reserve again (network retry, duplicate request), the condition fails and DynamoDB returns ConditionalCheckFailedException, the same exception as when the units are gone. To tell the two apart, the request sets `ReturnValuesOnConditionCheckFailure` to `ALL_OLD`, so the exception carries the stored item. If that item already holds this order's reservation, the Inventory Service answers "reserved" again rather than "out of stock."
 
-DynamoDB evaluates the condition and performs the update atomically at the partition level. There is no lock — DynamoDB uses optimistic concurrency at the storage layer (last-writer-wins with version vectors). If two concurrent UpdateItem calls race, one wins and one receives a ConditionalCheckFailedException. The loser retries once; if the item is now out of stock, it returns OUT_OF_STOCK immediately. This optimistic approach is dramatically faster under contention than pessimistic locking because failed operations return within milliseconds rather than waiting in a lock queue.
+DynamoDB evaluates the condition and performs the update as one atomic step at the partition level. No caller holds a lock: writes to one item are applied one after the other, and each condition is checked against what the write before it left behind. While enough units are left, two racing UpdateItem calls therefore both succeed. When they race for the last unit, the first one takes it and the second receives a ConditionalCheckFailedException. Retrying would not help: the condition asks for enough units, not for an unchanged version, so the failure already means OUT_OF_STOCK. This optimistic approach is dramatically faster under contention than pessimistic locking because failed operations return within milliseconds rather than waiting in a lock queue.
 
-Reserve expiry: if the buyer does not complete checkout within 30 minutes, a Kafka event `reserve-expires` triggers a compensating UpdateItem that increments `quantity_available` and removes the reservation attribute. This is implemented as a scheduled event published at reservation time with a 1,800-second delay (using Kafka's timestamp-based scheduling or a separate delay queue service).
+Reserve expiry: if the buyer does not complete checkout within 30 minutes, a Kafka event `reserve-expires` triggers a compensating UpdateItem that moves the units from `quantity_reserved` back to `quantity_available` and removes the reservation attribute, on the condition that the attribute is still there (a completed order removes it). The code that makes the reservation does not publish this event itself: a crash between the DynamoDB write and the publish would leave the units reserved for ever. The event comes from the inventory table's DynamoDB stream instead. The stream holds every committed write for 24 hours, with the item before and after it, so a consumer can turn each new reservation attribute into one event, even after a restart. The event carries its due time, 1,800 seconds later. Kafka has no delayed delivery, so the consumer does the waiting: every event has the same delay, so each partition is already in due order, and the consumer pauses it until the first event is due.
 
 ### Product search: Elasticsearch design
 
@@ -400,7 +401,7 @@ The solution is category-routed multi-index architecture. Each top-level product
 
 For cross-category searches ("gifts for dad"), the query fans out to all category indexes — acceptable because cross-category searches are less common and latency expectations are slightly relaxed.
 
-Index sizing per category: Electronics has roughly 50M products × 500B/doc = 25GB compressed; divided across 20 primary shards, each shard is 1.25GB — well within Elasticsearch's recommended 10–50GB shard range. Replicas (2 per shard) provide fault tolerance and read scaling.
+Index sizing per category: Electronics has roughly 50M products × 500B/doc = 25GB compressed. At Elasticsearch's recommended 10–50GB per shard, one to three primary shards would hold it. The 20 primary shards used here are only 1.25GB each, and that is a choice: they spread the constant price and stock updates over more nodes and leave room to grow, at the cost of a wider fan-out per search. Replicas (2 per shard) provide fault tolerance and read scaling.
 
 Relevance function: BM25 text score on title, brand, and bullet_points_text fields. The title field receives a 3× boost (most important signal for relevance). On top of BM25, function score applies two multiplicative boosts:
 
@@ -413,7 +414,7 @@ final_score = bm25_score
 
 The top 50 Elasticsearch results by this score are passed to a personalization re-ranking service (a lightweight ML model that considers the user's category affinity, brand preferences, and price sensitivity) to produce the final ranked list. This two-phase approach keeps Elasticsearch fast — ES doesn't need to know anything about users — while still delivering personalized results.
 
-Facet computation: Elasticsearch aggregations compute facet counts (how many products match "brand: Apple", how many fall in the "$0–$25 price range") in a single query alongside the top-K results. The `price_min` field in the ES document uses a numeric range aggregation; `brand` uses a terms aggregation with a max cardinality of 50 buckets.
+Facet computation: Elasticsearch aggregations compute facet counts (how many products match "brand: Apple", how many fall in the "\$0–\$25 price range") in a single query alongside the top-K results. The `price_min` field in the ES document uses a numeric range aggregation; `brand` uses a terms aggregation with a max cardinality of 50 buckets.
 
 ### Real-time catalog indexing
 
@@ -445,7 +446,7 @@ Prime Day is the canonical stress test for every design decision made above. At 
 
 **Read hot spots:** A Lightning Deal for a Nintendo Switch going live at 9 AM Pacific means every Amazon customer who has it wishlisted — potentially millions — loads the same product detail page simultaneously. The Redis cache for that ASIN absorbs most reads, but cache invalidation at deal start is itself a spike. Solution: pre-warm the cache. The Lightning Deals scheduling system knows which ASINs go live and when; 60 seconds before a deal starts, the cache warming job pre-computes and caches the deal-price version of the product JSON. The CDN also pre-warms its edge caches for the product page HTML shell. When the deal goes live, the cache is already warm and the cache invalidation spike never happens.
 
-**Lightning Deal inventory:** a Lightning Deal for a 65-inch TV at 50% off for 5 minutes with 1,000 units available means 500,000 users clicking "Add to Cart" simultaneously for a 1,000-unit cap. The DynamoDB conditional write path can handle high concurrency, but the hot partition problem emerges: DynamoDB partitions a table by PK. If all 500,000 writes target the same ASIN, they hit the same DynamoDB partition and can exhaust its throughput capacity (3,000 write units per second per partition).
+**Lightning Deal inventory:** a Lightning Deal for a 65-inch TV at 50% off for 5 minutes with 1,000 units available means 500,000 users clicking "Add to Cart" simultaneously for a 1,000-unit cap. The DynamoDB conditional write path can handle high concurrency, but the hot partition problem emerges: DynamoDB partitions a table by PK. If all 500,000 writes target the same ASIN, they hit the same DynamoDB partition and can exhaust its throughput capacity (1,000 write units per second per partition).
 
 The Lightning Deal solution uses a ticket pre-allocation approach via Redis. At deal start, the Deal Service runs `SET lightning_deal:{asin} 1000 EX 300` and `SET lightning_deal:{asin}:counter 1000 EX 300`. Each "Add to Cart" click atomically decrements the Redis counter: `DECR lightning_deal:{asin}:counter`. If the result is >= 0, the user gets a ticket. If < 0, the deal is sold out. Redis single-threaded DECR operations are atomic by design — no two users get the same ticket number.
 
@@ -462,7 +463,7 @@ The ingest pipeline:
 3. **ASIN deduplication**: for each valid row, the pipeline checks whether the product already exists in the catalog. Deduplication uses a product matching model (lightweight ML model trained on product title + brand + category + UPC/EAN/ISBN) plus exact UPC matching. If a match is found, the new row updates the existing ASIN's attributes. If no match, a new ASIN is minted via the Distributed ID Generator service.
 4. **DynamoDB write**: batch write the new/updated product records to DynamoDB.
 5. **Kafka events**: publish one `product-updated` Kafka event per ASIN to trigger Elasticsearch indexing.
-6. **SLA**: 5 million product feed with 4-hour SLA requires processing 1,250 products per second; a 10-node Spark cluster handles this comfortably.
+6. **SLA**: 5 million product feed with 4-hour SLA requires processing 347 products per second; a 10-node Spark cluster handles this comfortably.
 
 ## Java integration
 
@@ -512,6 +513,7 @@ public class InventoryService {
             .conditionExpression(
                 "quantity_available >= :qty AND attribute_not_exists(#resv)"
             )
+            .returnValuesOnConditionCheckFailure(ReturnValuesOnConditionCheckFailure.ALL_OLD)
             .expressionAttributeNames(Map.of(
                 "#ts",   "last_updated",
                 "#resv", reservationAttr
@@ -525,30 +527,41 @@ public class InventoryService {
 
         try {
             dynamoDb.updateItem(request);
-            publishReservationEvent(asin, sellerId, orderId, quantity);
-            scheduleReservationExpiry(asin, sellerId, warehouseId, orderId, quantity);
+            publishReservationEvent(asin, sellerId, warehouseId, orderId, quantity);
             return ReserveResult.SUCCESS;
         } catch (ConditionalCheckFailedException e) {
-            return ReserveResult.OUT_OF_STOCK;
-        } catch (ResourceNotFoundException e) {
-            return ReserveResult.SELLER_UNAVAILABLE;
+            if (!e.hasItem()) return ReserveResult.SELLER_UNAVAILABLE; // no such row
+            return e.item().containsKey(reservationAttr)
+                ? ReserveResult.SUCCESS      // a retry: this order already holds the units
+                : ReserveResult.OUT_OF_STOCK;
         }
     }
 
     private void publishReservationEvent(String asin, String sellerId,
-                                         String orderId, int quantity) {
+                                         String warehouseId, String orderId,
+                                         int quantity) {
         kafka.send("inventory-reserved", asin,
-            new InventoryEvent(asin, sellerId, orderId, quantity,
+            new InventoryEvent(asin, sellerId, warehouseId, orderId, quantity,
                                "reserved", Instant.now().toEpochMilli()));
     }
 
-    private void scheduleReservationExpiry(String asin, String sellerId,
-                                           String warehouseId, String orderId,
-                                           int quantity) {
-        long expiresAt = Instant.now().toEpochMilli() + (RESERVE_TTL_SECONDS * 1000L);
-        kafka.send("reserve-expires", asin,
-            new InventoryEvent(asin, sellerId, orderId, quantity,
-                               "expires", expiresAt));
+    // Called for each record of the table's DynamoDB stream (new and old images),
+    // so a crash right after updateItem cannot lose the expiry.
+    public void scheduleReservationExpiry(StreamRecord change) {
+        Map<String, AttributeValue> before = change.oldImage(), after = change.newImage();
+        for (String attr : after.keySet()) {
+            if (!attr.startsWith("reservation_") || before.containsKey(attr)) continue;
+            String asin = after.get("asin").s();
+            String[] sellerAndWarehouse = after.get("sk").s().split("#");
+            int quantity = Integer.parseInt(after.get("quantity_reserved").n())
+                         - Integer.parseInt(before.get("quantity_reserved").n());
+            // Kafka delivers this at once: the consumer holds it until expiresAt
+            long expiresAt = Long.parseLong(after.get("last_updated").n()) + RESERVE_TTL_SECONDS * 1000L;
+            kafka.send("reserve-expires", asin,
+                new InventoryEvent(asin, sellerAndWarehouse[0], sellerAndWarehouse[1],
+                                   attr.substring("reservation_".length()), quantity,
+                                   "expires", expiresAt)).join(); // only then is the record done
+        }
     }
 
     public enum ReserveResult {
@@ -649,7 +662,7 @@ public class ProductController {
 <Pitfall>
 **Storing inventory count in the same DynamoDB table as product attributes.**
 
-Product reads and inventory writes have a 99:1 ratio under normal conditions and a 500:1 ratio during a Prime Day flash sale. Collocating them on the same DynamoDB item means every "Add to Cart" operation — a write — competes for throughput capacity with the product detail reads. More critically, DynamoDB's per-item throughput limits (40KB item size, partition-level throughput) mean a hot product with high inventory churn (think iPhone launch day) can throttle its own product reads, causing the product detail page to slow down precisely when you most need it to be fast. Separate the Inventory Service into its own DynamoDB table with its own provisioned capacity, its own auto-scaling policy, and its own caching tier (where inventory is intentionally not aggressively cached, unlike product attributes).
+Product reads and inventory writes have a 99:1 ratio under normal conditions and a 500:1 ratio during a Prime Day flash sale. Collocating them on the same DynamoDB item means every "Add to Cart" operation — a write — competes for throughput capacity with the product detail reads. More critically, DynamoDB limits throughput per partition, and one item lives on one partition. So a hot product with high inventory churn (think iPhone launch day) can throttle its own product reads, causing the product detail page to slow down precisely when you most need it to be fast. Separate the Inventory Service into its own DynamoDB table with its own provisioned capacity, its own auto-scaling policy, and its own caching tier (where inventory is intentionally not aggressively cached, unlike product attributes).
 </Pitfall>
 
 <Pitfall>
@@ -663,9 +676,9 @@ A product description in Amazon's catalog can run 10–50KB — HTML formatted t
 <Curveball>
 **"Prime Day starts and the Lightning Deal for a 65-inch TV goes live — 50,000 users click 'Add to Cart' simultaneously for 1,000 units. Walk through the race condition handling and how you prevent 50,000 successful reservations."**
 
-The DynamoDB conditional write path alone is insufficient here because the hot-partition problem emerges before the condition check even runs. With 50,000 concurrent UpdateItem requests targeting the same ASIN, DynamoDB's per-partition write throughput (3,000 WCU/s) is saturated; requests begin receiving ProvisionedThroughputExceededException — which the SDK retries with exponential backoff, turning a 5ms operation into a 2-second timeout cascade.
+The DynamoDB conditional write path alone is insufficient here because the hot-partition problem emerges before the condition check even runs. With 50,000 concurrent UpdateItem requests targeting the same ASIN, DynamoDB's per-partition write throughput (1,000 WCU/s) is saturated; requests begin receiving ProvisionedThroughputExceededException — which the SDK retries with exponential backoff, turning a 5ms operation into a 2-second timeout cascade.
 
-The Lightning Deal ticket system solves this in two stages. Stage 1: atomic Redis DECR. The Deal Service pre-loads `SETEX lightning_deal:B001TV:counter 300 1000`. Each "Add to Cart" click calls `DECR lightning_deal:B001TV:counter`. Redis single-threaded command execution makes DECR atomic without any locking — exactly one caller gets counter value 1000, one gets 999, and so on. Callers who receive a value >= 0 have a ticket; those who receive a negative value get "Sold Out" immediately. Redis handles 100,000+ operations per second on a single node — 50,000 concurrent DECRs resolve within milliseconds.
+The Lightning Deal ticket system solves this in two stages. Stage 1: atomic Redis DECR. The Deal Service pre-loads `SETEX lightning_deal:B001TV:counter 300 1000`. Each "Add to Cart" click calls `DECR lightning_deal:B001TV:counter`. Redis single-threaded command execution makes DECR atomic without any locking — exactly one caller gets counter value 999, one gets 998, and so on down to 0 for the last unit. Callers who receive a value >= 0 have a ticket; those who receive a negative value get "Sold Out" immediately. Redis handles 100,000+ operations per second on a single node — 50,000 concurrent DECRs resolve within milliseconds.
 
 Stage 2: asynchronous DynamoDB reservation. Ticket holders are shown "Item Reserved — complete checkout within 10 minutes." The Cart Service queues a DynamoDB reservation in the background; if it fails (inventory discrepancy from a different fulfillment path), the Cart Service revokes the ticket and notifies the user. This happens in under 2 seconds in the background while the user proceeds to checkout.
 
@@ -679,7 +692,7 @@ Five million products in 4 hours requires processing 347 products per second sus
 
 The CSV file (assume 5GB) is uploaded to S3. The Catalog Feed Service splits it into 500 chunks of 10,000 rows each. AWS Step Functions (or a simple Kafka topic of work items) distributes the 500 chunks across a 20-node worker fleet. Each worker processes 25 chunks sequentially: parse, validate against the category attribute taxonomy, and perform ASIN deduplication.
 
-ASIN deduplication is the expensive step. The deduplication index is a separate DynamoDB table keyed on normalized product fingerprint (SHA-256 of normalized title + brand + category + UPC/EAN/ISBN). Each row maps to an existing ASIN. A worker checks 10,000 rows in a single BatchGetItem call (DynamoDB BatchGetItem supports 100 items; 100 calls per chunk). Fingerprints not found in the dedup index are new products — mint a new ASIN via the ID Generator Service. Fingerprints found map to existing ASINs that need attribute updates.
+ASIN deduplication is the expensive step. The deduplication index is a separate DynamoDB table keyed on normalized product fingerprint (SHA-256 of normalized title + brand + category + UPC/EAN/ISBN). Each row maps to an existing ASIN. A worker checks the 10,000 rows of a chunk with 100 BatchGetItem calls (DynamoDB allows up to 100 items per call). Fingerprints not found in the dedup index are new products — mint a new ASIN via the ID Generator Service. Fingerprints found map to existing ASINs that need attribute updates.
 
 DynamoDB writes: new products via BatchWriteItem (25 items per call); updates via TransactWriteItems in groups where all-or-nothing semantics matter (e.g., updating parent + child ASINs atomically). Kafka events published per ASIN update drive Elasticsearch bulk indexing. The Elasticsearch indexer's micro-batch strategy (5-second windows, 1,000 documents per bulk request) can absorb 347 documents/s comfortably — that is only 0.35 bulk requests per second at 1,000 docs/batch.
 

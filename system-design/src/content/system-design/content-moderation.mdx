@@ -8,7 +8,7 @@ tags: ["ML", "human-in-the-loop", "perceptual-hash", "NSFW", "appeal", "kafka", 
 companyFlavors: ["Facebook", "YouTube", "Twitter", "TikTok", "Reddit"]
 relatedQuestions: ["ml-inference-pipeline", "youtube-design", "fraud-detection"]
 publishedAt: "2025-01-07"
-updatedAt: "2025-01-07"
+updatedAt: "2026-12-22"
 summary: "Design a multi-layer content moderation pipeline combining pre-upload hash matching, real-time ML classifiers for text/image/video, async human review queues, and an appeals management system."
 ---
 
@@ -31,7 +31,7 @@ import Bookmark from '../../components/content/Bookmark.astro';
 - False positives (over-removal) harm creators; false negatives (under-removal) harm victims — both rates are KPIs tracked separately, with different tolerances calibrated per violation category
 </Tldr>
 
-Content moderation is one of the most consequential system design problems in tech. Get the false positive rate wrong and you silence legitimate speech, demonetize creators, and expose the platform to political backlash. Get the false negative rate wrong and CSAM, terrorist recruitment content, and coordinated harassment campaigns proliferate on your platform. The design must work at a scale that makes comprehensive human review impossible — YouTube receives 500 hours of video per minute — while meeting legal requirements (GDPR takedown in 72 hours, CSAM reporting obligations) that have no technical escape hatch.
+Content moderation is one of the most consequential system design problems in tech. Get the false positive rate wrong and you silence legitimate speech, demonetize creators, and expose the platform to political backlash. Get the false negative rate wrong and CSAM, terrorist recruitment content, and coordinated harassment campaigns proliferate on your platform. The design must work at a scale that makes comprehensive human review impossible — YouTube receives 500 hours of video per minute — while meeting legal requirements (GDPR erasure requests answered within a month, CSAM reporting obligations) that have no technical escape hatch.
 
 The interesting design tension here is not purely a machine learning problem. It is a sociotechnical systems problem: you are building infrastructure that mediates human speech at planetary scale, with legal liability, psychological harm to reviewers, asymmetric error costs per violation category, and adversarial actors who actively probe your detection logic to evade it. A senior-level answer handles all of these dimensions simultaneously.
 
@@ -91,7 +91,7 @@ For this design, assume: all four content types in scope; full violation taxonom
 - **Pre-upload hash check latency:** under 5ms synchronously on the upload path — any higher and it meaningfully degrades upload UX
 - **Image ML classification latency:** under 500ms end-to-end from upload to decision (asynchronous, not on upload path)
 - **Video ML classification latency:** under 30 seconds from upload to initial decision (full video processing may take longer for long-form content)
-- **Human review SLA:** CSAM within 1 hour (legal requirement in many jurisdictions), terrorism within 4 hours, hate speech within 24 hours
+- **Human review SLA:** CSAM within 1 hour (this design's target; US law wants the report to NCMEC "as soon as reasonably possible"), terrorism within 4 hours, hate speech within 24 hours
 - **Geographic compliance:** content blocked in specific regions within 15 minutes of a geo-restriction decision
 - **Availability:** 99.9% uptime on the classification pipeline; pre-upload scanner at 99.99% (upload blocker on failure)
 - **Audit retention:** 7-year immutable log of all moderation actions and contributing signals
@@ -104,9 +104,9 @@ For this design, assume: all four content types in scope; full violation taxonom
 
 $$\text{Photos: } 100\text{M/day} \div 86{,}400\text{s} = 1{,}157 \text{ images/sec}$$
 
-$$\text{Video: } 500 \text{ hr/min} \times 60 = 30{,}000 \text{ video-seconds/min uploaded}$$
+$$\text{Video: } 500 \text{ hr/min} \times 3{,}600 = 1{,}800{,}000 \text{ video-seconds/min uploaded}$$
 
-$$\text{Frame sampling at 1fps: } 30{,}000 \text{ frames/min} \times 1{,}000 \text{ videos} = 500{,}000 \text{ frames/min} \approx 8{,}333 \text{ frames/sec}$$
+$$\text{Frame sampling at 1fps: } 1{,}800{,}000 \text{ frames/min} \div 60 = 30{,}000 \text{ frames/sec}$$
 
 $$\text{Text: } 500\text{M/day} \div 86{,}400 = 5{,}787 \text{ posts/sec}$$
 
@@ -122,13 +122,13 @@ With 1% of 100M images flagged = 1M items/day; reviewers processing 200 items/hr
 
 $$\text{reviewers} = \frac{1{,}000{,}000}{1{,}600} = 625 \text{ full-time reviewers}$$
 
-**Bloom filter size for pHash index:**
+**Memory for the pHash index:**
 
-Storing 10B known-bad hashes at 0.001% false positive rate requires approximately $10^{10} \times 20 \text{ bits} \approx 25\text{ GB}$ — fits in a large Redis instance or distributed across a cluster.
+10B known-bad hashes of 64 bits take $10^{10} \times 8 \text{ bytes} = 80\text{ GB}$. The near-match index (Deep Dive 1) keeps 4 copies, so $320\text{ GB}$ — 3.2 GB in memory on each of 100 shards. The longer fingerprints that confirm a match are read only for the few candidates and can stay on SSD.
 
 **Kafka throughput (moderation-action topic):**
 
-$$5{,}787 \text{ text} + 1{,}157 \text{ image} + 8{,}333 \text{ video frames} \approx 15{,}277 \text{ events/sec} \rightarrow \text{well within Kafka's millions/sec capacity}$$
+$$5{,}787 \text{ text} + 1{,}157 \text{ image} + 30{,}000 \text{ video frames} \approx 36{,}944 \text{ events/sec} \rightarrow \text{well within Kafka's millions/sec capacity}$$
 </Capacity>
 
 ## API Design
@@ -136,7 +136,7 @@ $$5{,}787 \text{ text} + 1{,}157 \text{ image} + 8{,}333 \text{ video frames} \a
 ```text
 Pre-upload scan (synchronous, < 5ms SLA):
 POST /api/v1/content/scan
-  body: { contentType, perceptualHash, size, uploaderId }
+  body: { contentType, perceptualHash, photoDnaHash, size, uploaderId }
   → { allowed: bool, reason?: str }
 
 Post-upload classification (async):
@@ -238,7 +238,7 @@ Key indexing decisions: `content_items(uploader_id)` for account-level action lo
 
 <Mermaid diagram={`flowchart TD
     A[Upload Request] --> B[Pre-upload Scanner]
-    B --> C{Bloom Filter\npHash Lookup}
+    B --> C{Near-match Index\npHash Lookup}
     C -->|Match found| D[BLOCK — return 403]
     C -->|No match| E[Allow Upload\nWrite to Object Store]
     E --> F[Publish content-uploaded\nKafka Event]
@@ -266,19 +266,19 @@ Key indexing decisions: `content_items(uploader_id)` for account-level action lo
     V --> W[RESTORE or DENY]
 `} />
 
-The architecture has three independent latency domains. The pre-upload scanner runs synchronously on the upload path and must return in under 5ms — it does nothing but a Bloom filter lookup against a Redis cluster holding perceptual hashes of known-bad content. The ML pipeline runs fully asynchronously triggered by a Kafka event, allowing long-running video processing without blocking the uploader. The human review queue is a persistent Redis sorted set that decouples reviewer throughput from ML throughput.
+The architecture has three independent latency domains. The pre-upload scanner runs synchronously on the upload path and must return in under 5ms — it does nothing but a near-match lookup in a sharded, in-memory index of the perceptual hashes of known-bad content, and confirms the few candidates it finds. The ML pipeline runs fully asynchronously triggered by a Kafka event, allowing long-running video processing without blocking the uploader. The human review queue is a persistent Redis sorted set that decouples reviewer throughput from ML throughput.
 
 ## Deep Dive 1: Perceptual Hashing
 
 Exact hash matching (MD5, SHA-256) is a losing strategy against sophisticated bad actors. Adding a single pixel, resizing to a different resolution, re-encoding as JPEG at a different quality level, or adding a thin border all produce a completely different exact hash. This means a trivial image transformation defeats your entire known-bad hash database. Perceptual hashing is designed specifically to survive these transformations.
 
-**pHash (perceptual hash):** Resize the image to 32x32 pixels, convert to grayscale, apply a 2D Discrete Cosine Transform (DCT), take the top-left 8x8 block of DCT coefficients (which capture low-frequency energy and ignore high-frequency noise), compare each coefficient to the median of the block, and produce a 64-bit hash where each bit represents whether the coefficient is above or below the median. Two images that are perceptually similar will have similar low-frequency DCT content and therefore will produce hashes within a small Hamming distance of each other. A Hamming distance threshold of 10 (out of 64 bits) catches most transformations including moderate cropping, JPEG re-encoding, and small watermarks while keeping false positive rates low.
+**pHash (perceptual hash):** Resize the image to 32x32 pixels, convert to grayscale, apply a 2D Discrete Cosine Transform (DCT), take the top-left 8x8 block of DCT coefficients (which capture low-frequency energy and ignore high-frequency noise), compare each coefficient to the median of the block, and produce a 64-bit hash where each bit represents whether the coefficient is above or below the median. Two images that are perceptually similar will have similar low-frequency DCT content and therefore will produce hashes within a small Hamming distance of each other. A Hamming distance threshold of 10 (out of 64 bits) catches most transformations including moderate cropping, JPEG re-encoding, and small watermarks, and two unrelated hashes land that close only about once in 100 million pairs.
 
-**PhotoDNA (Microsoft):** The industry-standard algorithm for CSAM detection. It produces a more robust fingerprint than pHash, surviving more aggressive transformations including significant cropping, color adjustments, and format conversion. The hash format is designed to be shared with the National Center for Missing and Exploited Children (NCMEC) so platforms can match against the authoritative CSAM hash database without ever sharing or storing the original content. Platforms operating in the US have legal obligations to report known CSAM to NCMEC using this mechanism.
+**PhotoDNA (Microsoft):** The industry-standard algorithm for CSAM detection. It produces a more robust fingerprint than pHash, surviving more aggressive transformations including significant cropping, color adjustments, and format conversion. The hash format is designed to be shared with the National Center for Missing and Exploited Children (NCMEC) so platforms can match against the authoritative CSAM hash database without ever sharing or storing the original content. US law obliges a platform to report the CSAM it knows of to NCMEC, through the CyberTipline. It does not oblige the platform to search for it (18 U.S.C. 2258A(f)), so matching every upload against the hashes is a choice this design makes.
 
 **Video perceptual hashing:** Sample a frame every 2 seconds, compute pHash for each sampled frame, and produce a sequence of per-frame hashes. A video matches a known-bad video if N consecutive frames (typically 5) have Hamming distance below threshold against the corresponding frames in the known-bad sequence. This handles re-encoding, different bitrates, and minor trimming at the start or end.
 
-**Implementation at scale:** Store all known-bad pHashes in a Redis Bloom filter tuned to a 0.001% false positive rate. The Bloom filter is the O(1) first-pass check — it definitively answers "not in the set" for the vast majority of content, allowing the pre-upload scanner to return in under 1ms. The Bloom filter is backed by the full pHash index (stored in a Redis sorted set or a dedicated approximate nearest-neighbor store) for secondary lookups when the Bloom filter returns a positive. For the Hamming distance nearest-neighbor lookup (finding hashes within distance 10 of a query hash), use Locality Sensitive Hashing (LSH) — partition the 64-bit hash into 8 bands of 8 bits each, bucket by band, and look up candidates only in the matching buckets.
+**Implementation at scale:** A Bloom filter does not work here. It only knows whether exactly this fingerprint was stored before, and a resized copy has a fingerprint that differs in a few bits. The scanner has to find the known-bad hashes within distance 10 of the query hash. Use multi-index hashing: split the 64-bit hash into 4 bands of 16 bits and keep 4 copies of all known-bad hashes in memory, each bucketed by one band. Two hashes that differ in at most 10 bits differ in at most 2 bits in at least one band (3 in every band would already make 12). So for each band, look in its own bucket and in the 136 buckets that are 1 or 2 bits away, and count the differing bits for every hash in them. With 10B hashes that is about 84 million comparisons per lookup, or fewer than 1 million on each of 100 shards, which takes about 1ms. A near match is still only a candidate: by chance alone, about 100 of the 10B hashes lie within distance 10 of an innocent photo. A longer fingerprint such as PhotoDNA must confirm the match before the upload is blocked.
 
 ## Deep Dive 2: ML Classification Pipeline
 
@@ -313,7 +313,7 @@ At 1% flagged rate on 100M daily images, the human review queue receives 1 milli
 
 **Reviewer wellbeing tooling:** The system must include mandatory break reminders after processing a configurable number of violent or CSAM items, grayscale display mode for violent imagery to reduce emotional impact, access to psychological support resources surfaced within the tool, and audit logging of reviewer exposure to protect against reviewer burnout lawsuits. These are not optional features — they are legal and ethical obligations for any platform running a content moderation program at scale.
 
-**Queue monitoring:** Alert when any violation type's queue depth implies a missed SLA. If CSAM queue has 500 items and current throughput is 200/hr, alert when remaining time to drain exceeds 2 hours (buffer before the 1-hour SLA would be missed). Auto-route overflow items to on-call senior reviewers.
+**Queue monitoring:** Alert when any violation type's queue depth implies a missed SLA. The time to drain a queue is its depth divided by the current throughput. For CSAM, alert when it exceeds 45 minutes (buffer before the 1-hour SLA would be missed): at 200/hr that is 150 items, and a queue of 500 items would already take 2.5 hours. Auto-route overflow items to on-call senior reviewers.
 
 ## Deep Dive 4: Appeals Management
 
@@ -358,7 +358,8 @@ class ModerationPipeline:
         signals = []
 
         phash_val = self._compute_phash(image_bytes)
-        hash_match = self.hashes.lookup(phash_val, max_hamming=8)
+        # near matches on the pHash, confirmed with the longer fingerprint
+        hash_match = self.hashes.lookup(phash_val, image_bytes, max_hamming=10)
         if hash_match:
             signals.append({"type": "HASH_MATCH", "match_id": hash_match["id"]})
             self._log_action(content_id, "REMOVE", signals)
@@ -370,28 +371,33 @@ class ModerationPipeline:
         if not scores:
             return ModerationResult(content_id, "ALLOW", signals, 0.0)
 
-        top_category = max(scores, key=scores.get)
-        top_score = scores[top_category]
+        # each category against its own limits: a CSAM score of 0.72 must win over NSFW at 0.90
+        def over(limit):
+            return [c for c in scores if scores[c] >= self._get_thresholds(c)[limit]]
 
-        thresholds = self._get_thresholds(top_category)
-        if top_score >= thresholds["remove"]:
+        if hits := over("remove"):
             self._log_action(content_id, "REMOVE", signals)
-            return ModerationResult(content_id, "REMOVE", signals, top_score)
-        elif top_score >= thresholds["review"]:
-            priority = 1 if top_category == "csam" else 3
-            self.queue.enqueue(content_id, top_category, top_score, priority)
-            return ModerationResult(content_id, "REVIEW", signals, top_score)
+            return ModerationResult(content_id, "REMOVE", signals, max(scores[c] for c in hits))
+        elif hits := over("review"):
+            # one queue: the most harmful category is the one with the lowest limit
+            category = min(hits, key=lambda c: self._get_thresholds(c)["review"])
+            priority = 1 if category == "csam" else 3
+            self.queue.enqueue(content_id, category, scores[category], priority)
+            return ModerationResult(content_id, "REVIEW", signals, scores[category])
         else:
-            return ModerationResult(content_id, "ALLOW", signals, top_score)
+            return ModerationResult(content_id, "ALLOW", signals, max(scores.values()))
 
     def _compute_phash(self, image_bytes: bytes) -> str:
         img = Image.open(io.BytesIO(image_bytes)).convert("RGB").resize((64, 64))
         return str(imagehash.phash(img))
 
     def _get_thresholds(self, category: str) -> dict:
-        defaults = {"remove": 0.95, "review": 0.50}
+        defaults = {"remove": 0.95, "review": 0.50}   # NSFW and anything new
         overrides = {
             "csam": {"remove": 0.70, "review": 0.40},
+            "terrorism": {"remove": 0.75, "review": 0.45},
+            "hate_speech": {"remove": 0.90, "review": 0.60},
+            "violence": {"remove": 0.85, "review": 0.55},
             "spam": {"remove": 0.90, "review": 0.70},
         }
         return overrides.get(category, defaults)
@@ -406,7 +412,7 @@ class ModerationPipeline:
 ```python
 import uuid
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
@@ -428,25 +434,29 @@ class AppealProcessor:
 
     def submit_appeal(self, content_id: str, creator_id: str, reason: str) -> Appeal:
         existing = self.db.execute(
-            "SELECT * FROM appeals WHERE content_id=%s AND creator_id=%s AND status='PENDING'",
+            "SELECT appeal_id, content_id, creator_id, reason, status, created_at"
+            " FROM appeals WHERE content_id=%s AND creator_id=%s AND status='PENDING'",
             (content_id, creator_id)
         ).fetchone()
         if existing:
-            return Appeal(**existing)
+            return Appeal(*existing)
 
         appeal_id = str(uuid.uuid4())
+        created_at = datetime.now(timezone.utc)
         self.db.execute(
-            "INSERT INTO appeals VALUES (%s,%s,%s,%s,'PENDING',%s)",
-            (appeal_id, content_id, creator_id, reason, datetime.utcnow())
+            "INSERT INTO appeals (appeal_id, content_id, creator_id, reason, status, created_at)"
+            " VALUES (%s,%s,%s,%s,'PENDING',%s)",
+            (appeal_id, content_id, creator_id, reason, created_at)
         )
         self.db.commit()
         self.queue.enqueue_appeal(appeal_id, content_id, priority=4)
-        return Appeal(appeal_id, content_id, creator_id, reason, "PENDING", datetime.utcnow())
+        return Appeal(appeal_id, content_id, creator_id, reason, "PENDING", created_at)
 
     def resolve_appeal(self, appeal_id: str, decision: str, reviewer_id: str):
         new_status = "UPHELD" if decision == "RESTORE" else "DENIED"
         self.db.execute(
-            "UPDATE appeals SET status=%s WHERE appeal_id=%s", (new_status, appeal_id)
+            "UPDATE appeals SET status=%s, reviewer_id=%s, resolved_at=%s WHERE appeal_id=%s",
+            (new_status, reviewer_id, datetime.now(timezone.utc), appeal_id)
         )
         if decision == "RESTORE":
             content_id = self.db.execute(
@@ -471,14 +481,14 @@ class AppealProcessor:
 |---|---|---|---|---|---|
 | Proactive scan before going live | High — adds to upload path | Complete — all content evaluated | Higher — no post-publish context | Very high — compute on 100% of content | CSAM, terrorism where any exposure is unacceptable |
 | Reactive report-based only | None on upload | Incomplete — only reported content | Lower — human reports provide context | Low — only review reported items | Low-harm categories on small platforms |
-| Hash-only matching | Very low — O(1) lookup | Narrow — known-bad content only | Very low — exact or near-exact matches | Very low — Redis lookup | Known-bad content (CSAM PhotoDNA) as first filter |
+| Hash-only matching | Very low — in-memory index lookup | Narrow — known-bad content only | Very low — exact or near-exact matches | Very low — memory, no GPU | Known-bad content (CSAM PhotoDNA) as first filter |
 | ML plus human hybrid | Medium — async, no upload impact | Broad — novel and known-bad content | Medium — tunable per violation category | High — GPU inference plus reviewer labor | Full-scale platforms; all violation categories |
 
 </TradeoffTable>
 
 <Pitfall title="Setting a single confidence threshold across all violation categories">
 
-A threshold of 0.80 for hate speech may be a reasonable operating point — 20% of borderline hate speech cases going to human review rather than auto-removal is acceptable given the context-dependence of the category. But applying that same threshold to CSAM means 20% of CSAM escapes the auto-remove path and enters a slower human review queue. In the time it takes a reviewer to process it, the content has been live on the platform, potentially viewed and downloaded by bad actors, and you have a potential NCMEC reporting failure. This is legally and ethically catastrophic.
+A threshold of 0.80 for hate speech may be a reasonable operating point — borderline posts that score below it go to human review rather than auto-removal, which is acceptable given the context-dependence of the category. But applying that same threshold to CSAM means every CSAM image that the model scores at 0.79 or lower escapes the auto-remove path and enters a slower human review queue. How many that is depends on the model's recall at 0.80, not on the number itself: a threshold of 0.80 does not mean that 80% is caught. In the time it takes a reviewer to process it, the content has been live on the platform, potentially viewed and downloaded by bad actors, and you have a potential NCMEC reporting failure. This is legally and ethically catastrophic.
 
 Each violation category must have its own threshold pair (auto-remove and route-to-review) calibrated specifically to that category's false-negative and false-positive cost ratio. CSAM and terrorism use low thresholds to maximize recall at the expense of precision — you accept more false positives routed to human review because the false negative cost is catastrophic. Spam and adult content use high thresholds to maximize precision — a false positive that removes a creator's legitimate content is a significant trust and revenue event, and spam that slips through for an extra few hours causes modest incremental harm.
 
@@ -506,7 +516,7 @@ Geographic restriction is explicitly best-effort. VPN users can trivially evade 
 
 Live video moderation is fundamentally different from pre-recorded content moderation because the content does not exist in full at classification time. The transcode pipeline intercepts every 2-second HLS or DASH segment as it is produced. A lightweight frame classifier (targeting under 500ms end-to-end) runs on sampled frames from each 2-second segment. The stream is deliberately delayed by 2 seconds at the CDN delivery layer — viewers see content 2 seconds after it is produced, which is within the UX tolerance for live video and provides a 2-second action window before content is delivered to any viewer.
 
-Confidence thresholds for live streams must be more conservative than for pre-recorded content. With pre-recorded content, a false positive means you incorrectly flag content that was never seen live. With a live stream, the content has potentially been seen by millions of viewers in the 2-second buffer window already. This asymmetry justifies lower thresholds (more aggressive removal) for live content.
+Confidence thresholds for live streams must be more conservative than for pre-recorded content. With pre-recorded content, a borderline score goes to a human reviewer, and a miss can still be taken down before many people have seen it. With a live stream there is no time for that: no person can judge a segment within the 2-second buffer, and once it leaves the buffer, potentially millions of viewers see it at the same moment. This asymmetry justifies lower thresholds (more aggressive removal) for live content.
 
 Account history adjusts the live delay buffer and thresholds: new streamers with no history get a 10-second buffer and the most conservative thresholds. Established streamers with a long low-violation history and large audiences get a 2-second buffer and standard thresholds. If a violation is detected: immediately terminate the stream, apply the account action (suspend stream privileges), and retroactively remove the VOD recording. Send the streamer a notification with the specific timestamp of the detected violation so they understand what triggered the action.
 
@@ -524,7 +534,7 @@ The output of this analysis is targeted interventions: reviewer calibration sess
 
 ## Further Reading
 
-The academic and industry literature on content moderation at scale is substantial and worth engaging with seriously if you work in this domain. Meta AI has published detailed technical blog posts on their automated content moderation systems, covering how they combine hash-matching, multi-modal ML classifiers, and human review at the scale of billions of daily content interactions. Microsoft's PhotoDNA technology documentation explains the perceptual hashing algorithm designed for CSAM detection and provides context on how the hash-sharing ecosystem with NCMEC works in practice. YouTube's research team has published papers on their machine learning approach to content moderation, including how they handle the cold-start problem for novel violation patterns that the existing training data does not cover. The broader Trust and Safety Engineering field has coalesced around shared tooling and practices — the Trust and Safety Professional Association (TSPA) publishes guidelines that are worth reading even from a pure systems engineering perspective, because they document operational requirements that the technical system must support. NCMEC's CyberTipline reporting obligations are US federal law (under PROTECT Our Children Act and CIPA) — any platform hosting user content in the United States must understand these obligations and design their CSAM detection pipeline to meet the reporting requirements. Finally, the EU's Digital Services Act (DSA) has established new compliance requirements for Very Large Online Platforms (VLOPs) with over 45 million EU users: mandatory risk assessments, independent audits, transparency reporting on content removal decisions, and researcher data access — all of which have concrete technical system design implications that go well beyond the core moderation pipeline covered in this article.
+The academic and industry literature on content moderation at scale is substantial and worth engaging with seriously if you work in this domain. Meta AI has published detailed technical blog posts on their automated content moderation systems, covering how they combine hash-matching, multi-modal ML classifiers, and human review at the scale of billions of daily content interactions. Microsoft's PhotoDNA technology documentation explains the perceptual hashing algorithm designed for CSAM detection and provides context on how the hash-sharing ecosystem with NCMEC works in practice. YouTube's research team has published papers on their machine learning approach to content moderation, including how they handle the cold-start problem for novel violation patterns that the existing training data does not cover. The broader Trust and Safety Engineering field has coalesced around shared tooling and practices — the Trust and Safety Professional Association (TSPA) publishes guidelines that are worth reading even from a pure systems engineering perspective, because they document operational requirements that the technical system must support. NCMEC's CyberTipline reporting obligations are US federal law (18 U.S.C. 2258A, added by the PROTECT Our Children Act of 2008) — any platform hosting user content in the United States must understand these obligations and design their CSAM detection pipeline to meet the reporting requirements. Finally, the EU's Digital Services Act (DSA) has established new compliance requirements for Very Large Online Platforms (VLOPs) with over 45 million EU users: mandatory risk assessments, independent audits, transparency reporting on content removal decisions, and researcher data access — all of which have concrete technical system design implications that go well beyond the core moderation pipeline covered in this article.
 
 <RelatedQuestions items={[
   { slug: "ml-inference-pipeline", title: "Design an ML Model Serving Infrastructure", difficulty: "staff" },

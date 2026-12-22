@@ -50,7 +50,7 @@
     ] }
   ],
   "breaks": {
-    "stock": "When everybody wants one product, all writes hit one partition, which takes 3,000 a second. For Lightning Deals, a Redis counter hands out tickets first.",
+    "stock": "When everybody wants one product, all writes hit one partition, which takes 1,000 a second. For Lightning Deals, a Redis counter hands out tickets first.",
     "inv": "With row locks, 99,999 of 100,000 buyers would wait for one. Here the losers hear within milliseconds that it is gone.",
     "cat": "Stock is kept in another table on purpose. On a launch day, its many writes would slow down the product page.",
     "redis": "When a deal starts, everybody opens the same page. The cache is filled 60 seconds before, so the database never feels the rush.",

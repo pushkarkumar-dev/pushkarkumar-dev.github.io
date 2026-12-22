@@ -9,12 +9,12 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "count paths from top-left to bottom-right (only right or down moves)",
       "grid DP"
     ],
-    "coreIdea": "dp[r][c] = paths to reach (r,c) = dp[r-1][c] + dp[r][c-1]. First row and column all 1s (only one way to reach). Can be solved in O(1) space with rolling row.",
+    "coreIdea": "dp[r][c] = paths to reach (r,c) = dp[r-1][c] + dp[r][c-1]. First row and column all 1s (only one way to reach). Each row only needs the row above it, so one rolling row dp is enough: O(n) space.",
     "coreIdeaHinglish": "dp[r][c] = yahan tak pahunchne ke paths = upar se + left se. Pehli row aur col sab 1. Space O(n) se karo — sirf ek row track karo.",
     "approach": [
-      "dp = [1]*cols",
-      "For each row 1..rows: for c in 1..cols: dp[c] += dp[c-1]",
-      "Return dp[-1]"
+      "dp = one row of n numbers, all 1 (Arrays.fill)",
+      "For each row r from 1 to m-1, go through c from 1 to n-1: dp[c] += dp[c-1]",
+      "Return dp[n-1]"
     ],
     "time": "O(m·n)",
     "space": "O(n)",
@@ -38,18 +38,20 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "trigger": [
       "minimum sum path from top-left to bottom-right (right/down only)"
     ],
-    "coreIdea": "dp[r][c] = min cost to reach (r,c) = grid[r][c] + min(dp[r-1][c], dp[r][c-1]). Modify in-place to avoid extra space.",
-    "coreIdeaHinglish": "dp[r][c] = yahan tak minimum cost = grid[r][c] + min(upar se, left se). In-place modify karo extra space ke bina.",
+    "coreIdea": "dp[r][c] = min cost to reach (r,c) = grid[r][c] + min(dp[r-1][c], dp[r][c-1]). Keep only one row of costs in dp and roll it down the grid.",
+    "coreIdeaHinglish": "dp[r][c] = yahan tak minimum cost = grid[r][c] + min(upar se, left se). Poora table nahi chahiye: sirf ek row (dp) rakho aur usse grid me neeche roll karo.",
     "approach": [
-      "Fill first row (prefix sums); fill first col (prefix sums)",
-      "For r,c > 0: grid[r][c] += min(grid[r-1][c], grid[r][c-1])",
-      "Return grid[-1][-1]"
+      "dp = one row of n costs, all 0; go through the grid row by row",
+      "Column 0 can only be reached from above: dp[0] += grid[r][0]",
+      "The rest of row 0 can only be reached from the left: dp[c] = dp[c-1] + grid[0][c]",
+      "Everywhere else: dp[c] = min(dp[c], dp[c-1]) + grid[r][c]",
+      "Return dp[n-1]"
     ],
     "time": "O(m·n)",
-    "space": "O(1) in-place",
+    "space": "O(n); O(1) is possible by writing the costs into grid",
     "pitfalls": [
-      "Initialize first row and first column as prefix sums before filling interior",
-      "In-place modification is clean — no extra dp array needed",
+      "The first row and the first column have only one way in, so they need their own case (r == 0, c == 0)",
+      "Go left to right: dp[c-1] must already belong to this row, while dp[c] still holds the cost from the row above",
       "min() of up and left (not max)"
     ],
     "code": "int m=grid.length, n=grid[0].length;\nint[] dp=new int[n];\nfor (int r=0;r<m;r++) for (int c=0;c<n;c++) {\n    if (c==0) dp[c]+=grid[r][c];\n    else if (r==0) dp[c]=dp[c-1]+grid[r][c];\n    else dp[c]=Math.min(dp[c],dp[c-1])+grid[r][c];\n}\nreturn dp[n-1];",
@@ -67,18 +69,19 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "trigger": [
       "length of longest common subsequence of two strings"
     ],
-    "coreIdea": "dp[i][j] = LCS of text1[:i] and text2[:j]. If chars match: dp[i][j] = dp[i-1][j-1]+1. Else: max(dp[i-1][j], dp[i][j-1]).",
+    "coreIdea": "dp[i][j] = LCS of the first i letters of text1 and the first j letters of text2. If the last letters of both match: dp[i][j] = dp[i-1][j-1]+1. Else: max(dp[i-1][j], dp[i][j-1]).",
     "coreIdeaHinglish": "dp[i][j] = text1 ke pehle i aur text2 ke pehle j chars ka LCS. Chars match? dp[i-1][j-1]+1. Nahi? max(upar, left).",
     "approach": [
-      "dp = [[0]*(n+1) for _ in range(m+1)]",
-      "If text1[i-1]==text2[j-1]: dp[i][j]=dp[i-1][j-1]+1",
-      "Else: dp[i][j]=max(dp[i-1][j], dp[i][j-1])"
+      "dp = new int[m+1][n+1]; row 0 and column 0 stay 0 (an empty string)",
+      "If text1.charAt(i-1) == text2.charAt(j-1): dp[i][j] = dp[i-1][j-1] + 1",
+      "Else: dp[i][j] = max(dp[i-1][j], dp[i][j-1])",
+      "Return dp[m][n]"
     ],
     "time": "O(m·n)",
     "space": "O(m·n) → O(n) with rolling row",
     "pitfalls": [
       "LCS ≠ longest common substring — characters don't need to be contiguous",
-      "Indices are 1-based for dp but 0-based for string access: text1[i-1]",
+      "Indices are 1-based for dp but 0-based for the strings: text1.charAt(i-1)",
       "Rolling row optimization: only need previous row"
     ],
     "code": "int m=text1.length(),n=text2.length();\nint[][] dp=new int[m+1][n+1];\nfor(int i=1;i<=m;i++) for(int j=1;j<=n;j++){\n    if(text1.charAt(i-1)==text2.charAt(j-1)) dp[i][j]=dp[i-1][j-1]+1;\n    else dp[i][j]=Math.max(dp[i-1][j],dp[i][j-1]);\n}\nreturn dp[m][n];",
@@ -98,20 +101,20 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "max profit with unlimited transactions but 1-day cooldown after selling",
       "state machine DP"
     ],
-    "coreIdea": "Three states: holding, sold (just sold — cooldown next), cooldown. Transitions: holding → hold or sell; sold → cooldown; cooldown → hold or stay.",
-    "coreIdeaHinglish": "Teen states: holding, sold (abhi sell kiya), cooldown. Holding se sell karo ya hold karo. Sold ke baad cooldown. Cooldown ke baad buy karo ya wait karo.",
+    "coreIdea": "Three states: hold, sold (just sold, cooldown next), rest (cooldown or waiting). Transitions: hold → hold or sell; sold → rest; rest → buy or stay.",
+    "coreIdeaHinglish": "Teen states: hold, sold (abhi sell kiya), rest (cooldown ya wait). Hold se sell karo ya hold karo. Sold ke baad rest. Rest ke baad buy karo ya wait karo.",
     "approach": [
-      "hold = -inf, sold = 0, cool = 0",
-      "For price: new_hold = max(hold, cool - price)",
-      "new_sold = hold + price; new_cool = max(cool, sold)",
-      "hold, sold, cool = new_hold, new_sold, new_cool"
+      "hold = Integer.MIN_VALUE, sold = 0, rest = 0",
+      "For each price p: newHold = max(hold, rest - p), newSold = hold + p, newRest = max(rest, sold)",
+      "Then hold = newHold, sold = newSold, rest = newRest",
+      "Return max(sold, rest)"
     ],
     "time": "O(n)",
     "space": "O(1)",
     "pitfalls": [
       "Compute all three new states SIMULTANEOUSLY from old values — order of assignment matters",
-      "Initial hold = -inf (can't sell before buying); sold = cool = 0",
-      "cool absorbs the 'wait' state — max(cool, sold) means either waiting from yesterday's cool or just finished cooldown"
+      "hold starts at Integer.MIN_VALUE, not 0 (can't sell before buying); sold = rest = 0",
+      "rest is the waiting state: max(rest, sold) means you were already waiting, or you sold yesterday and today is the cooldown"
     ],
     "code": "int n=prices.length;\nint hold=Integer.MIN_VALUE, sold=0, rest=0;\nfor(int p:prices){\n    int newHold=Math.max(hold,rest-p), newSold=hold+p, newRest=Math.max(rest,sold);\n    hold=newHold; sold=newSold; rest=newRest;\n}\nreturn Math.max(sold,rest);",
     "variants": [
@@ -129,11 +132,12 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "number of ways to make amount using coins (combinations, not permutations)",
       "unbounded knapsack — count combinations"
     ],
-    "coreIdea": "dp[j] = ways to make amount j. For each coin, forward-iterate j from coin to amount: dp[j] += dp[j-coin]. Coin-outer loop ensures combinations (each coin considered once).",
-    "coreIdeaHinglish": "dp[j] = amount j banane ke ways. Har coin ke liye forward iterate karo (coin se amount tak). dp[j] += dp[j-coin]. Coin outer loop = combinations (order nahi chahiye).",
+    "coreIdea": "dp[a] = ways to make amount a. For each coin c, go forward from a = c to amount: dp[a] += dp[a-c]. With the coins in the outer loop, 1+2 and 2+1 count as one combination.",
+    "coreIdeaHinglish": "dp[a] = amount a banane ke ways. Har coin c ke liye forward iterate karo (c se amount tak): dp[a] += dp[a-c]. Coin outer loop = combinations, yaani 1+2 aur 2+1 ek hi baar gine jaate hain.",
     "approach": [
-      "dp = [0]*(amount+1); dp[0]=1",
-      "For coin: for j in range(coin, amount+1): dp[j] += dp[j-coin]"
+      "dp = new int[amount+1], dp[0] = 1",
+      "For each coin c, for a from c up to amount: dp[a] += dp[a-c]",
+      "Return dp[amount]"
     ],
     "time": "O(amount × n)",
     "space": "O(amount)",
@@ -156,21 +160,23 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "pattern": "2-D DP",
     "trigger": [
       "count ways to assign + or - to each number to reach target",
-      "subset sum DP (reduce to P-N=target, P+N=sum)"
+      "the same (index, running total) comes up again and again, so memoize it"
     ],
-    "coreIdea": "Let P = sum of positives, N = sum of negatives. P - N = target, P + N = total. So P = (total + target) / 2. Count subsets summing to P — exactly LC 416 (count variant).",
-    "coreIdeaHinglish": "Math reduce karo: P + N = total, P - N = target. P = (total+target)/2. Ab count karo kitne subsets ka sum P hai — 0/1 knapsack count variant.",
+    "coreIdea": "At each number, try both signs and add up the ways. Many paths reach the same index with the same running total, so remember the answer for each (i, total). Counting subsets with a knapsack works too.",
+    "coreIdeaHinglish": "Har number pe + aur - dono try karo aur ways jodo. Same index pe same total baar baar aata hai, isliye har (i, total) ka answer memo me rakho. Knapsack se subsets count karna bhi chalta hai.",
     "approach": [
-      "If (total+target) is odd or target > total: return 0",
-      "P = (total+target)//2",
-      "dp[0]=1; for num: for j in range(P, num-1, -1): dp[j] += dp[j-num]"
+      "Start with dfs(nums, 0, 0): index 0, total 0",
+      "If i == nums.length, return 1 if total == target, else 0",
+      "If this (i, total) is already in memo, return the saved answer",
+      "Else add up dfs with total + nums[i] and dfs with total - nums[i]",
+      "Save that sum in memo and return it"
     ],
-    "time": "O(n × P)",
-    "space": "O(P)",
+    "time": "O(n·S), S = sum of nums",
+    "space": "O(n·S) for the memo, plus O(n) call stack",
     "pitfalls": [
-      "(total + target) must be even for P to be integer",
-      "abs(target) > total → impossible (even assigning all to one side falls short)",
-      "Reverse iterate j (0/1 knapsack — each num used once)"
+      "The memo key must hold both i and total; total alone mixes up different depths",
+      "total runs from -1000 to 1000 (sum of nums is at most 1000), so the key multiplies i by 2001; with a smaller number two states can share one key",
+      "Without the memo every number doubles the calls: 20 numbers already make over two million"
     ],
     "code": "Map<Integer,Integer> memo=new HashMap<>();\nint dfs(int[] nums,int i,int total){\n    if(i==nums.length) return total==target?1:0;\n    int key=i*2001+total+1000; // encode state\n    if(memo.containsKey(key)) return memo.get(key);\n    int res=dfs(nums,i+1,total+nums[i])+dfs(nums,i+1,total-nums[i]);\n    memo.put(key,res); return res;\n}\nreturn dfs(nums,0,0);",
     "variants": [
@@ -186,19 +192,22 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "pattern": "2-D DP",
     "trigger": [
       "can s3 be formed by interleaving s1 and s2?",
-      "2D DP on (i, j) = can s3[:i+j] be formed from s1[:i] and s2[:j]?"
+      "2D DP on (i, j) = can the first i letters of s1 and the first j letters of s2 form the first i+j letters of s3?"
     ],
-    "coreIdea": "dp[i][j] = True if s3[:i+j] can be formed by interleaving s1[:i] and s2[:j]. Transition: from dp[i-1][j] (match s1[i-1]) or dp[i][j-1] (match s2[j-1]).",
-    "coreIdeaHinglish": "dp[i][j] = s3 ke pehle i+j chars bana sakte hain s1[:i] aur s2[:j] se? Transition: s1 se ek char lo ya s2 se ek char lo — match hona chahiye s3[i+j-1] se.",
+    "coreIdea": "dp[i][j] = true if the first i letters of s1 and the first j letters of s2 can interleave into the first i+j letters of s3. Transition: from dp[i-1][j] (match s1.charAt(i-1)) or dp[i][j-1] (match s2.charAt(j-1)).",
+    "coreIdeaHinglish": "dp[i][j] = s3 ke pehle i+j chars bana sakte hain s1 ke pehle i aur s2 ke pehle j chars se? Transition: s1 se ek char lo ya s2 se ek char lo, match hona chahiye s3.charAt(i+j-1) se.",
     "approach": [
-      "If len(s1)+len(s2)!=len(s3): return False",
-      "dp[i][j] = (dp[i-1][j] and s1[i-1]==s3[i+j-1]) or (dp[i][j-1] and s2[j-1]==s3[i+j-1])"
+      "If m + n != s3.length(), return false",
+      "dp = new boolean[m+1][n+1], dp[0][0] = true",
+      "If i > 0: dp[i][j] is true when dp[i-1][j] is true and s1.charAt(i-1) == s3.charAt(i+j-1)",
+      "If j > 0: it is also true when dp[i][j-1] is true and s2.charAt(j-1) == s3.charAt(i+j-1)",
+      "Return dp[m][n]"
     ],
     "time": "O(m·n)",
     "space": "O(m·n) → O(n) rolling",
     "pitfalls": [
-      "Check length first: if m+n != len(s3): return False",
-      "dp[0][0]=True; first row: dp[0][j] = dp[0][j-1] and s2[j-1]==s3[j-1]",
+      "Check the length first (m + n != s3.length()), or charAt(i+j-1) can run off the end of s3",
+      "Set dp[0][0] = true before the loops; row 0 and column 0 use only one of the strings, so check i > 0 and j > 0",
       "i+j-1 indexes into s3 (0-indexed)"
     ],
     "code": "int m=s1.length(),n=s2.length();\nif(m+n!=s3.length()) return false;\nboolean[][] dp=new boolean[m+1][n+1]; dp[0][0]=true;\nfor(int i=0;i<=m;i++) for(int j=0;j<=n;j++){\n    if(i>0) dp[i][j]|=dp[i-1][j]&&s1.charAt(i-1)==s3.charAt(i+j-1);\n    if(j>0) dp[i][j]|=dp[i][j-1]&&s2.charAt(j-1)==s3.charAt(i+j-1);\n}\nreturn dp[m][n];",
@@ -216,12 +225,14 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "longest strictly increasing path in a matrix (any direction)",
       "DFS + memoization on DAG"
     ],
-    "coreIdea": "DFS from each cell. memo[r][c] = longest increasing path starting at (r,c). Only move to strictly larger neighbors. Because paths only go in increasing direction, no cycles → DAG → memoize safely.",
-    "coreIdeaHinglish": "Har cell se DFS karo. memo[r][c] = yahan se shuru hone wali sabse lambi increasing path. Sirf bade neighbors pe jao. No cycles (strictly increasing) → memoize.",
+    "coreIdea": "DFS from each cell. dp[r][c] = longest increasing path starting at (r,c). Only move to strictly larger neighbors. Because paths only go in increasing direction, no cycles → DAG → memoize safely.",
+    "coreIdeaHinglish": "Har cell se DFS karo. dp[r][c] = yahan se shuru hone wali sabse lambi increasing path. Sirf bade neighbors pe jao. No cycles (strictly increasing) → memoize.",
     "approach": [
-      "memo = {}; for each cell: ans = max(ans, dfs(r,c))",
-      "dfs(r,c): if memo: return; for 4 dirs: if in bounds and grid[nr][nc]>grid[r][c]: explore",
-      "memo[r][c] = 1 + max of neighbors; return memo[r][c]"
+      "dp = new int[m][n]; 0 means not solved yet",
+      "dfs(r, c): if dp[r][c] != 0, return it",
+      "best = 1; for each of the 4 neighbors inside the matrix with a larger value: best = max(best, 1 + dfs(nr, nc))",
+      "Save best in dp[r][c] and return it",
+      "res = the largest dfs(r, c) over all cells"
     ],
     "time": "O(M·N)",
     "space": "O(M·N)",
@@ -244,20 +255,21 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "pattern": "2-D DP",
     "trigger": [
       "largest square submatrix of all 1s",
-      "dp[r][c] = side length of largest square with bottom-right at (r,c)"
+      "dp[r][c] = side length of largest square with bottom-right at matrix[r-1][c-1]"
     ],
-    "coreIdea": "dp[r][c] = min(dp[r-1][c], dp[r][c-1], dp[r-1][c-1]) + 1 when matrix[r][c]=='1'. The min of three neighbors limits the square size.",
-    "coreIdeaHinglish": "dp[r][c] = yahan bottom-right pe khatam hone wale sabse bade square ki side. Agar cell 1 hai: min(upar, left, diagonal) + 1. Max dp value ka square = answer.",
+    "coreIdea": "dp[r][c] = min(dp[r-1][c], dp[r][c-1], dp[r-1][c-1]) + 1 when matrix[r-1][c-1] == '1' (dp has one extra row and column of zeros). The min of three neighbors limits the square size.",
+    "coreIdeaHinglish": "dp[r][c] = matrix[r-1][c-1] pe khatam hone wale sabse bade square ki side (dp me ek extra row aur column zeros ke hain). Agar woh cell '1' hai: min(upar, left, diagonal) + 1. Max dp value ka square = answer.",
     "approach": [
-      "dp[r][c] = min(dp[r-1][c], dp[r][c-1], dp[r-1][c-1]) + 1 if matrix[r][c]=='1'",
-      "ans = max(dp[r][c]); return ans²"
+      "dp = new int[m+1][n+1]; row 0 and column 0 stay 0",
+      "If matrix[r-1][c-1] == '1': dp[r][c] = min(dp[r-1][c], dp[r][c-1], dp[r-1][c-1]) + 1",
+      "Keep the largest side in res; return res * res"
     ],
     "time": "O(M·N)",
     "space": "O(M·N) → O(N) rolling",
     "pitfalls": [
       "Answer is the AREA (side²), not the side length",
       "The min of three neighbors is the bottleneck — one smaller neighbor caps the square",
-      "First row and column: dp[r][c] = int(matrix[r][c]) directly"
+      "The extra row and column of zeros save a special case, but dp[r][c] then belongs to matrix[r-1][c-1]; matrix[r][c] runs off the end"
     ],
     "code": "if (matrix==null||matrix.length==0) return 0;\nint m=matrix.length, n=matrix[0].length, res=0;\nint[][] dp=new int[m+1][n+1];\nfor (int r=1;r<=m;r++) for (int c=1;c<=n;c++) {\n    if (matrix[r-1][c-1]=='1') {\n        dp[r][c]=Math.min(dp[r-1][c],Math.min(dp[r][c-1],dp[r-1][c-1]))+1;\n        res=Math.max(res,dp[r][c]);\n    }\n}\nreturn res*res;",
     "variants": [
@@ -277,8 +289,9 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Minimum deletions = (m - LCS) + (n - LCS) = m + n - 2×LCS. Compute LCS of word1 and word2, then apply the formula.",
     "coreIdeaHinglish": "Minimum deletions = m + n - 2 × LCS. Pehle LCS nikalo, phir formula apply karo. LCS jo bacha woh common hai, baaki delete karna hai.",
     "approach": [
-      "Compute LCS(word1, word2) as in LC 1143",
-      "Return len(word1) + len(word2) - 2*lcs"
+      "Fill dp with the LCS of word1 and word2, as in LC 1143",
+      "lcs = dp[m][n]",
+      "Return (m - lcs) + (n - lcs)"
     ],
     "time": "O(m·n)",
     "space": "O(m·n) → O(n)",

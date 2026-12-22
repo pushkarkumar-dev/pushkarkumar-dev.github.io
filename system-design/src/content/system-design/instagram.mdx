@@ -9,7 +9,7 @@ companyFlavors: ["Instagram", "TikTok", "Pinterest", "Snapchat"]
 prerequisites: ["twitter-timeline", "photo-storage-haystack", "cdn-design"]
 relatedQuestions: ["twitter-timeline", "facebook-news-feed", "youtube-design"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design Instagram end-to-end: photo/video upload pipeline, ranked home feed, ephemeral Stories with 24-hour TTL, and the Explore page. Balance write amplification against read-latency at 2 B MAU."
 javaPackages:
   - "io.lettuce:lettuce-core:6.3.2.RELEASE"
@@ -30,20 +30,20 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 <Bookmark slug="instagram" title="Design Instagram" />
 
 <Tldr>
-- **Upload pipeline**: client sends chunks directly to S3 via pre-signed URLs (bypassing API servers); a Kafka "media-uploaded" event triggers TranscodeWorker, which generates multiple resolutions; CDN origin push distributes variants globally; FanoutService writes ranked candidate post IDs into follower feed caches.
-- **Feed ranking**: precomputed per-user ranked list stored in Redis — not a chronological stream. Ranking signals include recency (exponential decay), engagement rate (likes + comments ÷ reach), relationship strength (DM frequency, mutual follows), and content-type preference (photos vs. Reels). Ranking runs offline every 10 minutes; result is a JSON-encoded ordered list with 10-minute TTL.
-- **Stories**: stored in the same S3 object store as posts; `expires_at = created_at + 86400s` enforced at the application layer, with an S3 lifecycle policy as a backup that deletes media after 25 hours. Seen-state is a per-story Bloom filter in Redis — not a DB row — ordered unseen-first, then seen, by recency.
+- **Upload pipeline**: client sends chunks directly to S3 via pre-signed URLs (bypassing API servers); a Kafka "media-uploaded" event triggers TranscodeWorker, which generates multiple resolutions; the workers then request each new variant through the busiest CDN edges, so it is cached there before the first viewer arrives; FanoutService writes ranked candidate post IDs into follower feed caches.
+- **Feed ranking**: precomputed per-user ranked list stored in Redis — not a chronological stream. Ranking signals include recency (exponential decay), engagement rate (likes + comments ÷ reach), relationship strength (DM frequency, mutual follows), and content-type preference (photos vs. Reels). Ranking runs offline every 10 minutes; result is a Redis List of post IDs, best first, with 10-minute TTL.
+- **Stories**: stored in the same S3 object store as posts; `expires_at = created_at + 86400s` enforced at the application layer, with an S3 lifecycle policy as a backup that deletes the media within 48 hours. Seen-state is a per-story Bloom filter in Redis — not a DB row — ordered unseen-first, then seen, by recency.
 - **Celebrity fan-out**: accounts with more than approximately 1 million followers use fan-out-on-read (pull model) rather than writing into millions of feed caches. A hybrid threshold matches what Instagram/Twitter use in production; pure fan-out-on-write is reserved for ordinary accounts (followers < 1M).
 - **Explore page**: fully decoupled from the social graph. Offline CLIP-style multimodal embeddings are indexed with FAISS for approximate nearest-neighbor search; collaborative filtering overlays user-engagement similarity. Results are cached per user for 30 minutes in Redis — no social-graph dependency anywhere in the pipeline.
 </Tldr>
 
 ## The scale of the problem
 
-Instagram sits at 2 billion monthly active users with roughly 100 million posts uploaded every day — photos, Reels, Carousels, and Stories combined. At that scale, the engineering decisions that seem academic in a 10,000-user service become existential. Chronological feed delivery, which works perfectly well for a small social product, fails at Instagram's scale for a simple reason: the average Instagram user follows 500 accounts, and those 500 accounts collectively post hundreds of items per day. A chronological feed for that user has hundreds of items to page through; the practical result is that recent, low-engagement content from close friends is buried under high-frequency posts from brands and celebrities. Ranking is not a product luxury — it is the mechanism by which users find content worth engaging with before closing the app.
+Instagram sits at 2 billion monthly active users with roughly 100 million posts uploaded every day — photos, Reels, and Carousels, with Stories on top. At that scale, the engineering decisions that seem academic in a 10,000-user service become existential. Chronological feed delivery, which works perfectly well for a small social product, fails at Instagram's scale for a simple reason: the average Instagram user follows 500 accounts, and those 500 accounts collectively post hundreds of items per day. A chronological feed for that user has hundreds of items to page through; the practical result is that recent, low-engagement content from close friends is buried under high-frequency posts from brands and celebrities. Ranking is not a product luxury — it is the mechanism by which users find content worth engaging with before closing the app.
 
-The transition from chronological to ranked feed introduces a genuinely hard systems problem: to rank a feed personalized to each user, you need engagement signals (likes, comments, shares, watch time) on candidate posts before you can score them, but those signals are only generated after users have been shown the posts. This circular dependency is resolved by decoupling the scoring pipeline from the read path. Candidate posts are scored offline against a feature set assembled from the previous few days of engagement data, and the resulting ranked list is materialized into a per-user Redis cache that the feed API reads directly. The ranking model never runs on the critical read path.
+The transition from chronological to ranked feed introduces a genuinely hard systems problem: to rank a feed personalized to each user, you need engagement signals (likes, comments, shares, watch time) on candidate posts before you can score them, but those signals are only generated after users have been shown the posts. This circular dependency is resolved by decoupling the scoring pipeline from the read path. Candidate posts are scored offline against a feature set assembled from the previous few days of engagement data, and the resulting ranked list is materialized into a per-user Redis cache that the feed API reads directly. On a cache hit the ranking model does not run at all; only when the list is missing does the reader wait for it.
 
-The third dimension of complexity is media. Instagram is not a text social network — every post involves a media asset that can range from a 50 KB thumbnail to a 200 MB Reel. Serving 463,000 feed reads per second, each loading multiple media items at an average of 500 KB, implies roughly 1.8 TB/s of CDN egress bandwidth at peak. No single origin cluster can sustain that. The storage and delivery architecture must be designed from day one around CDN-first delivery, with object storage as the origin, chunked upload to bypass API server bandwidth limits, and transcoding to right-size media for each client's network and screen.
+The third dimension of complexity is media. Instagram is not a text social network — every post involves a media asset that can range from a 50 KB thumbnail to a 100 MB Reel. Serving 463,000 feed reads per second, each loading 10 media items at an average of 500 KB, implies roughly 2.3 TB/s of CDN egress bandwidth on average, and twice that at peak. No single origin cluster can sustain that. The storage and delivery architecture must be designed from day one around CDN-first delivery, with object storage as the origin, chunked upload to bypass API server bandwidth limits, and transcoding to right-size media for each client's network and screen.
 
 ## Clarifying questions
 
@@ -71,12 +71,12 @@ Lock down these eight questions before sketching any architecture. Each answer g
 
 ## Non-functional requirements
 
-- **Scale**: 2 billion MAU; 100 million posts/day; peak feed reads at 463,000 requests/second.
+- **Scale**: 2 billion MAU; 100 million posts/day and an assumed 500 million Stories/day; 463,000 feed reads/second on average, about 925,000 at peak.
 - **Upload latency**: p99 < 5 seconds for a 10 MB photo from client to S3 (chunked upload + confirmation); transcoding is asynchronous and does not block the upload response.
 - **Feed read latency**: p99 < 200ms end-to-end for a ranked home feed page (Redis cache hit path); p99 < 1s for cache miss (cold-start ranking path).
 - **Availability**: 99.99% for feed reads and media delivery; Stories expiry can have eventual consistency within a 1-minute window.
 - **Durability**: 11 nines for media stored in S3; post metadata replicated across at least 3 availability zones.
-- **Retention**: media retained for 7 years for active posts; Stories media deleted within 25 hours of creation via S3 lifecycle policy; deleted posts purged from CDN within 60 seconds via tag-based cache invalidation.
+- **Retention**: media retained for 7 years for active posts; Stories media deleted within 48 hours of creation via S3 lifecycle policy; deleted posts purged from CDN within 60 seconds via tag-based cache invalidation.
 - **Consistency**: read-after-write for the uploader's own feed; eventual consistency (< 60 seconds) for followers' feeds after a post is published.
 
 <Capacity title="Instagram Capacity Estimates">
@@ -85,6 +85,12 @@ Lock down these eight questions before sketching any architecture. Each answer g
 
 $$
 \frac{100\text{M posts}}{86{,}400\text{s}} \approx 1{,}157 \text{ uploads/s sustained; } \approx 3{,}500\text{ uploads/s at peak (3× factor)}
+$$
+
+Stories come on top. Assume 500 million a day:
+
+$$
+\frac{500\text{M Stories}}{86{,}400\text{s}} \approx 5{,}787 \text{ uploads/s sustained; } \approx 17{,}400\text{ uploads/s at peak}
 $$
 
 **Storage ingestion**
@@ -97,35 +103,41 @@ $$
 \text{Reels (assume 20\% of uploads, avg 50 MB)} = 20\text{M} \times 50\text{ MB} = 1\text{ PB/day}
 $$
 
-Combined raw ingestion before variant multiplication is approximately **1.3 PB/day**. Each photo produces 3 variants (thumbnail, medium, full); each Reel produces 3 quality levels × segment files. Storage multiplier ≈ 3×, yielding roughly **4 PB/day** of variant storage. At $0.023/GB/month on S3 Standard for the first year, then tiered to S3 Intelligent-Tiering, 7-year retention approaches **10 EB total**.
+Combined raw ingestion of posts before variant multiplication is approximately **1.3 PB/day**. Each photo produces 3 variants (thumbnail, medium, full); each Reel produces 3 quality levels × segment files. Storage multiplier ≈ 3×, yielding roughly **4 PB/day** of variant storage. At $0.023/GB/month on S3 Standard for the first year, then tiered to S3 Intelligent-Tiering, 7-year retention approaches **10 EB total**.
+
+$$
+500\text{M Stories/day} \times 3\text{ MB avg (assumed)} \times 3\text{ variants} = 4.5\text{ PB/day}
+$$
+
+That is more than the posts, but Stories are deleted within 48 hours, so they never take more than about **9 PB** and hardly change the 7-year total.
 
 **Feed read throughput**
 
 $$
-2\text{B MAU} \times 20\text{ sessions/day} \times 10\text{ feed-loads/session} \div 86{,}400\text{s} \approx 463{,}000\text{ feed reads/s}
+2\text{B MAU} \times 2\text{ sessions/day} \times 10\text{ feed-loads/session} \div 86{,}400\text{s} \approx 463{,}000\text{ feed reads/s}
 $$
 
-463K feed reads/s is the steady-state estimate. With a diurnal 2× peak factor, the system must sustain **~925K feed reads/s** during peak hours. Each feed read that hits the Redis cache is a single `LRANGE feed:{userId} 0 19` command — sub-millisecond at the cache layer, dominated by network RTT (~1–5ms within a datacenter).
+463K feed reads/s is the steady-state estimate. With a diurnal 2× peak factor, the system must sustain **~925K feed reads/s** during peak hours. Each feed read that hits the Redis cache is a single `LRANGE feed:{userId} 0 -1` command for at most 100 post IDs — sub-millisecond at the cache layer, dominated by network RTT (~1–5ms within a datacenter).
 
 **Transcoding**
 
 $$
-100\text{M uploads/day} \times 3\text{ variants} \times 2\text{s avg transcode time} = 600\text{M transcode-seconds/day}
+(100\text{M posts} + 500\text{M Stories}) \times 3\text{ variants} \times 2\text{s avg transcode time} = 3.6\text{B transcode-seconds/day}
 $$
 
 $$
-\frac{600\text{M transcode-seconds}}{86{,}400\text{s/day}} \approx 6{,}944\text{ concurrent transcode-seconds sustained}
+\frac{3.6\text{B transcode-seconds}}{86{,}400\text{s/day}} \approx 41{,}667\text{ concurrent transcodes sustained}
 $$
 
-Assuming each transcoding worker handles one transcode at a time and costs 2 vCPUs, the peak transcode fleet is approximately **14,000 vCPUs** — roughly 1,750 8-core machines. In practice, transcoding bursts are absorbed by auto-scaling worker groups backed by an SQS/Kafka queue, so the fleet can scale down during low-traffic hours.
+Assuming each transcoding worker handles one transcode at a time and costs 2 vCPUs, the average load keeps approximately **83,000 vCPUs** busy — roughly 10,400 8-core machines, and five sixths of that is Stories. In practice, transcoding bursts are absorbed by auto-scaling worker groups backed by an SQS/Kafka queue, so the fleet can scale down during low-traffic hours.
 
 **CDN egress bandwidth**
 
 $$
-463{,}000\text{ feed reads/s} \times 500\text{ KB avg media per feed item} \times 10\text{ items/load} \approx 1.8\text{ TB/s CDN egress}
+463{,}000\text{ feed reads/s} \times 500\text{ KB avg media per feed item} \times 10\text{ items/load} \approx 2.3\text{ TB/s CDN egress}
 $$
 
-At a 95% CDN hit ratio (industry baseline for media-heavy social networks), origin bandwidth is approximately **90 GB/s** — well within the capacity of a multi-region S3 + CloudFront setup. The 5% CDN misses that reach the origin are primarily new uploads not yet cached at edge, and Reels segments that are too large to be efficiently cached at all edge PoPs.
+At a 95% CDN hit ratio (industry baseline for media-heavy social networks), origin bandwidth is approximately **115 GB/s** — well within the capacity of a multi-region S3 + CloudFront setup. The 5% CDN misses that reach the origin are primarily new uploads not yet cached at edge, and Reels segments that are too large to be efficiently cached at all edge PoPs.
 
 </Capacity>
 
@@ -224,22 +236,21 @@ CREATE TABLE stories (
   media_key   TEXT          NOT NULL,
   cdn_url     TEXT          NOT NULL,
   created_at  TIMESTAMPTZ   NOT NULL DEFAULT now(),
-  expires_at  TIMESTAMPTZ   NOT NULL GENERATED ALWAYS AS (created_at + INTERVAL '24 hours') STORED
+  expires_at  TIMESTAMPTZ   NOT NULL DEFAULT now() + INTERVAL '24 hours'
 );
 
-CREATE INDEX idx_stories_user_expires ON stories (user_id, expires_at)
-  WHERE expires_at > now();
+CREATE INDEX idx_stories_user_expires ON stories (user_id, expires_at);
 ```
 
 **feed_cache** (Redis, key per user):
 
 ```
 Key:   feed:{userId}
-Type:  List (LPUSH on insert, LRANGE on read)
-Value: JSON-encoded array of ranked post_id strings, descending score
+Type:  List (RPUSH in ranked order, LRANGE on read)
+Value: one post_id per element, best score first
 TTL:   600 seconds (10 minutes)
 
-Example LRANGE feed:12345 0 19  →  ["post_9b4d1f2e", "post_7c2a3b1d", ...]
+Example LRANGE feed:12345 0 -1  →  ["7311920455", "7311918820", ...]
 ```
 
 **engagement_events** (Kafka topic, partitioned by `post_id`):
@@ -264,10 +275,10 @@ Consumers: RankingFeatureAggregator (Flink), EngagementCounterService, Notificat
 Key:    story_seen:{storyId}
 Type:   RedisBloom BF.ADD / BF.EXISTS
 Params: error_rate=0.01, initial_capacity=5000
-TTL:    25 hours (matches media expiry)
+TTL:    25 hours (an hour longer than the Story)
 ```
 
-The Bloom filter for story seen-state is a deliberate approximation. A 1% false positive rate means that roughly 1 in 100 stories will appear as "seen" to a viewer who has not actually seen it — the cost is one slightly reordered story ring. The benefit is that storing a set membership check for potentially millions of viewers per story in a Redis Bloom filter costs roughly 10 KB per filter at 5,000-viewer capacity versus tens of megabytes in a Set or sorted set. For creators who need exact viewer counts for analytics, a separate counter service reads from the `engagement.events` Kafka stream.
+The Bloom filter for story seen-state is a deliberate approximation. A 1% false positive rate means that roughly 1 in 100 stories will appear as "seen" to a viewer who has not actually seen it — the cost is one slightly reordered story ring. The benefit is that storing a set membership check for potentially millions of viewers per story in a Redis Bloom filter costs roughly 7 KB per filter at 5,000-viewer capacity and about 1.2 MB when sized for 1 million viewers, versus 8 MB or more per million viewers in a Set or sorted set. For creators who need exact viewer counts for analytics, a separate counter service reads from the `engagement.events` Kafka stream.
 
 ## Architecture overview
 
@@ -281,7 +292,7 @@ The Bloom filter for story seen-state is a deliberate approximation. A 1% false 
     KafkaU -->|"6 · consumed by"| TW[TranscodeWorker\nFFmpeg cluster]
     TW -->|"7 · write variants"| S3
     TW -->|"8 · write variant metadata"| PG[Postgres\nmedia_variants]
-    TW -->|"9 · CDN origin push"| CDN[CloudFront CDN]
+    TW -->|"9 · request variants to warm edges"| CDN[CloudFront CDN]
     TW -->|"10 · publishes post.created"| KafkaP[Kafka\npost.created topic]
     KafkaP -->|"11 · fan-out"| FS[FanoutService]
     FS -->|"12 · invalidate follower caches"| Redis[Redis\nfeed caches]
@@ -293,14 +304,13 @@ The Bloom filter for story seen-state is a deliberate approximation. A 1% false 
     Redis -->|"2a · cache hit"| FAPI
     Redis -->|"2b · cache miss"| RS[RankingService]
     RS -->|"3 · fetch candidates"| PG2[Postgres\nposts table]
-    RS -->|"4 · fetch signals"| ES[EngagementStore\nRedis counters]
-    RS -->|"5 · score + sort"| RS
-    RS -->|"6 · LPUSH + EXPIRE 600s"| Redis
+    RS -->|"4 · fetch signals, 5 · score + sort"| ES[EngagementStore\nRedis counters]
+    RS -->|"6 · RPUSH + EXPIRE 600s"| Redis
     FAPI -->|"7 · hydrate media variants"| PG2
     FAPI -->|"8 · return FeedResponse"| C2
   end`} />
 
-The diagram separates the upload path (write path) from the feed read path deliberately. The two paths share only the Postgres post database and the Redis feed cache. Everything else — the transcoding fleet, the fan-out service, the ranking service — operates asynchronously and does not block the feed read path. This isolation is the key to meeting the p99 < 200ms feed read SLA even when the transcoding fleet is under heavy load from a burst of uploads.
+The diagram separates the upload path (write path) from the feed read path deliberately. The two paths share only the Postgres post database and the Redis feed cache. The transcoding fleet and the fan-out service operate asynchronously and never block the feed read path; the ranking service holds up a read only on a cache miss. This isolation is the key to meeting the p99 < 200ms feed read SLA even when the transcoding fleet is under heavy load from a burst of uploads.
 
 ## Deep dives
 
@@ -315,7 +325,7 @@ After the complete signal, the API server publishes a `media.uploaded` event to 
 - For photos: thumbnail 320×320, medium 640px wide (maintain aspect ratio), full-resolution (original, losslessly re-encoded to strip EXIF GPS data)
 - For Reels: 720p H.264 MP4, 1080p H.264 MP4, HLS segmented playlist for adaptive bitrate delivery
 
-After transcoding, workers write variant S3 keys and CDN URLs to the `media_variants` Postgres table and call the CloudFront cache seeding API to warm the most popular edge PoPs before the first viewer requests the media. CDN pre-warming is the difference between a 5% CDN miss rate on new posts versus a 40% miss rate during the viral warm-up window.
+After transcoding, workers write variant S3 keys and CDN URLs to the `media_variants` Postgres table and then request each new file once through the most popular edge PoPs, which fills their caches before the first viewer asks for the media (CloudFront has no API call for this). CDN pre-warming is the difference between a 5% CDN miss rate on new posts versus a 40% miss rate during the viral warm-up window.
 
 ### Feed ranking
 
@@ -345,7 +355,7 @@ $$
 
 This scoring formula is a simplified logistic regression. In production, Instagram uses a multi-tower neural network trained on click-through and engagement data, but the feature categories are the same. For an interview, the explicit formula demonstrates you understand the tradeoffs between freshness, relevance, and social proximity.
 
-The ranked list (top 100 post IDs) is serialized as a JSON array and pushed to Redis with a 10-minute TTL. The feed API reads this list and hydrates post content from a PostCache (Redis) or Postgres on cache miss. The ranking service never sits on the read path — it runs on a schedule triggered by either cache expiry or a fan-out event from a followed account posting new content.
+The ranked list (top 100 post IDs) is written to a Redis List with a 10-minute TTL. The feed API reads this list and hydrates post content from a PostCache (Redis) or Postgres on cache miss. On a cache hit the ranking service is not involved — it runs on a schedule triggered by either cache expiry or a fan-out event from a followed account posting new content.
 
 ### Fan-out strategy and celebrity accounts
 
@@ -371,9 +381,9 @@ At read time, the Feed API fetches the celebrity posts for each celebrity the us
 
 Stories have different storage, delivery, and state management requirements from regular posts, but they share the same S3 object store and CDN.
 
-**Expiry enforcement** operates at two independent layers for defense in depth. The primary enforcement is at the application layer: every Stories query filters `WHERE expires_at > now()`. The backup is an S3 lifecycle policy on the `stories/` prefix that deletes objects 25 hours after creation — a 1-hour buffer beyond the 24-hour app-layer cutoff to handle clock skew and delayed Postgres writes.
+**Expiry enforcement** operates at two independent layers for defense in depth. The primary enforcement is at the application layer: every Stories query filters `WHERE expires_at > now()`. The backup is an S3 lifecycle policy on the `stories/` prefix that deletes objects after 1 day. Lifecycle rules count in whole days and round up to the next midnight UTC, so a file disappears between 24 and 48 hours after its upload. That is fine for a backup: nobody can see the Story any more, the rule only frees the storage.
 
-**Seen-state** is tracked via Redis Bloom filters rather than a DB row or Redis Set. A Bloom filter with a 1% false positive rate and 5,000-viewer initial capacity requires roughly 7 KB of memory in Redis. Scaling to 500,000 viewers (a celebrity's Story) requires auto-expansion, which the RedisBloom module supports via `BF.ADD` with automatic scaling. The alternative — storing a Redis Set of viewer user IDs — would require approximately 8 bytes × 500,000 viewers = 4 MB per story in Redis memory. At 500 million Stories per day (Instagram's reported scale), that is 4 MB × 500M = 2 PB of Redis memory needed just for seen-state, which is not economically viable.
+**Seen-state** is tracked via Redis Bloom filters rather than a DB row or Redis Set. A Bloom filter with a 1% false positive rate and 5,000-viewer initial capacity requires roughly 7 KB of memory in Redis. Scaling to 500,000 viewers (a celebrity's Story) requires auto-expansion, which the RedisBloom module supports via `BF.ADD` with automatic scaling. The alternative — storing a Redis Set of viewer user IDs — would require approximately 8 bytes × 500,000 viewers = 4 MB per story in Redis memory. Assume 500 million Stories per day, of which 0.1% reach that audience: that is 4 MB × 500,000 = 2 TB of Redis memory needed just for seen-state, about seven times what Bloom filters of that capacity need (about 0.6 MB each).
 
 **Story ordering**: the Stories ring shows unseen stories first (ordered by creator account's `last_story_created_at` descending), followed by seen stories (same ordering). The sort is computed at read time in the Stories API by joining the Postgres `stories` table result with the Redis Bloom filter result for each story ID. This is a small in-memory sort — a typical user follows 500 accounts, of which perhaps 50 have active Stories — so the sort is O(50 log 50), completing in microseconds.
 
@@ -399,13 +409,14 @@ The pipeline has three stages:
 package dev.pushkar.instagram.feed;
 
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 @Service
 public class FeedRankingService {
@@ -414,6 +425,13 @@ public class FeedRankingService {
     private static final int  FEED_CACHE_SIZE = 100;
     private static final long FEED_TTL_SECONDS = 600L;
     private static final double DECAY_LAMBDA = Math.log(2) / 12.0;
+
+    // one atomic step: a reader never sees a missing or half-written list
+    private static final RedisScript<Long> REPLACE_FEED = RedisScript.of("""
+        redis.call('DEL', KEYS[1])
+        redis.call('RPUSH', KEYS[1], unpack(ARGV, 2))
+        return redis.call('EXPIRE', KEYS[1], ARGV[1])
+        """, Long.class);
 
     private final PostRepository           postRepo;
     private final EngagementSignalStore    signalStore;
@@ -441,9 +459,11 @@ public class FeedRankingService {
             .map(ScoredPost::postId)
             .toList();
 
-        String key   = "feed:" + userId;
-        String value = String.join(",", ranked.stream().map(String::valueOf).toList());
-        redis.opsForValue().set(key, value, FEED_TTL_SECONDS, TimeUnit.SECONDS);
+        if (!ranked.isEmpty()) {
+            Object[] ttlThenIds = Stream.concat(Stream.of(FEED_TTL_SECONDS), ranked.stream())
+                .map(String::valueOf).toArray();
+            redis.execute(REPLACE_FEED, List.of("feed:" + userId), ttlThenIds);
+        }
         return ranked;
     }
 
@@ -478,9 +498,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.security.Principal;
-import java.util.Arrays;
 import java.util.List;
-import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/v1/feed")
@@ -512,16 +530,14 @@ public class FeedController {
         long userId = Long.parseLong(principal.getName());
         String cacheKey = "feed:" + userId;
 
-        String cached = redis.opsForValue().get(cacheKey);
+        List<String> cached = redis.opsForList().range(cacheKey, 0, -1);
         List<Long> rankedIds;
 
-        if (cached == null || cached.isBlank()) {
+        if (cached == null || cached.isEmpty()) {
             List<Long> followeeIds = graphService.getFolloweeIds(userId);
             rankedIds = rankingService.rankAndCache(userId, followeeIds);
         } else {
-            rankedIds = Arrays.stream(cached.split(","))
-                .map(Long::parseLong)
-                .collect(Collectors.toList());
+            rankedIds = cached.stream().map(Long::parseLong).toList();
         }
 
         int fromIdx = cursorToIndex(rankedIds, cursor);
@@ -544,7 +560,7 @@ public class FeedController {
 }
 ```
 
-The cursor-based pagination strategy deserves explanation. Rather than using `OFFSET n LIMIT k` (which requires scanning and discarding `n` rows in Postgres), the cursor is the last seen `post_id` from the previous page. The controller finds that ID's position in the ranked list stored in Redis and returns the next `count` items. This approach is O(1) for the pagination lookup against the in-memory list and stateless — the server stores no session data between requests. The trade-off is that if the ranked list is refreshed (Redis TTL expires and ranking reruns between page requests), the cursor may point to a different position in the new list. The fallback `idx == -1 ? 0 : idx + 1` restarts from the beginning in that case, which is acceptable — the user sees a fresh ranked feed rather than a stale continuation.
+The cursor-based pagination strategy deserves explanation. Rather than using `OFFSET n LIMIT k` (which requires scanning and discarding `n` rows in Postgres), the cursor is the last seen `post_id` from the previous page. The controller finds that ID's position in the ranked list stored in Redis and returns the next `count` items. The lookup scans the in-memory list, which is O(n), but n is at most 100 post IDs. The approach is also stateless — the server stores no session data between requests. The trade-off is that if the ranked list is refreshed (Redis TTL expires and ranking reruns between page requests), the cursor may point to a different position in the new list. The fallback `idx == -1 ? 0 : idx + 1` restarts from the beginning in that case, which is acceptable — the user sees a fresh ranked feed rather than a stale continuation.
 
 <TradeoffTable title="Feed delivery strategy comparison">
 
@@ -569,9 +585,9 @@ If you do need faster delivery (for close-friend posts, for example), use a targ
 
 <Pitfall title="Storing Story viewer lists in a database row or a large Redis Set">
 
-A common first instinct is to store the list of users who have seen a Story as an array column in Postgres or a Redis Set: `SADD story_seen:{storyId} {viewerUserId}`. This works fine at 1,000 viewers. At 1 million viewers (which is routine for any mid-tier influencer on Instagram), a Redis Set of 1M 8-byte integers consumes 8 MB per story. Instagram reports 500 million Stories per day — even if only 0.1% of Stories reach 1M viewers, that is 500,000 large Sets consuming 4 TB of Redis memory just for seen-state. The Postgres array approach is worse: it requires updating a potentially gigabyte-sized array on every view event, generating write amplification that kills insert throughput.
+A common first instinct is to store the list of users who have seen a Story as an array column in Postgres or a Redis Set: `SADD story_seen:{storyId} {viewerUserId}`. This works fine at 1,000 viewers. At 1 million viewers (which is routine for any mid-tier influencer on Instagram), a Redis Set of 1M 8-byte integers consumes 8 MB per story. Assume 500 million Stories per day: even if only 0.1% of Stories reach 1M viewers, that is 500,000 large Sets consuming 4 TB of Redis memory just for seen-state. The Postgres array approach is worse: it requires updating a potentially gigabyte-sized array on every view event, generating write amplification that kills insert throughput.
 
-The correct data structure is a Redis Bloom filter (via the RedisBloom module or a client-side implementation). A Bloom filter with a 1% false positive rate and initial capacity of 5,000 viewers requires approximately 7 KB regardless of actual viewer count, with automatic scaling to handle more viewers while maintaining the error rate. The `BF.ADD` operation is O(k) where k is the number of hash functions (typically 7 for a 1% error rate), making it blindingly fast. The 1% false positive rate means that 1 in 100 Stories will appear as already-seen to a viewer who has not seen it — the viewer sees the Story in the "seen" ring rather than the "unseen" ring. This is an acceptable product degradation; the alternative is an order-of-magnitude increase in Redis memory cost.
+The correct data structure is a Redis Bloom filter (via the RedisBloom module or a client-side implementation). A Bloom filter with a 1% false positive rate and initial capacity of 5,000 viewers requires approximately 7 KB. It grows with the audience: a filter sized for 1 million viewers takes about 1.2 MB, compared with 8 MB for the Set. RedisBloom adds larger sub-filters when the capacity is reached, which keeps the error rate but uses more memory than reserving the right size at the start. The `BF.ADD` operation is O(k) where k is the number of hash functions (typically 7 for a 1% error rate), making it blindingly fast. The 1% false positive rate means that 1 in 100 Stories will appear as already-seen to a viewer who has not seen it — the viewer sees the Story in the "seen" ring rather than the "unseen" ring. This is an acceptable product degradation; the alternative is about seven times as much Redis memory.
 
 For creators who need exact viewer counts and viewer identity for analytics (the "X people have seen your Story" display), maintain a separate counter in Redis (`INCR story_view_count:{storyId}`) and write viewer identity to a Kafka topic for async aggregation into an analytics store (Druid or BigQuery). The real-time display shows the approximate counter; the exact viewer list is available in the creator analytics dashboard after a processing delay.
 
@@ -585,7 +601,7 @@ Layer 1 — fan-out: the celebrity's account exceeds the 1M-follower threshold, 
 
 Layer 2 — feed cache behavior: since no cache was invalidated, all 200M followers' existing feed caches are intact. When a follower opens Instagram, the feed API reads their existing Redis cache (a cache hit). The celebrity's post is not in the cached ranked list — it will appear via the inline merge that the feed API performs for celebrity accounts. This inline merge fetches the top 5 celebrity posts from Redis (not Postgres), re-ranks them against the existing cache, and inserts them into the response. No RankingService invocation, no Postgres query.
 
-Layer 3 — the CDN warming problem: 200M users requesting the Reel within 60 seconds means 200M CDN cache lookups for the Reel's video segments. If the CDN edge nodes have not cached the Reel yet, 200M requests simultaneously hit the CDN origin (S3 + CloudFront). The mitigation is CDN pre-warming: the upload pipeline proactively pushes the Reel to CDN edge nodes in top-traffic regions immediately after transcoding completes, using CloudFront's cache-seeding API. For the most-followed accounts, pre-warming can be triggered before the post is even published (pre-positioning during the processing window).
+Layer 3 — the CDN warming problem: 200M users requesting the Reel within 60 seconds means 200M CDN cache lookups for the Reel's video segments. If the CDN edge nodes have not cached the Reel yet, 200M requests simultaneously hit the CDN origin (S3 + CloudFront). The mitigation is CDN pre-warming: immediately after transcoding completes, the upload pipeline requests the Reel's segments through the CDN edge nodes in top-traffic regions, which leaves a copy in each of them. For the most-followed accounts, pre-warming can be triggered before the post is even published (pre-positioning during the processing window).
 
 Layer 4 — the Kafka consumer: the `post.created` event for this post is processed by the FanoutService, which determines the fan-out strategy in milliseconds. No storm propagates downstream. The engagement events that flow from 200M views (like events, Reel completions) do generate a Kafka throughput spike on the `engagement.events` topic — the RankingFeatureAggregator (Flink) must handle this spike. Partitioning `engagement.events` by `post_id` means all events for this Reel go to one partition group. Ensure the Flink job auto-scales on consumer lag and that the Kafka partition count is high enough to distribute the 200M events across multiple consumers.
 
@@ -613,8 +629,9 @@ The Collab feature breaks a key assumption in the current data model: every post
 
 ```sql
 CREATE TABLE post_collaborators (
-  post_id      BIGINT  NOT NULL REFERENCES posts(post_id),
-  user_id      BIGINT  NOT NULL,
+  post_id      BIGINT  NOT NULL,
+  author_id    BIGINT  NOT NULL,  -- posts.user_id: (author_id, post_id) finds the post
+  user_id      BIGINT  NOT NULL,  -- the collaborator
   role         TEXT    NOT NULL DEFAULT 'collaborator',
   accepted_at  TIMESTAMPTZ,
   PRIMARY KEY (post_id, user_id)
@@ -622,13 +639,15 @@ CREATE TABLE post_collaborators (
 CREATE INDEX idx_collab_user ON post_collaborators (user_id);
 ```
 
+The table is sharded by the collaborator's `user_id`, so their profile page finds all Collab posts on one shard. The post itself lives on the author's shard, which rules out a foreign key to `posts`; `author_id` says where to read it.
+
 The `posts` table retains its original `user_id` as the primary author (the initiating user). The collaborator's acceptance triggers a state change in `post_collaborators.accepted_at`. Before the collaborator accepts, the post appears only in the primary author's profile and feed. After acceptance, the post appears in both profiles and fans out to both follower sets.
 
 **Fan-out change**: the FanoutService, upon receiving a `collaborator.accepted` Kafka event, must fan-out the post to the collaborator's followers in addition to the primary author's followers (which may have already been fanned out at post creation time). This is additive — the collaborator's followers receive a feed cache invalidation pointing to the same post ID. The post itself does not need to be duplicated in storage.
 
 **Feed API change**: the ranked feed must now include posts where `user_id` is a followee OR where the post appears in `post_collaborators` for a followee. The simplest implementation: when the FanoutService fans out to the collaborator's followers, it writes `post_id` into their feed cache entries exactly as it would for an ordinary post by that author. From the feed cache's perspective, the post appears to have been authored by the collaborator — the display layer resolves authorship from `posts` and `post_collaborators` tables and shows both avatars.
 
-**Profile page change**: both authors' profile grids must display the Collab post. The profile page query currently fetches `posts WHERE user_id = ?`. With Collabs, it must UNION with `post_collaborators WHERE user_id = ? AND accepted_at IS NOT NULL`. This adds one indexed query per profile page load — acceptable at Postgres scale with the `idx_collab_user` index.
+**Profile page change**: both authors' profile grids must display the Collab post. The profile page query currently fetches `posts WHERE user_id = ?`. With Collabs, it must UNION with `post_collaborators WHERE user_id = ? AND accepted_at IS NOT NULL`. This adds one indexed query per profile page load, plus a read by key of each Collab post on its author's shard — acceptable at Postgres scale with the `idx_collab_user` index.
 
 **Edge case — uncollab**: if one author removes themselves from the Collab post, the post must be removed from their profile and their followers' feeds must be invalidated. The FanoutService handles this as a `collaborator.removed` event, writing a tombstone into the collaborator's followers' feed caches.
 

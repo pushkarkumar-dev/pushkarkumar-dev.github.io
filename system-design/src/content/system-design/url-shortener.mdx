@@ -9,7 +9,7 @@ companyFlavors: ["Bitly", "TinyURL", "Twitter", "Google", "LinkedIn"]
 prerequisites: []
 relatedQuestions: ["distributed-rate-limiter", "design-a-cache", "distributed-unique-id-generator"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Build a URL shortening service handling 100M new URLs/day and 10B redirects/day — the classic read-heavy, write-light system that tests your caching, hashing, and storage intuitions."
 javaPackages: ["redis.clients:jedis:5.1.3", "com.google.guava:guava:33.2.1"]
 ---
@@ -27,10 +27,10 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 <Bookmark slug="url-shortener" title="Design a URL Shortener" />
 
 <Tldr>
-- **Base62 encoding** (a-z A-Z 0-9) on a 64-bit auto-increment ID gives 7 chars, covering 3.5 trillion unique URLs with zero collision risk
+- **Base62 encoding** (a-z A-Z 0-9) of a counter that starts at 62^6 gives exactly 7 chars, covering 3.5 trillion unique URLs with zero collision risk
 - **Read:write ratio is ~100:1** — optimize aggressively for reads using a CDN for popular links and Redis as a cache-aside layer in front of MySQL
-- **Never hash the long URL directly**: MD5/SHA truncated to 7 chars has a ~0.1% collision probability at 1B URLs. Generate a unique ID first, then encode it.
-- **Custom aliases need a separate uniqueness check** — use Redis `SET NX` for atomic idempotent reservation before writing to the database
+- **Never hash the long URL directly**: MD5/SHA truncated to 7 chars produces about 142,000 collisions by the time you store 1B URLs. Generate a unique ID first, then encode it.
+- **Custom aliases need a uniqueness check that lasts** — let the `UNIQUE` key on `short_code` in the database decide; a Redis `SET NX` reservation expires, and then the same alias can be given away twice
 - **Expiry belongs in the DB and application layer**, not the cache — a cache miss after a Redis TTL still resolves the URL from the database; hard expiry requires a DB TTL column and a background cleanup job
 </Tldr>
 
@@ -145,11 +145,11 @@ No namespace exhaustion risk.
 | Method | Endpoint | Request body / Params | Response |
 |---|---|---|---|
 | `POST` | `/shorten` | `{ longUrl, customAlias?, ttlSeconds? }` | `200 { shortCode }` or `409` on alias conflict |
-| `GET` | `/{shortCode}` | — | `301 Location: <longUrl>` or `410 Gone` if expired |
+| `GET` | `/{shortCode}` | — | `302 Location: <longUrl>` or `410 Gone` if expired |
 | `DELETE` | `/{shortCode}` | Auth header required | `204 No Content` or `403 Forbidden` |
 | `GET` | `/{shortCode}/stats` | — | `200 { clicks, countries, devices, timeline }` |
 
-Use **301 (Moved Permanently)** when you want browsers to cache the redirect and remove the redirect hop from subsequent visits — this is optimal for latency but kills click analytics since the browser never calls your server again. Use **302 (Found / Temporary)** when you need every redirect to pass through your servers for analytics tracking. Most production URL shorteners default to 302 for this reason, even if the link is effectively permanent.
+Use **301 (Moved Permanently)** when you want browsers to cache the redirect and remove the redirect hop from subsequent visits — this is optimal for latency but kills click analytics since the browser never calls your server again. Use **302 (Found / Temporary)** when you need every redirect to pass through your servers for analytics tracking. Click tracking is a requirement here, so the default is 302, even if the link is effectively permanent. Bitly takes a middle way: it sends a 301 with `Cache-Control: private, max-age=90`, so a browser remembers the redirect for only 90 seconds.
 
 ## Data model
 
@@ -157,8 +157,8 @@ Use **301 (Moved Permanently)** when you want browsers to cache the redirect and
 
 ```sql
 CREATE TABLE urls (
-    id            BIGINT UNSIGNED   NOT NULL AUTO_INCREMENT,
-    short_code    VARCHAR(16)       NOT NULL,
+    id            BIGINT UNSIGNED   NOT NULL,
+    short_code    VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     long_url      TEXT              NOT NULL,
     owner_id      BIGINT UNSIGNED,
     is_custom     BOOLEAN           NOT NULL DEFAULT FALSE,
@@ -172,29 +172,30 @@ CREATE TABLE urls (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
 
-The `id` column is the auto-increment integer that drives Base62 encoding. `short_code` stores the encoded result (and custom aliases). `expires_at` and `deleted_at` enable soft expiry and soft deletion — the application checks these columns; a background job hard-deletes rows older than retention window.
+The `id` column is the number from the ID generator that drives Base62 encoding. `short_code` stores the encoded result (and custom aliases). Its `ascii_bin` collation is case-sensitive: in Base62 `a` and `A` are different digits, but MySQL's default collation treats them as equal, and `abc1234` would collide with `ABC1234`. `expires_at` and `deleted_at` enable soft expiry and soft deletion — the application checks these columns; a background job hard-deletes rows older than retention window.
 
 **Click events table** — append-only analytics:
 
 ```sql
 CREATE TABLE click_events (
     id            BIGINT UNSIGNED   NOT NULL AUTO_INCREMENT,
-    short_code    VARCHAR(16)       NOT NULL,
+    short_code    VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     clicked_at    DATETIME          NOT NULL DEFAULT CURRENT_TIMESTAMP,
     country_code  CHAR(2),
     device_type   ENUM('mobile','desktop','tablet','bot','unknown'),
     referrer      VARCHAR(512),
-    PRIMARY KEY (id),
+    PRIMARY KEY (id, clicked_at),
     INDEX idx_code_time (short_code, clicked_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
 PARTITION BY RANGE (YEAR(clicked_at)) (
     PARTITION p2026 VALUES LESS THAN (2027),
     PARTITION p2027 VALUES LESS THAN (2028),
-    PARTITION p2028 VALUES LESS THAN (2029)
+    PARTITION p2028 VALUES LESS THAN (2029),
+    PARTITION pmax  VALUES LESS THAN MAXVALUE
 );
 ```
 
-Click events are write-heavy and read rarely (only for analytics dashboards). Partition by year so old partitions can be archived to cold storage. Do not write click events synchronously in the redirect path — enqueue them to Kafka and write asynchronously.
+Click events are write-heavy and read rarely (only for analytics dashboards). Partition by year so old partitions can be archived to cold storage. MySQL wants the partitioning column in every unique key, hence the primary key `(id, clicked_at)`. Do not write click events synchronously in the redirect path — enqueue them to Kafka and write asynchronously.
 
 ## High-level architecture
 
@@ -211,7 +212,7 @@ Click events are write-heavy and read rarely (only for analytics dashboards). Pa
 
 **Read path (redirect):**
 1. Client hits `GET /abc1234`
-2. CDN checks if the short code is cached at the edge (only effective for extremely popular links with 301 redirects)
+2. CDN checks if the short code is cached at the edge (only worth it for extremely popular links; by the HTTP standard, a 302 is cached only if you send an explicit `Cache-Control`)
 3. App server checks Redis cache (`url:abc1234` key)
 4. On cache miss, app server queries MySQL Replica
 5. Result is written back to Redis (cache-aside), then a 301/302 response is returned
@@ -231,12 +232,12 @@ The naive approach — `MD5(longUrl).substring(0, 7)` — seems elegant but fail
 
 **Why MD5 truncation is wrong:**
 
-The Birthday Problem says that with 7 hex characters (16^7 ≈ 268M possibilities), you hit a 50% collision probability at ~12K URLs. Base62 is better (62^7 ≈ 3.5T), but you're still mapping an unbounded input space (all possible long URLs) to a finite output space. Two different long URLs can produce the same 7-char prefix. You'd need a collision-retry loop that re-hashes with a salt, but now your short codes aren't stable — submitting the same URL twice can return different codes.
+The Birthday Problem says that with 7 hex characters (16^7 ≈ 268M possibilities), you hit a 50% collision probability at ~19K URLs. Base62 is better (62^7 ≈ 3.5T), but you're still mapping an unbounded input space (all possible long URLs) to a finite output space. Two different long URLs can produce the same 7-char prefix. You'd need a collision-retry loop that re-hashes with a salt, but now your short codes aren't stable — submitting the same URL twice can return different codes.
 
 **The correct approach: auto-increment ID + Base62 encode:**
 
 ```
-long URL arrives → INSERT into DB → get auto-increment id=1000000 → encode(1000000) → "4c92a"
+long URL arrives → get next id=56801235584 → encode(56801235584) → "baaemjc" → INSERT (id, code, long URL)
 ```
 
 The Base62 encode algorithm is simple and deterministic:
@@ -256,13 +257,14 @@ Examples:
   encode(1)         → "b"
   encode(61)        → "9"
   encode(62)        → "ba"
-  encode(1_000_000) → "4c92"
+  encode(1_000_000) → "emjc"
+  encode(62^6)      → "baaaaaa"
   encode(62^7 - 1)  → "9999999"
 ```
 
-Every auto-increment ID maps to exactly one code. No collisions. No retries. Codes are monotonically increasing, which also means the IDs are roughly time-sortable.
+Every auto-increment ID maps to exactly one code. No collisions. No retries. Start the counter at 62^6 = 56,800,235,584, the first ID with 7 characters; smaller IDs give shorter codes. Codes are monotonically increasing, which also means the IDs are roughly time-sortable.
 
-**ID generator as a service:** At 1.2K writes/sec, a single MySQL auto-increment is fine. At 100K+ writes/sec, you'd shard the ID space using a Snowflake-style generator (timestamp + machine ID + sequence). This is a separate deep-dive; for this problem, MySQL auto-increment is the correct default answer.
+**ID generator as a service:** At 1.2K writes/sec, a single MySQL auto-increment is fine. Give it a small table of its own, so that the ID, and with it the code, is known before the link is inserted. At 100K+ writes/sec, hand out the counter in blocks: each app server takes 1,000 IDs at a time and asks again when they are used up. A Snowflake-style generator (timestamp + machine ID + sequence) needs no shared counter at all, but its 64-bit IDs give 11 characters in Base62, not 7. This is a separate deep-dive; for this problem, MySQL auto-increment is the correct default answer.
 
 ### Cache strategy
 
@@ -276,26 +278,26 @@ The cache serves the redirect path. The pattern is **cache-aside (lazy loading)*
 
 **Eviction policy:** Use LRU (`maxmemory-policy allkeys-lru`). Popular codes stay in cache; stale codes age out naturally.
 
-**TTL strategy:** Set Redis TTL to 24 hours by default. This is a *caching* TTL, not the URL's expiry TTL. If the URL has an `expires_at` set in the database that is sooner than 24 hours, cap the Redis TTL to `expires_at - now`. Never rely on cache TTL to enforce hard URL expiry — a cache miss (due to eviction) would resolve the live record from the DB and re-cache an expired URL. Expiry logic must live in the application layer reading from the DB column.
+**TTL strategy:** Set Redis TTL to 24 hours by default. This is a *caching* TTL, not the URL's expiry TTL. If the URL has an `expires_at` set in the database that is sooner than 24 hours, cap the Redis TTL to `expires_at - now`. Never rely on cache TTL to enforce hard URL expiry — a cache miss (due to eviction) would resolve the live record from the DB and re-cache an expired URL. Expiry logic must live in the application layer reading from the DB column. When a link is deleted, set `deleted_at` and also delete its `url:{shortCode}` key, or Redis keeps redirecting for up to 24 hours.
 
 **Cache key schema:** `url:{shortCode}` → `longUrl` (plain string value). Don't store the full URL record in Redis — only the long URL is needed in the hot path.
 
 ### Custom aliases
 
-Custom aliases share the same `short_code` column as auto-generated codes. The uniqueness constraint on `short_code` prevents duplicates at the DB level, but you want to fail fast without hitting the database.
+Custom aliases share the same `short_code` column as auto-generated codes. The uniqueness constraint on `short_code` prevents duplicates at the DB level, and at ~1.2K writes/sec the database can easily make this check.
 
-**Reservation flow using Redis `SET NX`:**
+**Reservation flow using the `UNIQUE` key:**
 
 ```
 Client requests alias "launch2026"
-  → SET NX "url:launch2026" <longUrl> EX 86400
-  → if returns 0: alias already exists → return 409
-  → if returns 1: reservation succeeded → INSERT into MySQL → return "launch2026"
+  → INSERT into MySQL with short_code = "launch2026"
+  → if duplicate key error: alias already exists → return 409
+  → if inserted: alias is reserved → SET "url:launch2026" <longUrl> EX 86400 → return "launch2026"
 ```
 
-`SET NX` (set if not exists) is atomic at the Redis level — no race condition between two concurrent requests for the same alias. The Redis entry acts as a fast reservation lock; the MySQL insert persists it durably.
+The insert is atomic — with two concurrent requests for the same alias, exactly one succeeds. Do not reserve aliases with Redis `SET NX` (set if not exists) instead. The key disappears when its TTL ends or when Redis evicts it, and then a stranger can reserve an alias that is in use and receive its visitors. Redis may refuse a taken alias quickly, but only MySQL can say that an alias is free.
 
-**Namespace separation:** Custom aliases can conflict with auto-generated codes. To prevent this, either (a) reject custom aliases that match Base62-encoded integers (check if `decode(alias)` is a valid integer), or (b) prefix auto-generated codes with a character not used in custom aliases. The simplest production approach is (a): validate that the alias is not a pure numeric Base62 sequence.
+**Namespace separation:** Custom aliases can conflict with auto-generated codes. To prevent this, either (a) reject custom aliases that look like a generated code, which means exactly 7 letters and digits, or (b) prefix auto-generated codes with a character not used in custom aliases. The simplest production approach is (a): an alias that is shorter, longer or contains a hyphen can never equal a generated code.
 
 ## Java integration
 
@@ -304,12 +306,14 @@ Client requests alias "launch2026"
 ```java
 package dev.pushkar.urlshortener;
 
+import java.time.Duration;
+import java.time.Instant;
+import org.springframework.dao.DuplicateKeyException;
 import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.Jedis;
 
 public final class UrlShortenerService {
     private static final String BASE62 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    private static final int CODE_LENGTH = 7;
     private static final int CACHE_TTL_SEC = 86_400; // 24h
 
     private final JedisPool jedis;
@@ -320,13 +324,14 @@ public final class UrlShortenerService {
         this.repo = repo;
     }
 
-    public String shorten(String longUrl, String customAlias) {
+    public String shorten(String longUrl, String customAlias, Long ttlSeconds) {
+        Instant expiresAt = ttlSeconds == null ? null : Instant.now().plusSeconds(ttlSeconds);
         if (customAlias != null && !customAlias.isBlank()) {
-            return reserveAlias(customAlias, longUrl);
+            return reserveAlias(customAlias, longUrl, expiresAt);
         }
-        long id = repo.insertAndReturnId(longUrl);
+        long id = repo.nextId(); // counter that starts at 62^6: always 7 characters
         String code = encode(id);
-        cacheSet(code, longUrl);
+        repo.insert(id, code, longUrl, expiresAt); // cached on first access
         return code;
     }
 
@@ -336,25 +341,31 @@ public final class UrlShortenerService {
             String cached = j.get("url:" + code);
             if (cached != null) return cached;
         }
-        String longUrl = repo.findByCode(code);
-        if (longUrl != null) cacheSet(code, longUrl);
-        return longUrl;
+        // replica first; the primary if a brand-new link is not copied yet
+        Link link = repo.findByCode(code);
+        if (link == null) return null;
+        cacheSet(code, link.longUrl(), link.expiresAt());
+        return link.longUrl();
     }
 
-    private String reserveAlias(String alias, String longUrl) {
-        try (Jedis j = jedis.getResource()) {
-            // SET NX — atomic idempotent reservation
-            long set = j.setnx("url:" + alias, longUrl);
-            if (set == 0) throw new AliasConflictException(alias);
-            j.expire("url:" + alias, CACHE_TTL_SEC);
+    private String reserveAlias(String alias, String longUrl, Instant expiresAt) {
+        // 7 letters and digits look like a generated code
+        if (alias.matches("[a-zA-Z0-9]{7}")) throw new AliasConflictException(alias);
+        try {
+            repo.insert(repo.nextId(), alias, longUrl, expiresAt); // UNIQUE key decides
+        } catch (DuplicateKeyException e) {
+            throw new AliasConflictException(alias);
         }
-        repo.insertWithCode(alias, longUrl);
+        cacheSet(alias, longUrl, expiresAt);
         return alias;
     }
 
-    private void cacheSet(String code, String longUrl) {
+    private void cacheSet(String code, String longUrl, Instant expiresAt) {
+        long ttl = expiresAt == null ? CACHE_TTL_SEC
+            : Math.min(CACHE_TTL_SEC, Duration.between(Instant.now(), expiresAt).toSeconds());
+        if (ttl <= 0) return;
         try (Jedis j = jedis.getResource()) {
-            j.setex("url:" + code, CACHE_TTL_SEC, longUrl);
+            j.setex("url:" + code, ttl, longUrl);
         }
     }
 
@@ -382,7 +393,7 @@ public class UrlController {
 
     @PostMapping("/shorten")
     public ResponseEntity<ShortenResponse> shorten(@RequestBody ShortenRequest req) {
-        String code = svc.shorten(req.longUrl(), req.customAlias());
+        String code = svc.shorten(req.longUrl(), req.customAlias(), req.ttlSeconds());
         return ResponseEntity.ok(new ShortenResponse(code));
     }
 
@@ -390,12 +401,12 @@ public class UrlController {
     public ResponseEntity<Void> redirect(@PathVariable String code) {
         String longUrl = svc.resolve(code);
         if (longUrl == null) return ResponseEntity.notFound().build();
-        return ResponseEntity.status(HttpStatus.MOVED_PERMANENTLY)
+        return ResponseEntity.status(HttpStatus.FOUND)
             .header(HttpHeaders.LOCATION, longUrl)
             .build();
     }
 
-    record ShortenRequest(String longUrl, String customAlias) {}
+    record ShortenRequest(String longUrl, String customAlias, Long ttlSeconds) {}
     record ShortenResponse(String shortCode) {}
 }
 ```
@@ -406,7 +417,7 @@ For expiry enforcement, `repo.findByCode(code)` should include a check on `expir
 
 ```java
 // In UrlRepository — check expiry in SQL, not application code
-// SELECT long_url FROM urls WHERE short_code = ? AND (expires_at IS NULL OR expires_at > NOW()) AND deleted_at IS NULL
+// SELECT long_url, expires_at FROM urls WHERE short_code = ? AND (expires_at IS NULL OR expires_at > NOW()) AND deleted_at IS NULL
 ```
 
 If the URL is expired, return `null` from `findByCode`, and the controller returns `404`. A stricter implementation returns `410 Gone` to signal the resource existed but is permanently unavailable.
@@ -420,13 +431,13 @@ If the URL is expired, return `null` from `findByCode`, and the controller retur
 | MD5 hash (take first 7 chars) | Simple, no DB needed for generation | Collision risk, non-monotonic, non-deterministic collisions require retry loops | Prototype only |
 | Auto-increment ID + Base62 | Zero collisions, monotonic, sortable, simple implementation | Single-point ID generation (bottleneck at extreme scale) | **Default choice for most systems** |
 | UUID v4 + Base62 | Distributed, no coordination required | 128 bits → 22+ chars unless truncated; truncation reintroduces collision risk | Multi-region write, prototype |
-| Snowflake ID + Base62 | Time-sortable, fully distributed, no coordination | More complex to operate (requires ID generation fleet) | Write scale > 100K/sec |
+| Snowflake ID + Base62 | Time-sortable, fully distributed, no coordination | 64-bit IDs give 11 chars, not 7; more complex to operate (requires ID generation fleet) | Write scale > 100K/sec and longer codes are fine |
 
 </TradeoffTable>
 
 <Pitfall title="Using MD5/SHA of the long URL as the short code">
 
-Truncating a hash to 7 characters maps a 128-bit (MD5) or 256-bit (SHA-256) space down to 7 characters of Base62, which is only 38 bits. The Birthday Problem gives a 50% collision probability at approximately $\sqrt{62^7} \approx 1.87$ million URLs — well within the write volume of any meaningful service.
+Truncating a hash to 7 characters maps a 128-bit (MD5) or 256-bit (SHA-256) space down to 7 characters of Base62, which is only about 42 bits. The Birthday Problem gives a 50% collision probability at approximately $\sqrt{62^7} \approx 1.88$ million URLs — well within the write volume of any meaningful service.
 
 Beyond collisions, hashing the long URL also means submitting the same URL twice returns the same code, which prevents per-submission analytics. And handling collisions requires re-hashing with an appended salt and re-checking uniqueness — turning a supposedly O(1) operation into a retry loop with unpredictable latency.
 
@@ -452,7 +463,7 @@ This is a deliberate design decision, not an implementation detail.
 
 If you return the same short code for duplicate long URLs, you need a reverse index: `long_url → short_code`. At 91 TB of URLs over 5 years, scanning for duplicates on every write is expensive. You'd need to hash the long URL and store it as a lookup key — which brings back the hashing collision problem for the index (not the short code).
 
-Most production URL shorteners deliberately return a new short code for each submission, even for duplicate long URLs. This gives each submission its own analytics identity: you can track which campaign link drove clicks vs. which was shared organically, even if both point to the same destination. Bitly's API explicitly works this way.
+Many designs deliberately return a new short code for each submission, even for duplicate long URLs. This gives each submission its own analytics identity: you can track which campaign link drove clicks vs. which was shared organically, even if both point to the same destination. Bitly's API has a `force_new_link` flag to ask for this.
 
 If deduplication is required (e.g., to save storage), store a SHA-256 of the long URL as an indexed column, do a lookup before insert, and return the existing code on match. Accept the lookup cost on writes — writes are 100× less frequent than reads, so it's acceptable.
 
@@ -474,17 +485,17 @@ The tradeoff is eventual consistency in analytics — click counts may lag behin
 
 <Curveball question="The service goes viral — you need 10x capacity in 4 hours. Walk me through the scaling steps.">
 
-Start with the bottleneck. At baseline, the read path is Redis → MySQL Replica. The write path is MySQL Primary → ID Generator.
+Start with the bottleneck. At baseline, the read path is Redis → MySQL Replica. The write path is ID Generator → MySQL Primary.
 
 **Step 1 (immediate, < 30 min):** Scale app server instances horizontally — they're stateless. Auto-scaling groups on ECS or Kubernetes handle this. Each new instance connects to the existing Redis cluster and MySQL replicas.
 
-**Step 2 (< 1 hour):** Add MySQL read replicas. Each replica can serve a fraction of the 116K reads/sec that miss the cache. Add replicas and update the connection pool's replica list.
+**Step 2 (< 1 hour):** Add MySQL read replicas. They serve only the reads that miss the cache: 5% of the traffic, about 5.8K reads/sec on a normal day and 58K at 10×. Add replicas and update the connection pool's replica list.
 
-**Step 3 (< 1 hour):** Scale the Redis cluster. Add shards to distribute the keyspace. Redis Cluster handles resharding online with `CLUSTER REBALANCE`. At 10× traffic, the 5.4 GB working set grows proportionally — add memory.
+**Step 3 (< 1 hour):** Scale the Redis cluster. Add shards to distribute the keyspace. Redis Cluster moves slots online with `redis-cli --cluster rebalance --cluster-use-empty-masters`. At 10× traffic, the 5.4 GB working set grows proportionally — add memory.
 
-**Step 4 (< 2 hours):** Enable CDN caching for the top 1% of short codes. Configure the CDN to cache 301 redirects with a short TTL (5 minutes). At viral scale, a handful of codes drive the majority of traffic — offloading these to the CDN edge removes them from your origin entirely.
+**Step 4 (< 2 hours):** Enable CDN caching for the top 1% of short codes. Let the CDN, but not the browser, cache these redirects for 5 minutes (`Cache-Control: s-maxage=300, max-age=0`). At viral scale, a handful of codes drive the majority of traffic — offloading these to the CDN edge removes them from your origin entirely. Their clicks no longer reach your servers either, so count them from the CDN's logs.
 
-**Step 5 (< 4 hours):** If MySQL Primary write throughput is the bottleneck, deploy a Snowflake-style ID generator service to decouple ID generation from DB writes. Batch inserts with `INSERT INTO urls VALUES (...), (...), (...)` reduce per-row overhead significantly.
+**Step 5 (< 4 hours):** If MySQL Primary write throughput is the bottleneck, let each app server take IDs from the generator in blocks of 1,000, so that almost no insert waits for an ID. Batch inserts with `INSERT INTO urls VALUES (...), (...), (...)` reduce per-row overhead significantly.
 
 The sequence matters: don't reach for DB sharding before exhausting stateless horizontal scaling and cache optimization — those are hours of effort vs. weeks.
 
@@ -498,7 +509,7 @@ The sequence matters: don't reach for DB sharding before exhausting stateless ho
 
 ## Further reading
 
-- [Bitly Engineering Blog — Building a Billion-click Platform](https://word.bitly.com/post/29ensure) — Bitly's own retrospective on scaling their redirect infrastructure, including their move from a single DB to a sharded architecture
+- [Bitly Engineering Blog](https://word.bitly.com/) — Bitly's engineers on running their link service, including the move of their data center in 2016
 - [System Design Interview — Alex Xu (Chapter 8: Design a URL Shortener)](https://bytebytego.com/courses/system-design-interview/design-a-url-shortener) — The canonical interview-prep treatment with detailed capacity estimation and component breakdown
 - [Base62 encoding explained — Wikipedia](https://en.wikipedia.org/wiki/Base62) — Formal definition of the Base62 alphabet and its use in URL-safe encoding
-- [Redis SET NX documentation](https://redis.io/docs/latest/commands/setnx/) — Official documentation for the atomic set-if-not-exists primitive used for alias reservation
+- [Redis SET NX documentation](https://redis.io/docs/latest/commands/setnx/) — Official documentation for the atomic set-if-not-exists primitive; good for short locks, not for alias reservations that must last

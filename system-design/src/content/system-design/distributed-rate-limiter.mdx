@@ -9,14 +9,14 @@ companyFlavors: ["Stripe", "Twilio", "AWS API Gateway", "Cloudflare", "Kong"]
 prerequisites: []
 relatedQuestions: ["design-a-cache", "api-gateway-design", "consistent-hashing"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Build a distributed rate limiter that enforces per-user and per-endpoint quotas at millions of requests per second, with sub-millisecond overhead and no single point of failure."
 ---
 
 <Bookmark slug="distributed-rate-limiter" title="Design a Distributed Rate Limiter" />
 
 <Tldr>
-- **Sliding window counter (hybrid)** is the production default: two Redis fields (current + previous window), O(1) memory per user, ~98% accurate
+- **Sliding window counter (hybrid)** is the production default: two Redis counters (current + previous window), O(1) memory per user, ~98% accurate
 - **Enforce at the gateway layer** — backends trust `X-RateLimit-Remaining`; they don't run their own checks
 - **Lua scripts** on Redis give you atomic increment + read + conditional set in one round-trip — no distributed locks needed
 - **Multi-region**: accept ~0.5% over-counting from asynchronous sync rather than paying 50 ms cross-region RTT on every request
@@ -29,7 +29,7 @@ Rate limiting is the gatekeeper that prevents three classes of system failure:
 
 1. **Abuse** — A single compromised API key hammering at 50 K req/s can saturate a backend service that was provisioned for 500 req/s peak.
 2. **Cascading load** — A chatty client that doesn't implement exponential backoff retries a failed request instantly, turning a 1-second blip into a sustained overload that brings down dependent services.
-3. **Cost runaway** — An AI inference endpoint that costs $0.02 per call, called 10 M times in a day by a single tenant, generates a $200 K surprise bill.
+3. **Cost runaway** — An AI inference endpoint that costs \$0.02 per call, called 10 M times in a day by a single tenant, generates a \$200 K surprise bill.
 
 The engineering challenge is enforcing these limits at scale — millions of users, hundreds of endpoints, **sub-2 ms overhead** per request — without introducing the rate limiter itself as a new single point of failure.
 
@@ -70,17 +70,17 @@ A common trap: jumping to "use Redis" before confirming the window type. A daily
 **Peak throughput**
 
 $$
-\text{peak\_rps} = \underbrace{10^6}_{\text{users}} \times \underbrace{\frac{1000}{60}}_{\text{avg req/s}} \times \underbrace{0.1}_{\text{active fraction}} \approx 167{,}000 \; \text{req/s}
+\text{peak\_rps} = \underbrace{10^6}_{\text{users}} \times \underbrace{\frac{1000}{60}}_{\text{avg req/s}} \times \underbrace{0.01}_{\text{active fraction}} \approx 167{,}000 \; \text{req/s}
 $$
 
-A 10× burst spike → ≈ 1.67 M concurrent rate-check calls — this is the sizing target.
+A 10× burst spike → ≈ 1.67 M rate-check calls per second, which needs about 17 shards. Size for the 167 K peak and add shards before a burst you can expect.
 
 **Redis memory per user (sliding window counter)**
 
 Each user needs two counters: current window and previous window.
 
 $$
-\text{mem/user} = \underbrace{40\text{ B}}_{\text{Redis key overhead}} + \underbrace{16\text{ B}}_{\text{2 \times int64}} + \underbrace{8\text{ B}}_{\text{TTL}} \approx 64\text{ B}
+\text{mem/user} = \underbrace{40\text{ B}}_{\text{Redis key overhead}} + \underbrace{16\text{ B}}_{2 \times \text{int64}} + \underbrace{8\text{ B}}_{\text{TTL}} \approx 64\text{ B}
 $$
 
 Total for 1 M users: `64 B × 10^6 = 64 MB` — trivially fits in a single Redis node. Memory is not the bottleneck; **CPU ops/sec is**.
@@ -125,7 +125,7 @@ Simplest to implement — one Redis `INCR` + `EXPIRE`. But it has the **boundary
 Store a timestamp-sorted log of every request in Redis (as a sorted set). To check the limit, count entries in the past `W` seconds.
 
 **Pros**: exact accuracy, no boundary burst.  
-**Cons**: O(Q) memory per user (where Q is the quota), expensive `ZREMRANGEBYSCORE` + `ZCARD` on every request. At 1 K req/min quota × 1 M users = 1 TB RAM — not viable at scale.
+**Cons**: O(Q) memory per user (where Q is the quota), expensive `ZREMRANGEBYSCORE` + `ZCARD` on every request. At 1 K req/min quota × 1 M users that is up to 1 billion entries of about 100 bytes each, or 100 GB of RAM against 64 MB for two counters per user — not worth it at scale.
 
 ### Sliding window counter (hybrid) — recommended
 
@@ -148,21 +148,21 @@ If `estimated_count < N`, allow the request and increment `curr`. Otherwise, ret
 ### Redis data model
 
 ```
-Key:   rl:{user_id}:{endpoint}:{window_start_unix}
-Type:  Hash
-Fields:
-  curr  →  int64  (requests in current window)
-  prev  →  int64  (requests in previous complete window)
+Key:   rl:{<user_id>}:<endpoint>:<window_start_unix>
+Type:  String (int64), one key per window
+Reads:
+  curr  →  the key of the current window
+  prev  →  the key of the previous complete window
 TTL:   2 × W seconds
 ```
 
-The `window_start_unix` is `floor(now / W) * W` — the start of the current window rounded down.
+The `window_start_unix` is `floor(now / W) * W` — the start of the current window rounded down. The braces around the user ID are part of the key: they are a hash tag that keeps both windows on the same Redis Cluster slot.
 
 ### Lua script (atomic check-and-increment)
 
 ```lua
-local key_curr = KEYS[1]   -- rl:user:ep:1746614160
-local key_prev = KEYS[2]   -- rl:user:ep:1746613800
+local key_curr = KEYS[1]   -- rl:{user}:ep:1746614160
+local key_prev = KEYS[2]   -- rl:{user}:ep:1746614100
 local limit    = tonumber(ARGV[1])   -- 1000
 local window   = tonumber(ARGV[2])   -- 60 (seconds)
 local now      = tonumber(ARGV[3])   -- current unix timestamp (ms)
@@ -204,12 +204,13 @@ public final class RedisRateLimiter {
     private static final String LUA = """
             local key_curr = KEYS[1]; local key_prev = KEYS[2]
             local limit = tonumber(ARGV[1]); local window = tonumber(ARGV[2])
+            local ws  = math.floor(tonumber(ARGV[3]) / 1000 / window) * window * 1000  -- window of the two keys
             local s   = redis.call('TIME')                       -- server clock avoids client skew
             local now = s[1] * 1000 + math.floor(s[2] / 1000)
+            now = math.max(ws, math.min(now, ws + window * 1000))  -- but stay inside the keys' window
             local ttl = window * 2
             local prev = tonumber(redis.call('GET', key_prev) or '0') or 0
             local curr = tonumber(redis.call('GET', key_curr) or '0') or 0
-            local ws   = math.floor(now / 1000 / window) * window * 1000
             local est  = prev * (1 - (now - ws) / (window * 1000)) + curr
             if est >= limit then
               return {0, math.floor(est), ws + window * 1000}
@@ -218,29 +219,26 @@ public final class RedisRateLimiter {
             return {1, limit - math.ceil(est) - 1, ws + window * 1000}
             """;
 
-    private final JedisPool pool;
-    private final String    sha;   // loaded once; same content → same SHA on every Redis node
+    private final UnifiedJedis redis;   // JedisCluster in production, JedisPooled for one node
+    private final String       sha;     // loaded once; same content → same SHA on every Redis node
 
-    public RedisRateLimiter(JedisPool pool) {
-        this.pool = pool;
-        try (Jedis j = pool.getResource()) {
-            this.sha = j.scriptLoad(LUA);
-        }
+    public RedisRateLimiter(UnifiedJedis redis) {
+        this.redis = redis;
+        this.sha   = redis.scriptLoad(LUA);
     }
 
     public Result check(String userId, String endpoint, int limit, int windowSec) {
         long now    = System.currentTimeMillis();
-        long ws     = (now / 1000 / windowSec) * windowSec * 1000L;
-        String kCurr = "rl:" + userId + ":" + endpoint + ":" + ws;
-        String kPrev = "rl:" + userId + ":" + endpoint + ":" + (ws - windowSec * 1000L);
+        long ws     = (now / 1000 / windowSec) * windowSec;
+        // {userId} is a hash tag: both keys land on the same cluster slot
+        String kCurr = "rl:{" + userId + "}:" + endpoint + ":" + ws;
+        String kPrev = "rl:{" + userId + "}:" + endpoint + ":" + (ws - windowSec);
 
-        try (Jedis j = pool.getResource()) {
-            @SuppressWarnings("unchecked")
-            var res = (List<Long>) j.evalsha(sha,
-                    List.of(kCurr, kPrev),
-                    List.of(String.valueOf(limit), String.valueOf(windowSec), String.valueOf(now)));
-            return new Result(res.get(0) == 1L, res.get(1), res.get(2) / 1000);
-        }
+        @SuppressWarnings("unchecked")
+        var res = (List<Long>) redis.evalsha(sha,
+                List.of(kCurr, kPrev),
+                List.of(String.valueOf(limit), String.valueOf(windowSec), String.valueOf(now)));
+        return new Result(res.get(0) == 1L, res.get(1), res.get(2) / 1000);
     }
 
     public record Result(boolean allowed, long remaining, long resetEpochSec) {}
@@ -307,7 +305,7 @@ The `Result` record maps directly to the three response headers. The caller neve
 
   C->>GW: POST /v1/charges
   GW->>RL: check(user=u1, ep=/charges)
-  RL->>R: EVALSHA lua_script rl:u1:/charges:T rl:u1:/charges:T-60 1000 60 now_ms
+  RL->>R: EVALSHA lua_script rl:{u1}:/charges:T rl:{u1}:/charges:T-60 1000 60 now_ms
   R-->>RL: [1, remaining=47, reset=1746614220000]
   RL-->>GW: {allowed, remaining=47, reset}
   GW->>API: forward + X-RateLimit-Remaining: 47
@@ -341,7 +339,7 @@ Use **Redis Cluster** (not Sentinel) for the rate limiter store:
 | Sentinel | No (single shard) | Automatic (30–60 s) | Single-region, < 100 K ops/s |
 | Cluster | Yes (16384 hash slots) | Automatic (10–30 s) | Multi-shard, > 100 K ops/s |
 
-In Redis Cluster, your Lua script keys must hash to the same slot. Use hash tags: `rl:{user_id}:curr` and `rl:{user_id}:prev` both hash on `{user_id}`, landing on the same slot.
+In Redis Cluster, your Lua script keys must hash to the same slot. Use hash tags: `rl:{u1}:/charges:1746614160` and `rl:{u1}:/charges:1746614100` both hash on `u1`, landing on the same slot.
 
 ### Multi-region consistency
 
@@ -357,11 +355,12 @@ The hard tradeoff: **global accuracy vs. latency**.
 
 The window boundary depends on wall clock time. In a distributed cluster, clocks can drift by 1–50 ms. This means a request at `T=59999ms` and another at `T=60001ms` might be placed in different windows depending on which rate-limiter instance handles them.
 
-Mitigation: use `Redis TIME` command (returns server time) rather than client wall-clock time inside the Lua script. This anchors all window boundaries to a single clock source.
+Mitigation: inside the Lua script, measure the elapsed time with the `Redis TIME` command (returns server time) rather than client wall-clock time. The key names still come from the app server's clock, because Redis requires every key name to be passed in from outside. So the script keeps the server time inside the window of those keys. Without that step, an app server that is 20 ms ahead would open the new window while Redis still measures the end of the old one: the carry-over drops to almost zero, and a user at the limit gets through.
 
 ```lua
 local server_time = redis.call('TIME')
 local now_ms = server_time[1] * 1000 + math.floor(server_time[2] / 1000)
+now_ms = math.max(window_start, math.min(now_ms, window_start + window * 1000))
 ```
 
 ## API design
@@ -504,9 +503,9 @@ The sliding window counter eliminates this — the interpolation formula spreads
 
 <Pitfall title="Not using Redis TIME inside Lua">
 
-If your Lua script reads `os.clock()` (Lua's local clock) rather than `redis.call('TIME')`, each Redis node in a cluster uses its own clock. During NTP corrections, windows can shift by up to 100 ms — causing the same request to be counted in two different windows simultaneously, over-counting by up to 2×.
+`os.clock()` looks like the obvious clock in Lua, but it does not tell the time. It returns the CPU seconds that the Redis process has used so far: a small number that hardly moves while Redis is idle. In the script above, such a value is pushed up to the start of the window. The elapsed time is then always 0, the previous window counts in full until the end, and users are refused too early.
 
-Always use `redis.call('TIME')` as the canonical clock inside Lua scripts.
+Always use `redis.call('TIME')` as the canonical clock inside Lua scripts. All keys of one user live on one Redis node, so all requests of that user are measured by the same clock.
 
 </Pitfall>
 
@@ -528,7 +527,7 @@ Store a `quota_config` table in DynamoDB or Postgres: `user_id → {limit, windo
 
 <Curveball question="Your API is behind an AWS NLB and you want to rate limit by client IP. How do you get the real IP?">
 
-The NLB forwards packets at L4 with the client's source IP preserved (no X-Forwarded-For header at L4). But if you're behind an ALB or nginx reverse proxy, extract the real IP from `X-Forwarded-For: <client>, <proxy1>` — always take the **leftmost** untrusted IP (the first entry the client adds). Never trust the rightmost IP; clients control what they send in the header. Add CIDR allowlist validation: only trust X-Forwarded-For headers from your known proxy IPs.
+The NLB forwards packets at L4 with the client's source IP preserved (no X-Forwarded-For header at L4). But if you're behind an ALB or nginx reverse proxy, extract the real IP from `X-Forwarded-For: <client>, <proxy1>` — always count from the **right**: skip the IPs of your own proxies and take the first one after them (with a single ALB, that is the rightmost entry). Each proxy appends the address it saw on the right, so never trust the leftmost entry; clients can write anything there. Add CIDR allowlist validation: only trust X-Forwarded-For headers from your known proxy IPs.
 
 </Curveball>
 

@@ -28,7 +28,7 @@
       ["lead", "a", "If no renewal gets through, A must stop at once. It may not wait until the time is up."]
     ] },
     { "name": "Survive a frozen service", "share": 1, "steps": [
-      ["a", "lead", "A gets the lock with token 99. Then it freezes for 18 seconds and misses its renewal."],
+      ["a", "lead", "A gets the lock with token 99. Then it freezes for 38 seconds and misses its renewal."],
       ["lead", "exp", "The 30 seconds are over and nobody asked for more time."],
       ["lead", "fol", "The leader writes the release into the log, so all servers agree that the lock is free."],
       ["lead", "b", "B was waiting. It gets the lock with token 100."],

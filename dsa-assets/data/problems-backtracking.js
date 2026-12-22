@@ -12,14 +12,15 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Backtrack: at each call, record the current subset. Then try each remaining element as the next inclusion. O(2^n) subsets, each O(n) to copy.",
     "coreIdeaHinglish": "Backtrack karo. Har call ke shuru me current subset result me add karo. Phir baaki elements me se ek ek choose karo aur recurse karo.",
     "approach": [
-      "bt(i, curr): res.append(curr[:])",
-      "For j in range(i, n): curr.append(nums[j]); bt(j+1, curr); curr.pop()"
+      "bt(nums, i, curr): save a copy of curr in res",
+      "For j from i to the last index: curr.add(nums[j]), bt(nums, j + 1, curr), then remove the last element",
+      "Start with bt(nums, 0, empty list) and return res"
     ],
     "time": "O(2ⁿ · n)",
     "space": "O(n) stack",
     "pitfalls": [
-      "Append curr[:] (a copy) — not curr itself (the reference changes on pop)",
-      "Append at the START of each call — not just at the leaf",
+      "Add new ArrayList<>(curr) (a copy) — not curr itself (all entries would be the same list, empty at the end)",
+      "Save at the START of each call — not just at the leaf",
       "Iterative: for each element, double the result by adding element to every existing subset"
     ],
     "code": "List<List<Integer>> res = new ArrayList<>();\nvoid bt(int[] nums, int i, List<Integer> curr) {\n    res.add(new ArrayList<>(curr));\n    for (int j = i; j < nums.length; j++) {\n        curr.add(nums[j]);\n        bt(nums, j+1, curr);\n        curr.remove(curr.size()-1);\n    }\n}\nbt(nums, 0, new ArrayList<>());\nreturn res;",
@@ -42,15 +43,15 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdeaHinglish": "Same number bar bar use ho sakta hai, isliye recursion me i hi pass karo (i+1 nahi). Sort karke total > target hote hi break — fast.",
     "approach": [
       "Sort candidates",
-      "bt(start, curr, total): if total == target: append, return",
-      "For i in [start, n): if total + cand[i] > target: break; add, bt(i, ...), pop"
+      "bt(start, curr, total): if total == target: save a copy of curr, return",
+      "For i from start: if total + candidates[i] > target: break; add it, bt(i, …), remove it again"
     ],
-    "time": "O(N^(T/M))",
+    "time": "O(N^(T/M)) where N = number of candidates, T = target, M = smallest candidate",
     "space": "O(T/M)",
     "pitfalls": [
       "Recurse with i (not i+1) — that's the reuse mechanic",
       "Sorting enables the early break when sum exceeds target",
-      "Append curr[:] not curr — mutable list will be modified on backtrack"
+      "Add new ArrayList<>(curr), not curr — the same list is modified again on backtrack"
     ],
     "code": "List<List<Integer>> res = new ArrayList<>();\nArrays.sort(candidates);\nvoid bt(int start, List<Integer> curr, int total) {\n    if (total == target) { res.add(new ArrayList<>(curr)); return; }\n    for (int i = start; i < candidates.length; i++) {\n        if (total + candidates[i] > target) break;\n        curr.add(candidates[i]);\n        bt(i, curr, total + candidates[i]);\n        curr.remove(curr.size()-1);\n    }\n}\nbt(0, new ArrayList<>(), 0);\nreturn res;",
     "variants": [
@@ -70,16 +71,17 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "DFS from each cell. At each step, match board[r][c] with word[i]. Mark the cell visited by overwriting with '#'. Restore after DFS (backtrack).",
     "coreIdeaHinglish": "Har cell se DFS shuru karo. board[r][c] == word[i]? Aage badho. Cell ko '#' se mark karo. DFS ke baad original char restore karo.",
     "approach": [
-      "For each (r,c): try dfs(r, c, 0)",
-      "dfs: if i==len(word): return True; bounds+visited+char check",
-      "board[r][c]='#'; recurse 4 dirs; board[r][c]=word[i]; return res"
+      "For each (r, c): if dfs(board, word, r, c, 0) is true, return true",
+      "dfs: i == word.length() → return true; outside the grid or a different letter → return false",
+      "Keep the letter in tmp, set board[r][c] = '#', try the 4 neighbors with i + 1",
+      "Put tmp back in board[r][c], then return found"
     ],
     "time": "O(M·N·4·3^(L-1))",
     "space": "O(L) recursion",
     "pitfalls": [
       "Mark BEFORE recursing, restore AFTER — prevents revisiting the same cell on one path",
       "Check char match BEFORE marking — fail fast",
-      "Return early on first True — don't exhaustively search all paths"
+      "Stop at the first true: || skips the other directions. Put the letter back before you return found"
     ],
     "code": "boolean dfs(char[][] board, String word, int r, int c, int i) {\n    if (i == word.length()) return true;\n    if (r<0||r>=board.length||c<0||c>=board[0].length||board[r][c]!=word.charAt(i)) return false;\n    char tmp = board[r][c]; board[r][c] = '#';\n    boolean found = dfs(board,word,r+1,c,i+1)||dfs(board,word,r-1,c,i+1)||dfs(board,word,r,c+1,i+1)||dfs(board,word,r,c-1,i+1);\n    board[r][c] = tmp;\n    return found;\n}\nfor (int r=0;r<board.length;r++) for (int c=0;c<board[0].length;c++) if(dfs(board,word,r,c,0)) return true;\nreturn false;",
     "variants": [
@@ -99,8 +101,8 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdeaHinglish": "Sort karo. LC 78 jaisa backtrack, par same depth pe agar nums[j] == nums[j-1] aur j > i, skip karo — duplicate subsets avoid hoti hain.",
     "approach": [
       "Sort nums",
-      "bt(i, curr): append curr[:]",
-      "For j in range(i, n): if j > i and nums[j]==nums[j-1]: continue; add/recurse/pop"
+      "bt(i, curr): save a copy of curr in res",
+      "For j from i: if j > i and nums[j] == nums[j-1]: continue; otherwise add nums[j], bt(j + 1, curr), remove it again"
     ],
     "time": "O(2ⁿ · n)",
     "space": "O(n)",
@@ -157,13 +159,14 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Backtrack with a used set. At each step, pick any unused element, add it, recurse for the next position, then remove it.",
     "coreIdeaHinglish": "Used set rakho. Har position pe koi bhi unused element pick karo, mark karo, recurse karo, unmark karo. Jab sab use ho jaayein, permutation complete.",
     "approach": [
-      "bt(curr): if len==n: append curr[:]",
-      "For n in nums: if n in used: skip; used.add(n); curr.append(n); bt; remove"
+      "bt(curr): if curr.size() == nums.length: save a copy of curr, return",
+      "For each number n: skip it if used contains n",
+      "Otherwise add n to used and curr, call bt(curr), then remove it from both"
     ],
     "time": "O(n! · n)",
     "space": "O(n)",
     "pitfalls": [
-      "Append curr[:] not curr — list is mutable",
+      "Add new ArrayList<>(curr), not curr — the list is mutable, and it is empty at the end",
       "used tracks values, not indices — fine for distinct elements",
       "Swap-in-place variant avoids the used set but is harder to reason about"
     ],
@@ -183,17 +186,18 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "all unique permutations when input may have duplicates",
       "sort + skip: don't use a duplicate before its earlier copy"
     ],
-    "coreIdea": "Sort. Use a used[] boolean array. Skip element i if: (1) used[i] is True, OR (2) nums[i]==nums[i-1] AND NOT used[i-1]. Rule 2 ensures duplicates always appear in their original relative order.",
+    "coreIdea": "Sort. Use a used[] boolean array. Skip element i if: (1) used[i] is true, OR (2) nums[i] == nums[i-1] AND used[i-1] is false. Rule 2 ensures duplicates always appear in their original relative order.",
     "coreIdeaHinglish": "Sort karo. Used array rakho. Agar nums[i]==nums[i-1] aur nums[i-1] abhi used nahi, skip karo — yeh trick same value ke elements ko ek fixed order me rakhti hai, duplicate perms rokti hai.",
     "approach": [
-      "Sort; used = [False]*n",
-      "bt(curr): if full: append",
-      "For i: if used[i]: skip; if i>0 and nums[i]==nums[i-1] and not used[i-1]: skip; use/recurse/unuse"
+      "Sort nums; used = new boolean[nums.length]",
+      "bt(curr): if curr.size() == nums.length: save a copy of curr, return",
+      "For each i: skip it if used[i], or if i > 0, nums[i] == nums[i-1] and !used[i-1]",
+      "Otherwise set used[i] = true, add nums[i], call bt(curr), then undo both"
     ],
     "time": "O(n! · n)",
     "space": "O(n)",
     "pitfalls": [
-      "The dedup condition is 'not used[i-1]' — ensures later duplicate is NEVER chosen before earlier one",
+      "The dedup condition is '!used[i-1]' — ensures later duplicate is NEVER chosen before earlier one",
       "Sort is mandatory for this condition to work",
       "Used tracks by INDEX (not value) — needed since values can repeat"
     ],
@@ -212,17 +216,18 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "trigger": [
       "all ways to partition string s into palindromic substrings"
     ],
-    "coreIdea": "Backtrack with a start index. For each end position, if s[start:end] is a palindrome, add it to the current partition and recurse from end. When start reaches the end of s, record the partition.",
-    "coreIdeaHinglish": "start se backtrack karo. Har end position pe check karo: s[start:end] palindrome hai? Hai to add karo aur recurse. start == n? Partition complete.",
+    "coreIdea": "Backtrack with a start index. For each end position, if s.substring(start, end) is a palindrome, add it to the current partition and recurse from end. When start reaches the end of s, record the partition.",
+    "coreIdeaHinglish": "start se backtrack karo. Har end position pe check karo: s.substring(start, end) palindrome hai? Hai to add karo aur recurse. start == s.length()? Partition complete.",
     "approach": [
-      "bt(start, curr): if start==n: append curr[:]",
-      "For end in range(start+1, n+1): if is_pal(s[start:end]): curr.append; bt(end); curr.pop"
+      "bt(start, curr): if start == s.length(): save a copy of curr, return",
+      "For end from start + 1 up to s.length(): sub = s.substring(start, end)",
+      "If isPal(sub): add it, bt(end, curr), remove it again"
     ],
     "time": "O(n · 2ⁿ)",
     "space": "O(n)",
     "pitfalls": [
       "Check palindrome BEFORE recursing — don't backtrack into non-palindrome partitions",
-      "s[start:end] not s[start:end+1] — Python slicing is exclusive at end",
+      "s.substring(start, end) leaves out the character at end, so end must go up to s.length() (<=, not <)",
       "Precompute a palindrome DP table for O(1) checks if optimizing"
     ],
     "code": "List<List<String>> res = new ArrayList<>();\nvoid bt(int start, List<String> curr) {\n    if (start==s.length()) { res.add(new ArrayList<>(curr)); return; }\n    for (int end=start+1; end<=s.length(); end++) {\n        String sub = s.substring(start, end);\n        if (isPal(sub)) { curr.add(sub); bt(end, curr); curr.remove(curr.size()-1); }\n    }\n}\nboolean isPal(String s) { int l=0,r=s.length()-1; while(l<r) if(s.charAt(l++)!=s.charAt(r--)) return false; return true; }\nbt(0, new ArrayList<>());\nreturn res;",
@@ -242,16 +247,16 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Backtrack digit by digit. At position i, try each letter mapped to digits[i], then recurse to i+1. When all digits are consumed, record the combination.",
     "coreIdeaHinglish": "Digit ke saare letters try karo. Har letter ke baad next digit ke liye recurse karo. Jab sab digits use ho jaayein, combination complete.",
     "approach": [
-      "phone = {'2':'abc', ..., '9':'wxyz'}",
-      "bt(i, curr): if i==len(digits): append curr",
-      "For c in phone[digits[i]]: bt(i+1, curr+c)"
+      "Empty digits → return an empty list; phone maps each digit to its letters",
+      "bt(i, cur): if i == digits.length(): save cur.toString(), return",
+      "For each letter c of the digit at i: cur.append(c), bt(i + 1, cur), then delete the last letter"
     ],
-    "time": "O(4ⁿ · n) where n = len(digits)",
+    "time": "O(4ⁿ · n) where n = digits.length()",
     "space": "O(n)",
     "pitfalls": [
-      "Return [] for empty input before building the phone map",
+      "Return an empty list for empty digits, or the result holds one empty string",
       "7 → 'pqrs' and 9 → 'wxyz' have 4 letters each — don't forget",
-      "String concatenation (curr + c) avoids needing a separate pop step"
+      "The StringBuilder is shared by all calls, so delete the last letter after each call (cur + c would make a new String instead)"
     ],
     "code": "if (digits.isEmpty()) return new ArrayList<>();\nMap<Character,String> phone = Map.of('2',\"abc\",'3',\"def\",'4',\"ghi\",'5',\"jkl\",'6',\"mno\",'7',\"pqrs\",'8',\"tuv\",'9',\"wxyz\");\nList<String> res = new ArrayList<>();\nvoid bt(int i, StringBuilder cur) {\n    if (i==digits.length()) { res.add(cur.toString()); return; }\n    for (char c : phone.get(digits.charAt(i)).toCharArray()) { cur.append(c); bt(i+1,cur); cur.deleteCharAt(cur.length()-1); }\n}\nbt(0, new StringBuilder());\nreturn res;",
     "variants": [

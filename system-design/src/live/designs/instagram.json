@@ -46,6 +46,6 @@
     "s3": "A 100 MB Reel sent through the API servers would sit in their memory. 1,000 uploads at once would need 100 GB.",
     "redis": "Clearing the lists of 500,000 followers at once means 500,000 new rankings at the same time. Better to let each list run out by itself.",
     "fan": "One post from an account with 400 million followers would mean 400 million list writes. Such posts are added when a follower reads.",
-    "cdn": "About 1.8 TB/s of photos and videos go out at peak. No single origin can sustain that, so the CDN must answer nearly everything."
+    "cdn": "About 2.3 TB/s of photos and videos go out on average. No single origin can sustain that, so the CDN must answer nearly everything."
   }
 }

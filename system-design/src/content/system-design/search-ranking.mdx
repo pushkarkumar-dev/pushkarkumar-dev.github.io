@@ -8,7 +8,7 @@ tags: ["learning-to-rank", "BM25", "BERT", "two-stage", "neural-ranking", "featu
 companyFlavors: ["Google", "LinkedIn", "Amazon", "Airbnb", "Pinterest"]
 relatedQuestions: ["recommendation-engine", "vector-database", "google-search"]
 publishedAt: "2025-01-07"
-updatedAt: "2025-01-07"
+updatedAt: "2026-12-22"
 summary: "Design a production search ranking system with a two-stage pipeline: BM25 recall at scale followed by a neural re-ranker, trained on implicit click signals using Learning to Rank with NDCG loss."
 ---
 
@@ -24,7 +24,7 @@ import Bookmark from '../../components/content/Bookmark.astro';
 <Bookmark slug="search-ranking" title="Design a Search Ranking System" />
 
 <Tldr>
-- Two-stage pipeline: BM25/inverted-index recall (retrieves top-1K candidates in under 30ms) followed by a neural re-ranker (scores top-1K in under 100ms) producing the final ranked results.
+- Two-stage pipeline: BM25/inverted-index recall (retrieves top-1K candidates in under 30ms) followed by a neural re-ranker (LambdaMART scores the top-1K and BERT the best 50, in under 100ms) producing the final ranked results.
 - Learning to Rank (LTR): train a model to maximize NDCG using logged (query, document, relevance_label) tuples; relevance labels derived from click-through data and human editor judgments.
 - Position bias: clicks on position 1 are 10× more likely than position 10 even for equal relevance — debias training labels using IPS (Inverse Propensity Scoring) or controlled swap experiments.
 - Dense retrieval: a BERT-based bi-encoder produces query and document embeddings; ANN search in FAISS finds semantically similar documents not lexically matched by BM25.
@@ -86,23 +86,23 @@ With 10 billion documents distributed across 50 shards, each shard holds:
 
 $$\frac{10 \times 10^9}{50} = 200{,}000{,}000 \text{ docs/shard}$$
 
-At a BM25 scan rate of ~1M docs/second per shard, a full scan would take 200ms — too slow. In practice, inverted index lookups skip non-matching documents entirely. Assume each query touches ~5% of the index:
+At a BM25 scan rate of ~1M docs/second per shard, a full scan would take 200 seconds — impossible. In practice, inverted index lookups skip non-matching documents entirely, and top-K pruning skips matches that cannot reach the top results. Assume this leaves about 10,000 documents to score per shard:
 
-$$\text{effective scan} = 200\text{M} \times 0.05 / 1\text{M docs/sec} \approx 10\text{ms per shard}$$
+$$\text{effective scan} = 10{,}000 / 1\text{M docs/sec} = 10\text{ms per shard}$$
 
 With coordinator-level fan-out and per-shard caching for hot queries, this achieves the < 30ms target.
 
 **Neural Re-ranker (GPU inference):**
 
-Each query scores 1,000 candidates. With BERT-base at batch size 32:
+Each query brings 1,000 candidates. NVIDIA's published figure for BERT-base on one A100 is about 1,200 passages per second (128 tokens each, batch size 8), so BERT cannot score them all:
 
-$$\text{batches per query} = \lceil 1000 / 32 \rceil = 32 \text{ batches}$$
+$$\text{GPUs for all candidates} = \frac{10{,}000 \text{ QPS} \times 1{,}000 \text{ candidates}}{1{,}200 \text{ passages/GPU/sec}} \approx 8{,}300 \text{ GPUs}$$
 
-At 2,000 forward passes per GPU core per second:
+So the re-ranker works in two steps. LambdaMART scores all 1,000 candidates on CPUs, and BERT re-scores only the best 50:
 
-$$\text{GPU cores needed} = \frac{10{,}000 \text{ QPS} \times 1{,}000 \text{ candidates}}{32 \text{ batch size} \times 2{,}000 \text{ passes/core/sec}} \approx 156 \text{ GPU cores}$$
+$$\text{GPUs for the best 50} = \frac{10{,}000 \text{ QPS} \times 50 \text{ candidates}}{1{,}200 \text{ passages/GPU/sec}} \approx 417 \text{ GPUs}$$
 
-This translates to roughly 20 A100 GPUs (8 cores each), with headroom for burst traffic.
+This translates to roughly 420 A100 GPUs, plus headroom for burst traffic. One GPU reads 50 passages in about 42ms, which fits the 100ms re-ranking budget.
 
 **Feature Serving:**
 
@@ -231,7 +231,7 @@ The `embedding` field stores the BERT-encoded document vector for hybrid dense+B
     G --> G2[User Features<br/>history, preferences]
     G --> G3[Query-Doc Features<br/>BM25 score, exact match]
 
-    G1 & G2 & G3 --> H[Neural Re-ranker<br/>LambdaMART + BERT, GPU]
+    G1 & G2 & G3 --> H[Neural Re-ranker<br/>LambdaMART on top-1000, BERT on top-50, GPU]
 
     H --> I[Post-Processing<br/>diversity, business rules]
     I --> J[Ranked Results → User]
@@ -443,6 +443,7 @@ The `label_gain` parameter maps relevance grades (0, 1, 2, 3) to exponential gai
 ```python
 import time
 import logging
+from collections import Counter
 from typing import List, Dict, Any
 
 logger = logging.getLogger(__name__)
@@ -463,7 +464,7 @@ class SearchRanker:
         query_emb = self.encoder.encode(query)
         dense_candidates = self.faiss.search(query_emb, top_k=500)
 
-        candidates = self._rrf_merge(bm25_candidates, dense_candidates, top_k=100)
+        candidates = self._rrf_merge(bm25_candidates, dense_candidates, top_k=1000)
 
         ranked = self._rerank(query, user_id, candidates)
         ranked = self._apply_diversity(ranked, limit * 2)
@@ -475,9 +476,9 @@ class SearchRanker:
 
     def _rrf_merge(self, bm25_results, dense_results, top_k: int, k: int = 60):
         scores: dict[str, float] = {}
-        for rank, (doc_id, _) in enumerate(bm25_results):
+        for rank, (doc_id, _) in enumerate(bm25_results, start=1):
             scores[doc_id] = scores.get(doc_id, 0) + 1 / (rank + k)
-        for rank, (doc_id, _) in enumerate(dense_results):
+        for rank, (doc_id, _) in enumerate(dense_results, start=1):
             scores[doc_id] = scores.get(doc_id, 0) + 1 / (rank + k)
         return sorted(scores.keys(), key=lambda d: scores[d], reverse=True)[:top_k]
 
@@ -493,18 +494,18 @@ class SearchRanker:
         return [{"doc_id": d, "score": float(s)} for d, s in ranked]
 
     def _apply_diversity(self, results: list, limit: int) -> list:
-        seen_domains, output = set(), []
+        per_domain, output = Counter(), []
         for item in results:
-            domain = item.get("domain", "")
-            if seen_domains.count(domain) < 3 if domain else True:
-                seen_domains.add(domain)
+            domain = self.features.get_domain(item["doc_id"])
+            if not domain or per_domain[domain] < 3:
+                per_domain[domain] += 1
                 output.append(item)
             if len(output) >= limit:
                 break
         return output
 ```
 
-In production, `bm25.search` and `faiss.search` run concurrently using `asyncio` or a thread pool — the sequential version shown above adds approximately 20–30ms of unnecessary serialization. The feature fetcher batches all 100 candidate lookups in a single Redis pipeline call to minimize round-trip overhead.
+In production, `bm25.search` and `faiss.search` run concurrently using `asyncio` or a thread pool — the sequential version shown above adds approximately 20–30ms of unnecessary serialization. The feature fetcher batches all 1,000 candidate lookups in a single Redis pipeline call to minimize round-trip overhead. `_rerank` shows the LambdaMART step; its best 50 then go to BERT on a GPU.
 
 <TradeoffTable title="Ranking Model Approaches">
 
@@ -577,6 +578,6 @@ For adversarial spam, add a feedback loop: flag documents that receive high impr
 
 ## Further Reading
 
-The theoretical foundation for modern LTR is Christopher Burges's 2010 paper "From RankNet to LambdaRank to LambdaMART: An Overview," which traces the development from pairwise ranking with neural nets through the gradient-boosted trees formulation that dominates production systems today. For neural re-ranking specifically, Rodrigo Nogueira and Kyunghyun Cho's 2019 paper "Passage Re-ranking with BERT" showed that fine-tuning BERT as a cross-encoder for the re-ranking stage dramatically outperforms BM25 alone on the MS MARCO benchmark, establishing the two-stage pipeline as the standard architecture. Dense retrieval at scale was formalized in Karpukhin et al.'s 2020 DPR (Dense Passage Retrieval) paper from Facebook AI, which demonstrated that bi-encoder models trained with in-batch negatives could match or exceed BM25 on open-domain QA retrieval tasks. Airbnb's engineering blog posts from 2018 ("Applying Deep Learning to Airbnb Search") and 2019 ("Managing Diversity in Airbnb Search") are essential practical reading — they document the full journey from a heuristic ranking formula to a neural ranking system in production, including the mistakes, the A/B test failures, and the diversity constraints that emerged from user research. Google's "Learning to Rank for Information Retrieval" survey by Liu (2009) remains the definitive theoretical treatment of the pointwise/pairwise/listwise taxonomy. For position bias and debiasing, Joachims et al.'s "Unbiased Learning-to-Rank with Biased Feedback" (2017) provides the IPS framework that is now standard practice at every major search property.
+The theoretical foundation for modern LTR is Christopher Burges's 2010 paper "From RankNet to LambdaRank to LambdaMART: An Overview," which traces the development from pairwise ranking with neural nets through the gradient-boosted trees formulation that dominates production systems today. For neural re-ranking specifically, Rodrigo Nogueira and Kyunghyun Cho's 2019 paper "Passage Re-ranking with BERT" showed that fine-tuning BERT as a cross-encoder for the re-ranking stage dramatically outperforms BM25 alone on the MS MARCO benchmark, establishing the two-stage pipeline as the standard architecture. Dense retrieval at scale was formalized in Karpukhin et al.'s 2020 DPR (Dense Passage Retrieval) paper from Facebook AI, which demonstrated that bi-encoder models trained with in-batch negatives could match or exceed BM25 on open-domain QA retrieval tasks. Airbnb's papers "Applying Deep Learning to Airbnb Search" (2018) and "Managing Diversity in Airbnb Search" (2020) are essential practical reading — they document the full journey from a heuristic ranking formula to a neural ranking system in production, including the mistakes, the A/B test failures, and the diversity constraints that emerged from user research. Tie-Yan Liu's survey "Learning to Rank for Information Retrieval" (2009, written at Microsoft Research Asia) remains the definitive theoretical treatment of the pointwise/pairwise/listwise taxonomy. For position bias and debiasing, Joachims et al.'s "Unbiased Learning-to-Rank with Biased Feedback" (2017) provides the IPS framework that is now standard practice at every major search property.
 
 <RelatedQuestions items={[{ slug: "recommendation-engine", title: "Design a Recommendation Engine", difficulty: "staff" }, { slug: "vector-database", title: "Design a Vector Database", difficulty: "staff" }, { slug: "google-search", title: "Design Google Search", difficulty: "staff" }]} />

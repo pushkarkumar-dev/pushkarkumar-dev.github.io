@@ -40,16 +40,16 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "DFS/BFS with a visited HashMap: original_node → clone_node. Before cloning neighbors, check if they're already in the map to handle cycles.",
     "coreIdeaHinglish": "HashMap banao: original → clone. DFS/BFS karo. Neighbor already map me hai? Wahi use karo (cycles handle hote hain). Nahi hai? New node banao.",
     "approach": [
-      "cloned = {}",
-      "dfs(node): if node in cloned: return cloned[node]",
-      "cloned[node] = Node(node.val)",
-      "cloned[node].neighbors = [dfs(n) for n in node.neighbors]"
+      "visited: a map from each original node to its copy",
+      "clone(node): null → return null; already in visited → return visited.get(node)",
+      "copy = new Node(node.val); visited.put(node, copy)",
+      "For each neighbor n: copy.neighbors.add(clone(n)); then return copy"
     ],
     "time": "O(V+E)",
     "space": "O(V)",
     "pitfalls": [
-      "Create the clone BEFORE recursing into neighbors — otherwise cycles cause infinite recursion",
-      "Return cloned[node] immediately if already visited",
+      "Put the copy in visited BEFORE recursing into neighbors — otherwise cycles cause infinite recursion",
+      "Return visited.get(node) immediately if already visited",
       "Handle null input (empty graph)"
     ],
     "code": "Map<Node,Node> visited = new HashMap<>();\nNode clone(Node node) {\n    if (node==null) return null;\n    if (visited.containsKey(node)) return visited.get(node);\n    Node copy = new Node(node.val);\n    visited.put(node, copy);\n    for (Node n : node.neighbors) copy.neighbors.add(clone(n));\n    return copy;\n}\nreturn clone(node);",
@@ -70,9 +70,10 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "DFS cycle detection with 3 states per node: unvisited (0), in-progress (1), done (2). If DFS reaches a node in state 1 → cycle exists.",
     "coreIdeaHinglish": "Har node ke teen states: unvisited, in-progress, done. DFS karo. Agar in-progress node dobara mile, cycle hai. Cycle nahi? Courses possible.",
     "approach": [
-      "Build adjacency list; state = [0]*numCourses",
-      "dfs(node): if state==1: return False (cycle); if state==2: return True",
-      "state=1; recurse neighbors; state=2; return True"
+      "Build adj (p[1] → p[0]); state = new int[numCourses], all 0",
+      "dfs(u): state 1 → return false (cycle); state 2 → return true",
+      "state[u] = 1; if dfs(v) is false for any neighbor v: return false; then state[u] = 2, return true",
+      "Call dfs for every course: one false → return false, otherwise true"
     ],
     "time": "O(V+E)",
     "space": "O(V+E)",
@@ -97,19 +98,19 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "topological sort order of courses",
       "return one valid ordering or [] if cycle"
     ],
-    "coreIdea": "DFS post-order topological sort. After all neighbors of a node are processed (state=2), append it to the result. Reverse at the end for topological order.",
-    "coreIdeaHinglish": "DFS post-order: saare neighbors process ho jaayein, tab node ko result me add karo. Reverse karo akhir me — yeh topological order hai.",
+    "coreIdea": "DFS post-order topological sort. After all neighbors of a node are processed (state=2), append it to order. Reverse at the end for topological order.",
+    "coreIdeaHinglish": "DFS post-order: saare neighbors process ho jaayein, tab node ko order me add karo. Reverse karo akhir me — yeh topological order hai.",
     "approach": [
       "Same 3-state DFS as LC 207",
-      "When marking state=2: result.append(node)",
-      "If cycle detected: return []",
-      "Return result reversed"
+      "When marking state 2: order.add(u)",
+      "If a dfs returns false (cycle): return an empty array",
+      "Collections.reverse(order), then return it as an int[]"
     ],
     "time": "O(V+E)",
     "space": "O(V+E)",
     "pitfalls": [
       "Post-order append (AFTER recursing all neighbors) gives reverse topological order",
-      "Must reverse the result at the end",
+      "Must call Collections.reverse(order) at the end, or courses come before their prerequisites",
       "Kahn's BFS: use in-degree array and queue — appends in forward topo order directly"
     ],
     "code": "List<List<Integer>> adj=new ArrayList<>();\nfor(int i=0;i<numCourses;i++) adj.add(new ArrayList<>());\nfor(int[] p:prerequisites) adj.get(p[1]).add(p[0]);\nint[] state=new int[numCourses]; List<Integer> order=new ArrayList<>();\nboolean dfs(int u) {\n    if(state[u]==1) return false; if(state[u]==2) return true;\n    state[u]=1; for(int v:adj.get(u)) if(!dfs(v)) return false;\n    state[u]=2; order.add(u); return true;\n}\nfor(int i=0;i<numCourses;i++) if(!dfs(i)) return new int[]{};\nCollections.reverse(order);\nreturn order.stream().mapToInt(Integer::intValue).toArray();",
@@ -130,14 +131,15 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "DFS from each unvisited 1. DFS returns the area of that island (count of connected cells). Track the maximum across all islands.",
     "coreIdeaHinglish": "Har unvisited 1 se DFS karo. DFS us island ka area return kare. Maximum track karo.",
     "approach": [
-      "For each (r,c)==1: ans = max(ans, dfs(r,c))",
-      "dfs: if out-of-bounds or not 1: return 0; grid[r][c]=0; return 1 + dfs(4 dirs)"
+      "For every cell (r, c): max = Math.max(max, dfs(grid, r, c))",
+      "dfs: outside the grid or a 0 → return 0",
+      "Otherwise set grid[r][c] = 0 and return 1 + dfs of the 4 neighbors"
     ],
     "time": "O(M·N)",
     "space": "O(M·N) recursion",
     "pitfalls": [
       "Mark 0 BEFORE recursing to avoid revisiting",
-      "DFS returns area (1 + sum of neighbor areas) — not just True/False",
+      "DFS returns the area (1 + sum of neighbor areas) — an int, not just true or false",
       "Same as LC 200 but return area instead of just counting starts"
     ],
     "code": "int dfs(int[][] grid, int r, int c) {\n    if (r<0||r>=grid.length||c<0||c>=grid[0].length||grid[r][c]==0) return 0;\n    grid[r][c]=0;\n    return 1+dfs(grid,r+1,c)+dfs(grid,r-1,c)+dfs(grid,r,c+1)+dfs(grid,r,c-1);\n}\nint max=0;\nfor (int r=0;r<grid.length;r++) for (int c=0;c<grid[0].length;c++) max=Math.max(max,dfs(grid,r,c));\nreturn max;",
@@ -154,21 +156,21 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "pattern": "Graphs",
     "trigger": [
       "cells from which water can flow to both Pacific and Atlantic",
-      "reverse BFS from ocean borders"
+      "search backwards from the ocean borders"
     ],
-    "coreIdea": "BFS/DFS BACKWARDS from ocean borders. Pacific reachable = cells that can drain to top/left borders. Atlantic reachable = cells that drain to bottom/right. Intersection is the answer.",
-    "coreIdeaHinglish": "Ulta sochlo. Ocean ke border se backward BFS karo — height >= current pe ja sakte hain (backwards flow). Pacific aur Atlantic dono se reachable cells ka intersection answer hai.",
+    "coreIdea": "DFS BACKWARDS from ocean borders, only to cells of equal or greater height. Pacific reachable = cells that can drain to top/left borders. Atlantic reachable = cells that drain to bottom/right. Intersection is the answer.",
+    "coreIdeaHinglish": "Ulta sochlo. Ocean ke border se ulta DFS karo — height >= current pe ja sakte hain (backwards flow). Pacific aur Atlantic dono se reachable cells ka intersection answer hai.",
     "approach": [
-      "BFS from all Pacific border cells (flow backwards: move to equal or higher cells)",
-      "BFS from all Atlantic border cells",
-      "Return cells in both visited sets"
+      "DFS from every Pacific border cell (top row, left column), only to equal or higher cells; mark them in pac",
+      "The same from every Atlantic border cell (bottom row, right column); mark them in atl",
+      "Return the cells marked in both pac and atl"
     ],
     "time": "O(M·N)",
     "space": "O(M·N)",
     "pitfalls": [
       "Reverse the flow direction — from border inward, move to cells with height >= current",
-      "Two separate BFS runs (not one combined)",
-      "Initialize Pacific queue with top row + left col; Atlantic with bottom row + right col"
+      "Two separate visited tables, pac and atl (not one combined)",
+      "Pacific starts from top row + left col; Atlantic from bottom row + right col"
     ],
     "code": "int[][] dirs = {{0,1},{0,-1},{1,0},{-1,0}};\nint m=heights.length, n=heights[0].length;\nboolean[][] pac=new boolean[m][n], atl=new boolean[m][n];\nvoid dfs(boolean[][] visited, int r, int c) {\n    visited[r][c]=true;\n    for (int[] d:dirs) { int nr=r+d[0],nc=c+d[1]; if(nr>=0&&nr<m&&nc>=0&&nc<n&&!visited[nr][nc]&&heights[nr][nc]>=heights[r][c]) dfs(visited,nr,nc); }\n}\nfor (int r=0;r<m;r++) { dfs(pac,r,0); dfs(atl,r,n-1); }\nfor (int c=0;c<n;c++) { dfs(pac,0,c); dfs(atl,m-1,c); }\nList<List<Integer>> res=new ArrayList<>();\nfor (int r=0;r<m;r++) for (int c=0;c<n;c++) if(pac[r][c]&&atl[r][c]) res.add(Arrays.asList(r,c));\nreturn res;",
     "variants": [
@@ -277,11 +279,12 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Union-Find. Process edges in order. For each edge (u, v): if find(u) == find(v), they're already connected — this edge is redundant. Otherwise union them.",
     "coreIdeaHinglish": "Union-Find se edges process karo. Har edge (u,v) ke liye: find(u) == find(v)? Woh already connected hain — yeh edge redundant hai. Warna union karo.",
     "approach": [
-      "parent = list(range(n+1))",
-      "find(x): path compression",
-      "union(x, y): if find(x)==find(y): return False (cycle found); else merge"
+      "parent[i] = i for every i from 0 to n",
+      "find(x): go up to the root, and point x straight at it (path compression)",
+      "For each edge e in order: a = find(e[0]), b = find(e[1])",
+      "If a == b: return e, it closes the cycle; otherwise parent[a] = b"
     ],
-    "time": "O(n·α(n)) ≈ O(n)",
+    "time": "O(n log n) worst case, close to O(n) in practice; O(n·α(n)) needs union by size as well",
     "space": "O(n)",
     "pitfalls": [
       "Use 1-indexed parent array (nodes are 1 to n)",
@@ -304,14 +307,15 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "check if n nodes and given edges form a valid tree",
       "valid tree: connected + no cycles (exactly n-1 edges)"
     ],
-    "coreIdea": "A valid tree has exactly n-1 edges AND is connected. Check: (1) if len(edges) != n-1, return False. (2) Union-Find — if any edge creates a cycle, return False. All nodes connected? True.",
-    "coreIdeaHinglish": "Valid tree = n-1 edges AND connected. Pehle edge count check karo. Phir Union-Find se cycle check karo. Sab nodes connected hain? Valid tree.",
+    "coreIdea": "A valid tree has exactly n-1 edges AND is connected. Check: (1) if edges.length != n - 1, return false. (2) Union-Find — if any edge creates a cycle, return false. n-1 edges and no cycle means all nodes are connected: true.",
+    "coreIdeaHinglish": "Valid tree = n-1 edges AND connected. Pehle edge count check karo. Phir Union-Find se cycle check karo. n-1 edges aur koi cycle nahi? Toh sab nodes connected hi hain. Valid tree.",
     "approach": [
-      "If len(edges) != n-1: return False",
-      "Union-Find: for each edge, if already same component → cycle → False",
-      "Return True if all edges processed without cycle"
+      "If edges.length != n - 1: return false",
+      "parent[i] = i; for each edge: a = find(e[0]), b = find(e[1])",
+      "If a == b: already in one component, so a cycle → return false; otherwise parent[a] = b",
+      "Return true if all edges are processed without a cycle"
     ],
-    "time": "O(n·α(n))",
+    "time": "O(n log n) worst case, close to O(n) in practice; O(n·α(n)) needs union by size as well",
     "space": "O(n)",
     "pitfalls": [
       "n-1 edges check filters most invalid cases upfront",
@@ -337,11 +341,12 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Union-Find. Start with n components. For each edge (u, v): if different components, union them and decrement count. Return final count.",
     "coreIdeaHinglish": "n components se shuru karo. Har edge pe union karo — alag components the? Count ghatao. Ya DFS: har unvisited node se DFS, count++.",
     "approach": [
-      "parent = list(range(n)), count = n",
-      "For each edge: if find(u) != find(v): union, count--",
+      "parent[i] = i, count = n",
+      "For each edge: a = find(e[0]), b = find(e[1])",
+      "If a != b: parent[a] = b, count--",
       "Return count"
     ],
-    "time": "O((n+e)·α(n))",
+    "time": "O(n + e log n) worst case, close to O(n + e) in practice (e = number of edges)",
     "space": "O(n)",
     "pitfalls": [
       "Start count at n — each node is its own component initially",

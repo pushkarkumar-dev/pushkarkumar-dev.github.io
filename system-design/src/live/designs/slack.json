@@ -30,7 +30,7 @@
     { "name": "Open a channel", "share": 35, "steps": [
       ["client", "api", "You open a channel and the app asks for the latest messages."],
       ["api", "cass", "Cassandra reads 50 messages in one go. They lie next to each other, newest first."],
-      ["api", "client", "The channel fills up. Very large channels work only this way: messages are fetched, not pushed."]
+      ["api", "client", "The channel fills up. After a break, the app fetches what it missed in the same way."]
     ] },
     { "name": "Search old messages", "share": 5, "steps": [
       ["client", "api", "You search for a word from two years ago."],

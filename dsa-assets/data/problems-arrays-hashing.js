@@ -9,19 +9,19 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "group strings that are anagrams of each other",
       "canonical key for any permutation of the same chars"
     ],
-    "coreIdea": "Sorted form of a word is its canonical anagram key. Map sorted_word → [words]; all anagrams share the same key.",
+    "coreIdea": "Sorted form of a word is its canonical anagram key. Map sorted word → list of words; all anagrams share the same key.",
     "coreIdeaHinglish": "Har word ko sort karo — anagram hone par sorted form same hogi. Yeh sorted form key hai, values list me daalo. Bas ek pass.",
     "approach": [
-      "d = defaultdict(list)",
-      "For each word: key = ''.join(sorted(word))",
-      "d[key].append(word)",
-      "Return list(d.values())"
+      "map = empty HashMap: sorted word → list of words",
+      "For each word s: arr = s.toCharArray(), then Arrays.sort(arr)",
+      "Add s to the list of the key new String(arr) (computeIfAbsent makes a missing list)",
+      "Return new ArrayList<>(map.values())"
     ],
     "time": "O(n·k·log k)",
     "space": "O(n·k)",
     "pitfalls": [
-      "sorted() returns a list — must join to string (or use tuple) before using as dict key",
-      "Alternative O(n·k) key: tuple of 26 char counts (avoids sort cost for large alphabets)",
+      "Use new String(arr) as the key, not arr or arr.toString(): Java compares arrays by identity, so equal letters would give different keys",
+      "A key made of the 26 letter counts is O(n·k): it avoids the sort when the words are long",
       "Don't flatten the output — return the grouped lists as-is"
     ],
     "code": "Map<String, List<String>> map = new HashMap<>();\nfor (String s : strs) {\n    char[] arr = s.toCharArray(); Arrays.sort(arr);\n    map.computeIfAbsent(new String(arr), k -> new ArrayList<>()).add(s);\n}\nreturn new ArrayList<>(map.values());",
@@ -43,17 +43,17 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Bucket sort by frequency. buckets[freq] holds all numbers with that frequency. Collect from highest bucket down until k elements gathered. O(n) — beats heap.",
     "coreIdeaHinglish": "Bucket index = frequency. Sabse zyada frequent ke bucket se collect karo jab tak k elements na mile. Sort se fast, heap se simple.",
     "approach": [
-      "count = Counter(nums)",
-      "buckets = [[] for _ in range(len(nums) + 1)]",
-      "For each num, freq: buckets[freq].append(num)",
-      "Collect from buckets[n] down to buckets[1] until k elements"
+      "count = HashMap: number → how often it occurs",
+      "buckets = array of nums.length + 1 lists",
+      "For each number in count: add it to buckets[freq]; make the list if it is still null",
+      "From the last bucket down: add its numbers to res until res has k"
     ],
     "time": "O(n)",
     "space": "O(n)",
     "pitfalls": [
-      "Heap (nlargest) is O(n log k) — valid but not optimal; bucket sort is O(n)",
-      "Bucket index goes up to len(nums) — allocate len+1 buckets",
-      "A bucket can hold multiple numbers — flatten while collecting"
+      "A heap of size k is O(n log k) — valid but not optimal; bucket sort is O(n)",
+      "Bucket index goes up to nums.length — allocate nums.length + 1 buckets",
+      "A bucket can hold several numbers, and an empty one is null: check for null before addAll"
     ],
     "code": "Map<Integer, Integer> count = new HashMap<>();\nList<Integer>[] buckets = new List[nums.length + 1];\nfor (int n : nums) count.merge(n, 1, Integer::sum);\nfor (var e : count.entrySet()) {\n    int freq = e.getValue();\n    if (buckets[freq] == null) buckets[freq] = new ArrayList<>();\n    buckets[freq].add(e.getKey());\n}\nList<Integer> res = new ArrayList<>();\nfor (int i = buckets.length - 1; i >= 0 && res.size() < k; i--)\n    if (buckets[i] != null) res.addAll(buckets[i]);\nreturn res.stream().mapToInt(Integer::intValue).toArray();",
     "variants": [
@@ -71,18 +71,19 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "product of all elements except self, no division allowed",
       "O(n) time, O(1) extra space"
     ],
-    "coreIdea": "Two passes. Left pass fills ans[i] with product of everything to the left. Right pass multiplies in the suffix product from the right. No division needed.",
+    "coreIdea": "Two passes. Left pass fills res[i] with product of everything to the left. Right pass multiplies in the product of everything to the right. No division needed.",
     "coreIdeaHinglish": "Pehle left se prefix product bharo, phir right se suffix product multiply karo. Division use mat karo — do passes, ek array.",
     "approach": [
-      "ans = [1]*n; prefix = 1",
-      "Left pass (i=0 to n-1): ans[i] = prefix; prefix *= nums[i]",
-      "Right pass (i=n-1 to 0): suffix=1; ans[i] *= suffix; suffix *= nums[i]"
+      "res[0] = 1; for i from 1: res[i] = res[i-1] * nums[i-1]",
+      "right = 1",
+      "For i from n - 1 down to 0: res[i] *= right, then right *= nums[i]",
+      "Return res"
     ],
     "time": "O(n)",
     "space": "O(1) extra (output array excluded)",
     "pitfalls": [
-      "prefix starts at 1 (neutral element for multiply), not nums[0]",
-      "Right pass: multiply THEN update suffix (order matters to exclude nums[i])",
+      "res[0] starts at 1 (nothing is to its left), not nums[0]",
+      "Right pass: multiply THEN update right (order matters to exclude nums[i])",
       "Output array itself doesn't count toward space complexity per the problem"
     ],
     "code": "int n = nums.length;\nint[] res = new int[n];\nres[0] = 1;\nfor (int i = 1; i < n; i++) res[i] = res[i-1] * nums[i-1];\nint right = 1;\nfor (int i = n - 1; i >= 0; i--) { res[i] *= right; right *= nums[i]; }\nreturn res;",
@@ -104,15 +105,17 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Encode each string as `len#content`. Decoder reads digits until '#', then slices exactly that many characters. Works even when strings contain '#' or other special chars.",
     "coreIdeaHinglish": "Har string ke aage uski length aur '#' daal do. Decode karte waqt digits padho jab tak '#' na mile, phir exactly utne chars lo — '#' string ke andar ho, tab bhi safe.",
     "approach": [
-      "Encode: for s in strs: output += f'{len(s)}#{s}'",
-      "Decode: while i < len(s): j = s.index('#', i); n = int(s[i:j]); word = s[j+1:j+1+n]; i = j+1+n"
+      "encode: for each s, append s.length(), then '#', then s",
+      "decode: i = 0; repeat while i < s.length()",
+      "j = s.indexOf('#', i); len = Integer.parseInt(s.substring(i, j))",
+      "Add s.substring(j+1, j+1+len) to res; i = j + 1 + len"
     ],
     "time": "O(n)",
     "space": "O(n)",
     "pitfalls": [
       "Single delimiter like '|' fails if strings contain '|' — length prefix is the safe solution",
-      "s.index('#', i) searches from i onward — avoids matching '#' inside a previous string",
-      "Decode: i advances by j+1+n, not by n alone"
+      "s.indexOf('#', i) searches from i onward — avoids matching '#' inside a previous string",
+      "After a word, i becomes j + 1 + len: a position, not a step to add to i"
     ],
     "code": "String encode(List<String> strs) {\n    StringBuilder sb = new StringBuilder();\n    for (String s : strs) sb.append(s.length()).append('#').append(s);\n    return sb.toString();\n}\nList<String> decode(String s) {\n    List<String> res = new ArrayList<>();\n    int i = 0;\n    while (i < s.length()) {\n        int j = s.indexOf('#', i);\n        int len = Integer.parseInt(s.substring(i, j));\n        res.add(s.substring(j+1, j+1+len));\n        i = j + 1 + len;\n    }\n    return res;\n}",
     "variants": [
@@ -132,10 +135,10 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Put all numbers in a set. For each number that is a sequence START (n-1 not in set), count the streak. Each number is visited at most twice total → O(n).",
     "coreIdeaHinglish": "Set me sab daal do. Sirf un numbers se streak shuru karo jinka (n-1) set me nahi hai — yeh sequence ka start hai. Streak count karo, max track karo.",
     "approach": [
-      "num_set = set(nums)",
-      "For n in num_set: if n-1 not in num_set (sequence start):",
-      "Count streak: length = 0; while n+length in num_set: length++",
-      "ans = max(ans, length)"
+      "set = HashSet with all numbers of nums",
+      "For each n in set: skip it if set contains n - 1 (n is not the start of a streak)",
+      "Count the streak: len = 0, cur = n; while set contains cur: len++, cur++",
+      "best = Math.max(best, len); return best at the end"
     ],
     "time": "O(n)",
     "space": "O(n)",
@@ -160,19 +163,19 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "validate 9×9 board without solving it",
       "check rows, cols, and 3×3 sub-boxes for duplicates"
     ],
-    "coreIdea": "One pass over the 81 cells. For each filled cell, check three sets: its row, its column, and its 3×3 box (indexed by (r//3)*3 + c//3). Reject on first duplicate.",
-    "coreIdeaHinglish": "Ek pass me sab check karo — row, col, aur box (index = (r//3)*3 + c//3). Set me pehle se hai? Invalid. Nahi hai? Teeno sets me add karo.",
+    "coreIdea": "One pass over the 81 cells. For each filled cell, put three notes in one set, such as \"5 row0\", \"5 col1\" and \"5 box00\". add() returns false when a note is already there: a duplicate, so the board is invalid.",
+    "coreIdeaHinglish": "Ek pass me sab check karo. Ek hi set me har digit ke teen note daalo: \"5 row0\", \"5 col1\", \"5 box00\". add() ne false diya? Note pehle se hai, board invalid.",
     "approach": [
-      "rows[9], cols[9], boxes[9] — each a set",
-      "For (r, c) where board[r][c] != '.': box = (r//3)*3 + c//3",
-      "If digit in rows[r] or cols[c] or boxes[box]: return False",
-      "Add digit to all three sets; return True"
+      "seen = one empty set of strings",
+      "For each cell that is not '.': add v + \" row\" + r, v + \" col\" + c and v + \" box\" + (r/3) + (c/3)",
+      "If any add returns false, return false",
+      "After all cells, return true"
     ],
     "time": "O(1) — always 81 cells",
     "space": "O(1) — bounded by 9×9",
     "pitfalls": [
-      "Box index formula: (r//3)*3 + c//3 — not r*3+c (that gives wrong box)",
-      "Board stores strings ('1'-'9'), not ints — compare as strings",
+      "Keep (r/3) and (c/3) as two digits: with (r/3 + c/3) Java adds them, and boxes 01 and 10 get the same note",
+      "Board holds chars ('1'-'9'), not ints: '5' == 5 is false",
       "Skip '.' cells before any set check"
     ],
     "code": "Set<String> seen = new HashSet<>();\nfor (int r = 0; r < 9; r++) for (int c = 0; c < 9; c++) {\n    char v = board[r][c];\n    if (v == '.') continue;\n    if (!seen.add(v + \" row\" + r) || !seen.add(v + \" col\" + c) || !seen.add(v + \" box\" + (r/3) + (c/3)))\n        return false;\n}\nreturn true;",
@@ -191,17 +194,18 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "prefix sum + complement lookup (works with negatives)"
     ],
     "coreIdea": "prefix[i] - prefix[j] == k ↔ prefix[j] == prefix[i] - k. Maintain a running prefix sum and a count map of all prefix sums seen so far.",
-    "coreIdeaHinglish": "Prefix sum track karo. Har jagah check karo ki (curr - k) pehle dikh chuka hai — agar haan, to woh ek valid subarray hai. HashMap me counts rakho.",
+    "coreIdeaHinglish": "Prefix sum track karo. Har jagah check karo ki (sum - k) pehle dikh chuka hai — agar haan, to woh ek valid subarray hai. HashMap me counts rakho.",
     "approach": [
-      "prefix_count = {0: 1}, curr = 0, ans = 0",
-      "For each n: curr += n",
-      "ans += prefix_count.get(curr - k, 0)",
-      "prefix_count[curr] += 1"
+      "map.put(0, 1): sum 0 was seen once; sum = 0, count = 0",
+      "For each n: sum += n",
+      "count += map.getOrDefault(sum - k, 0)",
+      "map.merge(sum, 1, Integer::sum)",
+      "Return count"
     ],
     "time": "O(n)",
     "space": "O(n)",
     "pitfalls": [
-      "Initialize {0: 1} — handles subarrays starting at index 0 (sum == k from the beginning)",
+      "Start with map.put(0, 1) — handles subarrays starting at index 0 (sum == k from the beginning)",
       "Works with negatives (unlike sliding window which requires positive nums)",
       "Counts subarrays, not indices — don't try to reconstruct the subarray from this"
     ],
@@ -224,16 +228,17 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "ArrayList + HashMap (val → index). Deletion uses swap-with-last: move the last element into the deleted slot, update its map entry, pop the last. No gaps in the array.",
     "coreIdeaHinglish": "Random ke liye array chahiye (index se access). Delete ke liye swap trick — delete karne wale ko last se swap karo, phir last pop karo. Map me index update karo.",
     "approach": [
-      "insert: if val in map: return False; map[val] = len(lst); lst.append(val)",
-      "remove: idx = map[val]; swap lst[idx] with lst[-1]; map[lst[-1]] = idx; lst.pop(); del map[val]",
-      "getRandom: random.choice(lst)"
+      "insert: if val is known, return false; store its index (list.size()), then add it to list",
+      "remove: if val is unknown, return false; idx = index of val, last = last item of list",
+      "Put last at idx and store its new index; then drop the last item and remove val from valToIdx",
+      "getRandom: list.get(rand.nextInt(list.size()))"
     ],
     "time": "O(1) average all ops",
     "space": "O(n)",
     "pitfalls": [
-      "In remove: update map for the SWAPPED element BEFORE deleting val from map (if val is last, both steps still work — it's a self-swap)",
-      "Handle the case where val == last element: lst[idx] = last; map[last] = idx is a no-op but correct",
-      "random.choice is O(1) only for arrays, not linked lists or sets"
+      "In remove: update valToIdx for the MOVED element BEFORE removing val from it (if val is last, both steps still work)",
+      "Drop the last item by index, list.remove(list.size()-1): with an int, list.remove(val) removes the item at index val",
+      "getRandom needs a list: a HashSet has no index, so a random pick from it is O(n)"
     ],
     "code": "Map<Integer,Integer> valToIdx=new HashMap<>();\nList<Integer> list=new ArrayList<>();\nRandom rand=new Random();\n\nboolean insert(int val) {\n    if (valToIdx.containsKey(val)) return false;\n    valToIdx.put(val,list.size()); list.add(val); return true;\n}\nboolean remove(int val) {\n    if (!valToIdx.containsKey(val)) return false;\n    int idx=valToIdx.get(val), last=list.get(list.size()-1);\n    list.set(idx,last); valToIdx.put(last,idx);\n    list.remove(list.size()-1); valToIdx.remove(val); return true;\n}\nint getRandom() { return list.get(rand.nextInt(list.size())); }",
     "variants": [
@@ -253,9 +258,9 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Boyer-Moore Voting. Maintain a candidate and count. When count hits 0, switch candidate. The majority element cancels all others and still has votes left at the end.",
     "coreIdeaHinglish": "Candidate aur count track karo. Count 0 hua? Candidate badlo. Akhir me jo bacha, wahi majority hai — kyunki woh baaki sab ko cancel karke bhi positive count me hai.",
     "approach": [
-      "candidate = None, count = 0",
+      "count = 0, candidate = 0 (the first number replaces it)",
       "For each n: if count == 0: candidate = n",
-      "count += 1 if n == candidate else -1",
+      "If n == candidate: count goes up by 1, else down by 1",
       "Return candidate"
     ],
     "time": "O(n)",
@@ -263,7 +268,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "pitfalls": [
       "Only correct when majority element is GUARANTEED to exist (> n/2); add a verification pass if not guaranteed",
       "count never goes below 0 — at 0 the next number becomes the candidate, so it goes straight back to 1",
-      "Simpler approach (Counter.most_common) is O(n) time but O(n) space"
+      "Simpler approach (count in a HashMap) is O(n) time but O(n) space"
     ],
     "code": "int count=0, candidate=0;\nfor (int n : nums) {\n    if (count==0) candidate=n;\n    count+=(n==candidate) ? 1 : -1;\n}\nreturn candidate;",
     "variants": [
@@ -281,13 +286,13 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "two numbers summing to target, return their indices",
       "unsorted array, exactly one solution"
     ],
-    "coreIdea": "For each number, its complement is (target - num). Check if the complement is already in a seen map. If yes, return both indices. Otherwise store current number → index.",
+    "coreIdea": "For each number, its complement is (target - nums[i]). Check if the complement is already in the map. If yes, return both indices. Otherwise store current number → index.",
     "coreIdeaHinglish": "Complement = target - current. Agar complement map me hai, dono indices return karo. Nahi hai? Current ko map me daalo aur aage badho.",
     "approach": [
-      "seen = {}",
-      "For i, n in enumerate(nums): complement = target - n",
-      "If complement in seen: return [seen[complement], i]",
-      "seen[n] = i"
+      "map = empty HashMap: number → index",
+      "For each i: comp = target - nums[i]",
+      "If map contains comp: return {map.get(comp), i}",
+      "Else map.put(nums[i], i)"
     ],
     "time": "O(n)",
     "space": "O(n)",

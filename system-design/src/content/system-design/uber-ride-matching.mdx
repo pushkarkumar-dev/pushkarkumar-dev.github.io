@@ -9,8 +9,8 @@ companyFlavors: ["Uber", "Lyft", "DoorDash", "Grab"]
 prerequisites: ["yelp-nearby-places", "consistent-hashing", "design-a-cache"]
 relatedQuestions: ["doordash", "airbnb", "stripe-payment-gateway"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
-summary: "Design Uber's ride matching system: real-time driver location ingestion at 1M updates/second, geohash-based nearest driver lookup, matching algorithm, surge pricing via supply-demand imbalance, and the trip state machine from request to payment."
+updatedAt: "2026-12-22"
+summary: "Design Uber's ride matching system: real-time driver location ingestion at 1.25M updates/second, geohash-based nearest driver lookup, matching algorithm, surge pricing via supply-demand imbalance, and the trip state machine from request to payment."
 javaPackages:
   - "io.lettuce:lettuce-core:6.3.2.RELEASE"
   - "org.springframework.boot:spring-boot-starter-websocket:3.3.0"
@@ -30,7 +30,7 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 <Bookmark slug="uber-ride-matching" title="Design Uber Ride Matching" />
 
 <Tldr>
-- **Driver location at 250K updates/second**: every active driver sends a GPS ping every 4 seconds via a persistent WebSocket; the Location Service writes each update as `GEOADD drivers:{city} lng lat driver_id` into a Redis geo sorted set — 5M active drivers ÷ 4s = 1.25M updates/s peak, sharded across city-keyed Redis clusters.
+- **Driver location at 1.25M updates/second**: every active driver sends a GPS ping every 4 seconds via a persistent WebSocket; the Location Service writes each update as `GEOADD drivers:{city} lng lat driver_id` into a Redis geo sorted set (or as a `ZREM` while the driver is on a trip, so the set holds only free drivers) — 5M active drivers ÷ 4s = 1.25M updates/s, sharded across city-keyed Redis clusters.
 - **ETA-ranked matching, not distance-ranked**: a rider request triggers `GEORADIUS drivers:{city} pickup_lng pickup_lat 5 km ASC COUNT 20`, then filters for `AVAILABLE` drivers, calls the ETA service for each candidate, sorts by ETA ascending, and offers the trip to each driver in turn via WebSocket — driver has 15 seconds to accept before the next candidate is tried.
 - **Trip state machine with Kafka-driven transitions**: SEARCHING → DRIVER\_ACCEPTED → DRIVER\_EN\_ROUTE → DRIVER\_ARRIVED → TRIP\_IN\_PROGRESS → COMPLETED (with CANCELLED reachable from SEARCHING or DRIVER\_ACCEPTED); every transition is a Redis write plus a Kafka event on `trip-status-changed`, which triggers downstream consumers for payment, notifications, and fraud detection.
 - **Surge pricing per geohash-6 cell every 60 seconds**: the Surge Engine computes `surge_multiplier = max(1.0, min(8.0, 1 + k × ln(demand/supply)))` for each geohash cell, writes results to `HSET surge:{city} geohash6 multiplier`, and riders see the locked-in multiplier at trip confirm time — not at trip completion.
@@ -86,7 +86,7 @@ The third dimension is the operational reality that Uber's business model lives 
 
 $$\frac{5{,}000{,}000}{4} = 1{,}250{,}000 \text{ updates/s}$$
 
-Each Redis `GEOADD` command is O(log N). A single Redis node handles approximately 200K geo write ops/second. Required Redis location nodes:
+Each ping is one write to the sorted set: `GEOADD` for a free driver, `ZREM` for one on a trip. Both are O(log N). A single Redis node handles approximately 200K geo write ops/second. Required Redis location nodes:
 
 $$\lceil 1{,}250{,}000 / 200{,}000 \rceil = 7 \text{ Redis nodes}$$
 
@@ -246,7 +246,8 @@ Type:   Redis Geo Sorted Set
 Ops:    GEOADD drivers:san_francisco -122.4194 37.7749 drv_a1b2c3d4
         GEORADIUS drivers:san_francisco -122.4194 37.7749 5 km ASC COUNT 20
         GEOPOS drivers:san_francisco drv_a1b2c3d4
-TTL:    Members expire passively; driver goes OFFLINE → ZREM
+        ZREM drivers:san_francisco drv_a1b2c3d4
+TTL:    None; driver goes ON_TRIP or OFFLINE → ZREM, so only free drivers are in the set
 ```
 
 **driver\_status — Redis Hash (one key per driver)**
@@ -257,6 +258,7 @@ Fields: status          AVAILABLE | ON_TRIP | OFFLINE
         current_trip_id trp_x9y8z7w6 (null if AVAILABLE)
         vehicle_type    UBERX | BLACK | SUV
         last_seen_ms    1705359000000
+        lat, lng        37.7749, -122.4194 (last ping)
         zone_pref       downtown_sf  (optional)
 TTL:    3600s — driver auto-expires to OFFLINE if no heartbeat
 ```
@@ -341,26 +343,19 @@ The partition key is `(driver_id, date_bucket)` where `date_bucket` is the UTC d
 **Flow A: Rider requests a trip and gets matched**
 
 <Mermaid diagram={`flowchart TD
-  A[Rider App] -->|POST /trips| B[Trip Service]
-  B -->|Read HGET surge city geohash6| C[(Redis Surge Map)]
-  C -->|surge_multiplier| B
+  A[Rider App] -->|POST /trips, returns an estimate, then POST /trips/:id/confirm| B[Trip Service]
+  B -->|HGET surge:city geohash6| C[(Redis Surge Map)]
   B -->|INSERT trip status=PENDING| D[(PostgreSQL)]
-  B -->|Return TripEstimate| A
-  A -->|POST /trips/:id/confirm| B
   B -->|HSET trip:id status=SEARCHING| E[(Redis Trip State)]
   B -->|Publish find-match event| F[Kafka]
-  F -->|Consume| G[Matching Service]
-  G -->|GEORADIUS drivers:city 5km ASC 20| H[(Redis Geo - Drivers)]
-  H -->|candidate driver_ids| G
-  G -->|HMGET driver:id status| I[(Redis Driver Status)]
-  I -->|AVAILABLE drivers| G
+  F -->|Consume find-match| G[Matching Service]
+  G -->|GEORADIUS, later ZREM| H[(Redis Geo - Drivers)]
+  G -->|HMGET status, later HSET ON_TRIP| I[(Redis Driver Status)]
   G -->|ETA for each candidate| J[ETA Service]
   J -->|cached or live routing| K[(ETA Cache Redis)]
   G -->|rank by ETA ascending| G
-  G -->|WebSocket push TRIP_OFFER| L[Driver App]
-  L -->|POST accept within 15s| G
-  G -->|HSET trip:id status=DRIVER_ACCEPTED| E
-  G -->|HSET driver:id status=ON_TRIP| I
+  G -->|WebSocket push TRIP_OFFER, 15s to accept| L[Driver App]
+  G -->|ACCEPTED| E
   G -->|Publish trip-status-changed| F
   G -->|Notify rider via WebSocket| A`} />
 
@@ -368,7 +363,7 @@ The partition key is `(driver_id, date_bucket)` where `date_bucket` is the UTC d
 
 <Mermaid diagram={`flowchart LR
   A[Driver App] -->|WebSocket LOCATION_UPDATE every 4s| B[Location Service]
-  B -->|GEOADD drivers:city lng lat driver_id| C[(Redis Geo - Drivers)]
+  B -->|GEOADD drivers:city if AVAILABLE, else ZREM| C[(Redis Geo - Drivers)]
   B -->|HSET driver:id last_seen_ms lat lng| D[(Redis Driver Status)]
   B -->|Publish driver-location event| E[Kafka topic: driver-location]
   E -->|Async consumer| F[Location History Writer]
@@ -383,9 +378,11 @@ The partition key is `(driver_id, date_bucket)` where `date_bucket` is the UTC d
 
 ### Geospatial driver lookup: Redis GEORADIUS internals
 
-Redis Geo commands are built on top of the sorted set data structure. When you call `GEOADD drivers:san_francisco -122.4194 37.7749 drv_a1b2c3d4`, Redis encodes the longitude and latitude into a 52-bit geohash integer using an interleaved bit encoding (alternating longitude bits and latitude bits, similar to a Z-order curve). This 52-bit integer becomes the score of the sorted set member. The precision of this encoding corresponds to approximately ±0.6mm at the equator — far more precise than any GPS reading, making precision loss irrelevant.
+Redis Geo commands are built on top of the sorted set data structure. When you call `GEOADD drivers:san_francisco -122.4194 37.7749 drv_a1b2c3d4`, Redis encodes the longitude and latitude into a 52-bit geohash integer using an interleaved bit encoding (alternating longitude bits and latitude bits, similar to a Z-order curve). This 52-bit integer becomes the score of the sorted set member. With 26 bits per axis, one step is about 0.6m at the equator — finer than a phone's GPS, so the precision loss does not matter.
 
-`GEORADIUS drivers:san_francisco -122.4194 37.7749 5 km ASC COUNT 20` works by computing the geohash bounding box for the 5km radius, converting it to a score range in the sorted set, performing a sorted set range scan (O(log M + N) where M is total elements and N is results), and then filtering the raw candidates by actual Haversine distance to eliminate false positives from the bounding box. The `ASC COUNT 20` modifier returns only the 20 nearest candidates, stopping the scan early. For a city with 50,000 active drivers, a 5km radius at typical urban driver density returns 20–50 candidates in under 1 millisecond.
+`GEORADIUS drivers:san_francisco -122.4194 37.7749 5 km ASC COUNT 20` works by computing the geohash bounding box for the 5km radius, converting it to a score range in the sorted set, performing a sorted set range scan (O(log M + N) where M is total elements and N is the elements in that box), and then filtering the raw candidates by actual Haversine distance to eliminate false positives from the bounding box. The `ASC COUNT 20` modifier returns only the 20 nearest candidates, but it does not stop the scan early: Redis reads and sorts every driver in the radius first. (`COUNT 20 ANY` does stop early, but then the 20 are not the nearest.) So the radius sets the cost. With 50,000 active drivers spread over 2,000 km², a 5km radius holds about 2,000 of them, which is still a query of 1–5ms.
+
+The set must hold only free drivers. If drivers on a trip stayed in it, all 20 nearest in a busy area could be occupied, and the search would find nobody although free drivers are close by. So the Matching Service removes a driver with `ZREM` as soon as they accept, and the Location Service adds them again with the first ping that says `AVAILABLE`. A ping that was already on its way can put an occupied driver back for a few seconds, which is why matching still checks the status of each candidate.
 
 The sharding strategy is critical: one Redis geo sorted set per city (not one global set). A global sorted set with 5 million members is not a performance problem for Redis — sorted sets are O(log N) — but it creates an operational problem: a single node becomes the hot key for all global matching traffic. City-level sharding distributes write load (location updates) and read load (GEORADIUS queries) across the fleet proportionally to each city's driver density. The mapping from rider pickup coordinates to city is a fast point-in-polygon lookup against a pre-cached set of city bounding polygons stored in application memory.
 
@@ -401,7 +398,7 @@ The ranking step after `GEORADIUS` is where naive systems fail. Raw geographic d
 
 Distance-based ranking selects A. ETA-based ranking selects B. The difference in rider wait time is nearly 10 minutes — the difference between a retained customer and a cancelled trip.
 
-ETA computation at scale requires caching. The routing service (Google Maps Platform, Here Maps, or Uber's own H3-based OSRM instance) returns travel time for a (origin, destination) pair accounting for current traffic. At the geohash-6 level (~1.2km × 0.6km cells), the ETA for any origin within the same geohash-6 to any destination within the same geohash-6 varies by at most 30–60 seconds in dense urban areas — acceptable approximation error for ranking purposes. Caching at geohash-6 granularity with a 30-second TTL reduces ETA API calls from 14,500/s to approximately 4,000–5,000/s cold-cache calls, which is manageable.
+ETA computation at scale requires caching. The routing service (Google Maps Platform, Here Maps, or Uber's own H3-based OSRM instance) returns travel time for a (origin, destination) pair accounting for current traffic. At the geohash-6 level (~1.2km × 0.6km cells), the ETA for any origin within the same geohash-6 to any destination within the same geohash-6 varies by at most 30–60 seconds in dense urban areas — acceptable approximation error for ranking purposes. Caching at geohash-6 granularity with a 30-second TTL reduces ETA API calls at peak from 11,560/s to approximately 4,000/s cold-cache calls, which is manageable.
 
 The offer flow is strictly sequential per trip, not parallel. Offering the same trip to multiple drivers simultaneously and accepting the first response is appealing but creates a multi-party commitment problem: two drivers head toward the same pickup, one gets cancelled. This wastes driver time and damages driver trust. Sequential offering with a 15-second timeout per driver maintains clean commitment semantics. The 15-second window is long enough for a driver to glance at their phone and tap Accept; rejections (tap Decline) process in under 1 second. A typical trip matches within 1–3 driver offers — the sequential cost is low in practice.
 
@@ -497,29 +494,27 @@ public class MatchingService {
         String geoKey = "drivers:" + city;
         GeoArgs args = new GeoArgs()
                 .withCoordinates()
-                .sortAscending()
-                .count(MAX_CANDIDATES);
+                .asc()
+                .withCount(MAX_CANDIDATES);
 
         List<GeoWithin<String>> candidates =
             redis.georadius(geoKey, pickupLng, pickupLat, SEARCH_RADIUS_KM,
                             GeoArgs.Unit.km, args);
 
-        List<String> availableIds = candidates.stream()
-            .map(GeoWithin::getMember)
-            .filter(id -> "AVAILABLE".equals(
-                redis.hget("driver:" + id, "status")))
+        List<GeoWithin<String>> available = candidates.stream()
+            .filter(d -> "AVAILABLE".equals(
+                redis.hget("driver:" + d.getMember(), "status")))
             .collect(Collectors.toList());
 
         record Candidate(String driverId, long etaSeconds) {}
 
-        List<Candidate> ranked = availableIds.stream().map(id -> {
-            double dLat = Double.parseDouble(
-                redis.hget("driver:" + id, "last_lat"));
-            double dLng = Double.parseDouble(
-                redis.hget("driver:" + id, "last_lng"));
+        List<Candidate> ranked = available.stream().map(d -> {
+            // GEORADIUS already sent the position: x is the longitude, y the latitude
+            double dLat = d.getCoordinates().getY().doubleValue();
+            double dLng = d.getCoordinates().getX().doubleValue();
             long eta = etaService.getEtaCached(
                 pickupLat, pickupLng, dLat, dLng);
-            return new Candidate(id, eta);
+            return new Candidate(d.getMember(), eta);
         }).sorted(Comparator.comparingLong(Candidate::etaSeconds))
           .collect(Collectors.toList());
 
@@ -532,6 +527,7 @@ public class MatchingService {
                 if ("ACCEPTED".equals(response)) {
                     redis.hset("driver:" + c.driverId(), "status", "ON_TRIP");
                     redis.hset("driver:" + c.driverId(), "current_trip_id", tripId);
+                    redis.zrem(geoKey, c.driverId()); // only free drivers stay in the set
                     redis.del(responseKey);
                     return Optional.of(c.driverId());
                 }
@@ -625,17 +621,17 @@ public class TripController {
 |---|---|---|---|---|
 | **PostGIS (PostgreSQL)** | ~10K updates/s — row-level UPDATE locks contend badly at scale; not suitable for 1M+ updates/s | ~200–500ms — spatial index (GiST/BRIN) scans are disk-bound; worse under concurrent writes | High — PostGIS supports pgRouting for true road-network distance queries | Cell-level aggregation with GROUP BY + ST\_Geohash; query is slow under load |
 | **In-memory geohash grid (custom)** | ~1M+ updates/s — hash map update is O(1), no contention if sharded by geohash prefix | ~1–5ms — O(1) lookup into geohash cell + neighbor cells; no sorted query needed | Low — candidates come from fixed geohash cells, not radius; cell boundaries cause edge discontinuities | Natural — one counter per cell; O(1) read/write; refreshed every 60s easily |
-| **Redis GEORADIUS** | ~200K ops/s per node, 7 nodes for 1.25M/s — GEOADD is O(log N), no write contention across keys | ~1–5ms — sorted set range scan with early termination; COUNT 20 limit keeps scan tight | Medium — distance-ranked only; ETA requires additional routing call per candidate | Good — GEORADIUS by cell prefix + HSET surge map; O(1) surge reads; proven at Uber's scale |
+| **Redis GEORADIUS** | ~200K ops/s per node, 7 nodes for 1.25M/s — GEOADD is O(log N), no write contention across keys | ~1–5ms — sorted set range scan over all drivers in the radius; COUNT 20 limits the reply, not the scan | Medium — distance-ranked only; ETA requires additional routing call per candidate | Good — GEORADIUS by cell prefix + HSET surge map; O(1) surge reads; proven at Uber's scale |
 | **Redis GEORADIUS + H3 hexagonal grid** | Same Redis throughput as above; H3 adds a lookup table for cell-to-Redis-key mapping | ~1–5ms for GEORADIUS + O(1) H3 cell lookup; effectively equivalent | High — H3 cells have equal-area property eliminating polar distortion; better for edge cases near geohash boundaries | Excellent — H3 cell hierarchy (resolution 7 = ~5km² cells) allows multi-resolution surge computation; Uber's production approach |
 
 </TradeoffTable>
 
 <Pitfall>
-**Ranking driver candidates by straight-line (Haversine) distance instead of ETA.** This is the most common interview mistake and the most consequential in production. Haversine distance is O(1) per candidate and requires no external calls, making it tempting as a "fast" approach. In practice, road networks in dense urban areas are not Euclidean: bridges, highways, one-way streets, and congestion mean that the closest driver by straight-line distance can easily be the slowest driver to arrive. The fix is to add an ETA ranking step after GEORADIUS candidate retrieval: batch-call the ETA service for all candidates, sort by ETA ascending, and offer in that order. The computational cost (14K ETA calls/s at peak) is manageable with a geohash-6-keyed cache with 30-second TTL. Never skip this step in the design.
+**Ranking driver candidates by straight-line (Haversine) distance instead of ETA.** This is the most common interview mistake and the most consequential in production. Haversine distance is O(1) per candidate and requires no external calls, making it tempting as a "fast" approach. In practice, road networks in dense urban areas are not Euclidean: bridges, highways, one-way streets, and congestion mean that the closest driver by straight-line distance can easily be the slowest driver to arrive. The fix is to add an ETA ranking step after GEORADIUS candidate retrieval: batch-call the ETA service for all candidates, sort by ETA ascending, and offer in that order. The computational cost (11.6K ETA calls/s at peak) is manageable with a geohash-6-keyed cache with 30-second TTL. Never skip this step in the design.
 </Pitfall>
 
 <Pitfall>
-**Storing all driver locations in a single global Redis geo sorted set.** A `GEORADIUS` query against a sorted set with 5 million members is not catastrophically slow — Redis handles large sorted sets well — but it creates a single hot-key bottleneck: all 1.25 million location writes per second and all 578 matching queries per second hit the same key. Redis is single-threaded per command; a single key serializes all operations against it. A 5M-member GEOADD at 1.25M/s leaves roughly 800ns per command on a modern Redis node — marginal. The correct partition is by city (or metropolitan area): `drivers:san_francisco`, `drivers:new_york`, etc. The routing layer maps a rider's pickup coordinates to a city using a fast in-memory point-in-polygon lookup. This distributes write load proportionally to driver density per city and eliminates the global hot key.
+**Storing all driver locations in a single global Redis geo sorted set.** A `GEORADIUS` query against a sorted set with 5 million members is not catastrophically slow — Redis handles large sorted sets well — but it creates a single hot-key bottleneck: all 1.25 million location writes per second and all 578 matching queries per second hit the same key. Redis is single-threaded per command; a single key serializes all operations against it. 1.25M GEOADDs per second leave 800ns per command, but a node that handles 200K per second needs about 5,000ns for each — more than 6 times too much for one node. The correct partition is by city (or metropolitan area): `drivers:san_francisco`, `drivers:new_york`, etc. The routing layer maps a rider's pickup coordinates to a city using a fast in-memory point-in-polygon lookup. This distributes write load proportionally to driver density per city and eliminates the global hot key.
 </Pitfall>
 
 <Curveball>

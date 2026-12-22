@@ -9,7 +9,7 @@ companyFlavors: ["WhatsApp", "iMessage", "Signal", "Telegram"]
 prerequisites: ["design-a-cache", "distributed-unique-id-generator"]
 relatedQuestions: ["slack", "discord", "notification-system"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Build WhatsApp's 1:1 and group messaging at 2 B users: Signal Protocol E2E encryption, offline message queuing, online presence at scale, and the engineering trade-offs behind 'last seen' and read receipts."
 javaPackages:
   - "io.lettuce:lettuce-core:6.3.2.RELEASE"
@@ -33,8 +33,8 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 - **Transport**: persistent WebSocket per client to a Chat Server; servers are stateless — message routing uses Kafka partitioned by `recipient_id`, so any Chat Server can receive a message and route it to whichever server holds the recipient's WebSocket
 - **E2E encryption**: Signal Protocol — X3DH key exchange at session setup, Double Ratchet for per-message keys; server stores and forwards only ciphertext and never touches plaintext under any circumstance
 - **Offline delivery**: undelivered messages stored in Cassandra partitioned by `recipient_id` until the client connects and ACKs receipt; 30-day TTL ensures orphaned messages are automatically purged
-- **Online presence**: heartbeat every 30 s, `last_seen` stored in Redis with 75 s expiry; at 2 B users, only active users' presence is cached (~100 M entries at peak, roughly 7.5 GB — fits in a single Redis cluster)
-- **Group messaging** (up to 1,024 members): sender's device encrypts one copy per recipient using that recipient's established Signal session key; server receives and routes N individual ciphertext blobs, never a single broadcast plaintext
+- **Online presence**: heartbeat every 30 s, `last_seen` stored in Redis with 75 s expiry; at 2 B users, only active users' presence is cached (~500 M entries at peak, roughly 75 GB — fits in a single Redis cluster)
+- **Group messaging** (up to 1,024 members): sender's device shares a Sender Key once with each member over their Signal session, then encrypts each message once; server copies that one ciphertext to all members and never sees plaintext
 </Tldr>
 
 ## The scale of the problem
@@ -43,13 +43,13 @@ WhatsApp serves over two billion monthly active users across more than 180 count
 
 The mobile network reality compounds the engineering challenge. A persistent TCP connection on a mobile device is not free. Every keep-alive packet costs battery, and carrier-grade NAT (CGNAT) on LTE and 5G networks aggressively drops idle TCP sessions after 30–90 seconds — sometimes sooner on congested towers. WhatsApp's transport layer must balance connection longevity against battery drain, which is why the heartbeat interval is tuned to 28–30 seconds (just below the aggressive CGNAT timeout floor) and why the server must handle millions of connection drops and re-establishments per minute as devices transition between WiFi, LTE, and background states.
 
-End-to-end encryption is not an afterthought bolted on at the end of the design — it is the architectural constraint that changes every other decision. Once you commit to E2E encryption using the Signal Protocol, the server fundamentally cannot read message content. This means you cannot do server-side spam filtering on content, cannot build keyword-triggered moderation, and cannot recover messages if a user loses their device without a backup. It also means group message delivery requires the sender's device to perform N encryption operations — one per group member — rather than the server decrypting and re-broadcasting a single ciphertext. Every architectural decision downstream flows from this cryptographic commitment, and understanding the trade-offs honestly is what separates a junior whiteboard answer from a staff-level one.
+End-to-end encryption is not an afterthought bolted on at the end of the design — it is the architectural constraint that changes every other decision. Once you commit to E2E encryption using the Signal Protocol, the server fundamentally cannot read message content. This means you cannot do server-side spam filtering on content, cannot build keyword-triggered moderation, and cannot recover messages if a user loses their device without a backup. It also means group messaging requires the sender's device to perform N encryption operations to share a group key — one per group member — rather than the server decrypting each message and re-encrypting it for everyone. Every architectural decision downstream flows from this cryptographic commitment, and understanding the trade-offs honestly is what separates a junior whiteboard answer from a staff-level one.
 
 ## Clarifying questions
 
 | Question | Ideal Answer | Why It Matters |
 |---|---|---|
-| What is the group size limit? | 1,024 members | Determines whether sender-side fanout is feasible; beyond ~5K members you need a different key distribution model (Sender Key protocol) |
+| What is the group size limit? | 1,024 members | Determines the cost of key distribution; each sender shares a Sender Key with every member, and again after a member leaves |
 | What media types must be supported? | Photos, video, voice notes, documents, GIFs | Media is never sent inline over WebSocket — always via pre-signed S3 URL; but this affects the media service design and CDN strategy |
 | Is E2E encryption required? | Yes, mandatory for all message types | Changes the entire key management architecture; server can only store ciphertext |
 | How long are offline messages retained? | 30 days | Determines Cassandra TTL and storage capacity planning |
@@ -58,7 +58,7 @@ End-to-end encryption is not an afterthought bolted on at the end of the design 
 | Is multi-device support required? | Yes, linked devices (phone primary + up to 4 linked) | X3DH requires a separate session per device; sender must encrypt N copies per recipient across all their registered devices |
 | Geographic distribution? | Global, multi-region | Message delivery must respect data residency laws; Chat Servers in each region with cross-region routing for international conversations |
 
-The multi-device question is worth dwelling on. WhatsApp's linked-device model (introduced in 2021) treats the primary phone as the identity anchor. Linked devices register their own identity keys but are subordinate to the phone's master identity. This means a sender encrypting a message for a user with three linked devices must produce three separate ciphertexts — one per device — because each device has its own Signal session with distinct ratchet state. The server routes each ciphertext to the appropriate device's WebSocket connection. This detail eliminates several naive design shortcuts and should surface early in the interview.
+The multi-device question is worth dwelling on. WhatsApp's linked-device model (introduced in 2021) treats the primary phone as the identity anchor. Linked devices register their own identity keys but are subordinate to the phone's master identity. This means a sender encrypting a message for a user with three linked devices must produce four separate ciphertexts — one per device, the phone included — because each device has its own Signal session with distinct ratchet state. The server routes each ciphertext to the appropriate device's WebSocket connection. This detail eliminates several naive design shortcuts and should surface early in the interview.
 
 ## Functional requirements
 
@@ -74,7 +74,7 @@ The multi-device question is worth dwelling on. WhatsApp's linked-device model (
 - **Scale**: 2 billion registered users, ~500 million daily active users, 100 billion messages per day
 - **Delivery latency**: p99 end-to-end delivery under 1 second for online recipients; offline messages delivered within 5 seconds of reconnection
 - **Availability**: 99.95% uptime for the messaging path (higher priority than social graph reads or profile updates); planned maintenance must be transparent to users
-- **Message ordering**: per-conversation ordering guaranteed using monotonically increasing sequence numbers at the Chat Server level; global ordering across conversations is explicitly not required
+- **Message ordering**: per-conversation ordering guaranteed by Kafka's order within the recipient's partition and by `msg_id`, a ULID that sorts by time; global ordering across conversations is explicitly not required
 - **Durability**: a message ACKed by the server must not be lost even under Chat Server failure — Kafka provides durability before Cassandra write for offline users; for online users, delivery ACK from the recipient's device confirms end-to-end delivery
 - **Data residency**: messages in transit must stay within regional boundaries for the EU (GDPR), Brazil (LGPD), and India (PDPB) — Chat Servers are deployed per region with regional Kafka clusters
 
@@ -116,7 +116,7 @@ $$
 500 \times 10^6 \text{ active clients} \times \frac{1 \text{ heartbeat}}{30 \text{ s}} \approx 16.7 \text{ M heartbeats/s}
 $$
 
-Redis `SET` throughput on a modern cluster (r7g.4xlarge) is ~1M ops/s per node. You need at minimum 17 Redis nodes dedicated to presence writes — in practice you use a Redis Cluster with presence sharded by `userId % num_shards`.
+Redis `SET` throughput on a modern cluster (r7g.4xlarge) is ~1M ops/s per node. You need at minimum 17 Redis nodes dedicated to presence writes — in practice you use a Redis Cluster with presence sharded by `userId % num_shards`. Each heartbeat also renews the user's entry in the WebSocket registry, another 16.7M writes/s, so the registry needs 17 nodes of its own: 34 in total.
 
 **Presence memory footprint**
 
@@ -124,7 +124,7 @@ $$
 500 \times 10^6 \text{ active users} \times 150 \text{ bytes/entry} = 75 \text{ GB Redis}
 $$
 
-A 6-node Redis Cluster (12 GB RAM each) handles this comfortably with room for key overhead and expiry metadata.
+Spread over the 17 nodes needed for the presence writes, this is about 4.4 GB per node, with plenty of room for key overhead and expiry metadata.
 
 </Capacity>
 
@@ -167,11 +167,12 @@ Client to Server — acknowledge receipt (triggers read receipt upstream):
 {
   "type": "ack",
   "msg_id": "01HQZ4M8K7BVNP3X9CFGD2JW5E",
+  "conversation_id": "conv:14155551234:14085559876",
   "ack_type": "delivered"
 }
 ```
 
-Client to Server — heartbeat (updates presence):
+Client to Server — heartbeat (updates presence and renews the routing entry):
 
 ```json
 {
@@ -180,7 +181,7 @@ Client to Server — heartbeat (updates presence):
 }
 ```
 
-Client to Server — sync on reconnect:
+Client to Server — sync on reconnect (`since_msg_id` is empty for the first page, then the last one of the page before):
 
 ```json
 {
@@ -235,19 +236,19 @@ Response 200: { "media_id": "m_01HRQZ...", "upload_url": "https://s3.amazonaws.c
 CREATE TABLE messages (
     recipient_id    text,
     conversation_id text,
-    msg_id          timeuuid,
+    msg_id          text,      -- ULID, sorts by time
     sender_id       text,
     ciphertext      blob,
     media_ref       text,
     sent_at         timestamp,
     delivered_at    timestamp,
     read_at         timestamp,
-    PRIMARY KEY ((recipient_id), conversation_id, msg_id)
-) WITH CLUSTERING ORDER BY (conversation_id ASC, msg_id ASC)
+    PRIMARY KEY ((recipient_id), msg_id)
+) WITH CLUSTERING ORDER BY (msg_id ASC)
   AND default_time_to_live = 2592000;
 ```
 
-Partition by `recipient_id` means a single Cassandra partition holds all pending offline messages for one user, enabling a single-partition read on reconnect. The 30-day TTL (`2592000` seconds) ensures abandoned messages don't accumulate. The `timeuuid` clustering key provides both ordering and uniqueness without a separate sequence number service.
+Partition by `recipient_id` means a single Cassandra partition holds all pending offline messages for one user, enabling a single-partition read on reconnect. The 30-day TTL (`2592000` seconds) ensures abandoned messages don't accumulate. The `msg_id` clustering key, a ULID, provides both ordering and uniqueness without a separate sequence number service.
 
 **`key_store` — Cassandra, stores X3DH key material per device**
 
@@ -406,7 +407,7 @@ The operational implication: the Key Server is involved only at session creation
 
 Every Chat Server pod maintains a map of `userId → WebSocketSession` for the connections it currently holds. This local map is authoritative for that pod only. When Chat Server A receives a message for user B, it must first determine whether B is connected, and if so, to which server.
 
-The routing registry lives in Redis: `SET chatserver:{userId} {serverAddr}`. This key is written when a client connects (`afterConnectionEstablished`) and deleted when the client disconnects (`afterConnectionClosed`). Expiry is set conservatively at 90 seconds and refreshed with each heartbeat, ensuring stale entries from crashed pods expire automatically.
+The routing registry lives in Redis: `SET chatserver:{userId} {serverAddr}/{sessionId}`. This key is written when a client connects (`afterConnectionEstablished`) and deleted when the client disconnects (`afterConnectionClosed`), but only if it still names this server and this session. A server often notices a dead connection late, when the phone is already connected to another one, and must not delete that new route. Expiry is set conservatively at 90 seconds and refreshed with each heartbeat, ensuring stale entries from crashed pods expire automatically.
 
 Message routing logic at Chat Server A:
 
@@ -423,7 +424,7 @@ The Kafka partition key of `recipient_id` means all messages for a given recipie
 
 ### Offline message delivery
 
-When a user reconnects, the client sends a sync frame with the last `msg_id` it successfully received. The Chat Server queries Cassandra:
+When a user reconnects, the client sends a sync frame. Confirmed messages are deleted, so every row still in the partition is undelivered: the first page starts with an empty `since_msg_id`, and each further page starts after the last `msg_id` of the page before. The Chat Server queries Cassandra:
 
 ```
 SELECT * FROM messages
@@ -432,15 +433,14 @@ AND msg_id > ?
 LIMIT 200
 ```
 
-The Chat Server streams these in Cassandra clustering order (which is also arrival order, since `msg_id` is a `timeuuid`). Each message is delivered to the client WebSocket. The client sends an individual ACK frame per message. On receipt of the ACK, the Chat Server executes a Cassandra lightweight transaction to delete the row:
+The Chat Server streams these in Cassandra clustering order (which is also the order they were sent, since a ULID starts with its creation time). Each message is delivered to the client WebSocket. The client sends an individual ACK frame per message. On receipt of the ACK, the Chat Server deletes the row:
 
 ```
 DELETE FROM messages
-WHERE recipient_id = ? AND conversation_id = ? AND msg_id = ?
-IF EXISTS
+WHERE recipient_id = ? AND msg_id = ?
 ```
 
-The `IF EXISTS` guard makes the delete idempotent — if the client crashes mid-sync and reconnects, re-delivering and re-ACKing the same messages doesn't cause Cassandra errors. The 30-day TTL acts as a safety net: if the client never reconnects, Cassandra's compaction process will eventually evict those rows without any application-level cleanup job.
+A Cassandra delete is idempotent — if the client crashes mid-sync and reconnects, re-delivering and re-ACKing the same messages doesn't cause errors, so no lightweight transaction is needed. The 30-day TTL acts as a safety net: if the client never reconnects, Cassandra's compaction process will eventually evict those rows without any application-level cleanup job.
 
 A reconnect storm — millions of devices reconnecting simultaneously after a 30-minute regional outage — is one of the most dangerous failure modes. Each reconnecting client fires a Cassandra read. At 50M reconnects in 60 seconds (realistic for a regional outage affecting Southeast Asia in morning peak), that is 833K Cassandra reads per second. Mitigation: exponential backoff with jitter on the client reconnect timer, plus a graduated rate limiter at the Chat Server that queues reconnect-driven Cassandra reads before they hit the storage tier.
 
@@ -456,15 +456,15 @@ The "last seen" feature adds one more operation: when a user disconnects (WebSoc
 
 ### Group message delivery
 
-WhatsApp supports groups up to 1,024 members with full E2E encryption. The cryptographic model is **sender-side fan-out**: the sender's device is responsible for encrypting one copy of the message per recipient, using the established Signal session for each recipient-device pair.
+WhatsApp supports groups up to 1,024 members with full E2E encryption. The simplest cryptographic model is **sender-side fan-out**: the sender's device encrypts one copy of the message per recipient, using the established Signal session for each recipient-device pair.
 
-A group with 1,024 members where each member has an average of 1.5 registered devices means the sender's app must produce ~1,536 ciphertext blobs per group message. For text messages (a few hundred bytes of plaintext), this is fast — AES-256-CBC encryption of 300 bytes, 1,536 times, takes less than 50ms on a modern mobile CPU. For a 5MB video file, encrypting 1,536 copies would be catastrophically slow and bandwidth-prohibitive.
+In that model, a group with 1,024 members where each member has an average of 1.5 registered devices means the sender's app must produce ~1,536 ciphertext blobs per group message. For text messages (a few hundred bytes of plaintext), this is fast — AES-256-CBC encryption of 300 bytes, 1,536 times, takes less than 50ms on a modern mobile CPU. For a 5MB video file, encrypting 1,536 copies would be catastrophically slow and bandwidth-prohibitive.
 
-The solution for media is the **Encrypted Media Key** pattern: the sender generates a random 256-bit symmetric key, encrypts the media file once with this key (producing a single encrypted blob uploaded to S3), then distributes the symmetric key to each recipient by embedding it in their individual Signal-encrypted message envelope. Each recipient uses their session key to decrypt the envelope, extracts the media symmetric key, and decrypts the S3 blob locally. The server stores one encrypted blob regardless of group size.
+The solution for media is the **Encrypted Media Key** pattern: the sender generates a random 256-bit symmetric key, encrypts the media file once with this key (producing a single encrypted blob uploaded to S3), then sends the symmetric key inside a normal encrypted message. Each recipient decrypts that message, extracts the media symmetric key, and decrypts the S3 blob locally. The server stores one encrypted blob regardless of group size.
 
-For text message fan-out, the **Sender Key** optimization (part of the Signal specification) can reduce the number of encryption operations. With Sender Key, each group member generates a "sender key" — a symmetric ratcheting key specific to their sender identity within this group. The sender distributes this key to all members encrypted via their individual Signal sessions (a one-time setup cost per group member). Subsequent messages are encrypted once with the Sender Key and the single ciphertext is broadcast to all members, who decrypt it using the cached Sender Key. This reduces per-message encryption from O(N) to O(1). The trade-off: Sender Key has weaker forward secrecy properties (a compromised Sender Key reveals all messages until the next Sender Key rotation) and adds complexity to membership changes (every time a member leaves, the Sender Key must be rotated and re-distributed to all remaining members).
+For the message itself, the **Sender Key** (part of the Signal protocol) replaces the N encryptions with one. Each group member generates a "sender key" — a symmetric ratcheting key specific to their sender identity within this group. The sender distributes this key to all members encrypted via their individual Signal sessions (a one-time setup cost per group member). Each message is then encrypted once with the Sender Key, and the server copies the single ciphertext to all members, who decrypt it using the cached Sender Key. This reduces per-message encryption from O(N) to O(1). The trade-off: Sender Key has forward secrecy but no break-in recovery (a compromised Sender Key reveals all later messages until the next Sender Key rotation) and adds complexity to membership changes (every time a member leaves, all remaining members must create new Sender Keys and distribute them again).
 
-WhatsApp uses Sender Key for group messages when the group is large enough that the O(N) per-message cost becomes user-visible. Understanding this trade-off — O(N) encryption per message with full forward secrecy vs. O(1) encryption per message with a Sender Key rotation on membership change — is the level of detail that distinguishes a complete answer.
+WhatsApp uses Sender Keys for all group messages. Understanding this trade-off — O(N) encryption per message with break-in recovery vs. O(1) encryption per message with a Sender Key rotation whenever a member leaves — is the level of detail that distinguishes a complete answer.
 
 ## Java integration
 
@@ -474,10 +474,15 @@ WhatsApp uses Sender Key for group messages when the group is large enough that 
 package dev.pushkar.whatsapp.messaging;
 
 import org.springframework.data.cassandra.core.CassandraOperations;
+import org.springframework.data.cassandra.core.cql.PrimaryKeyType;
+import org.springframework.data.cassandra.core.mapping.Column;
+import org.springframework.data.cassandra.core.mapping.PrimaryKeyColumn;
+import org.springframework.data.cassandra.core.mapping.Table;
 import org.springframework.data.cassandra.core.query.Criteria;
 import org.springframework.data.cassandra.core.query.Query;
 import org.springframework.stereotype.Repository;
 
+import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.List;
 
@@ -492,10 +497,11 @@ public class OfflineMessageStore {
         this.cassandra = cassandra;
     }
 
-    public void storeMessage(String recipientId, String conversationId,
-                             String msgId, byte[] ciphertext, Instant sentAt) {
+    public void storeMessage(String recipientId, String conversationId, String msgId,
+                             String senderId, byte[] ciphertext, Instant sentAt) {
         StoredMessage msg = new StoredMessage(
-            recipientId, conversationId, msgId, null, ciphertext, sentAt, null, null
+            recipientId, conversationId, msgId, senderId,
+            ByteBuffer.wrap(ciphertext), sentAt, null, null
         );
         cassandra.insert(msg);
     }
@@ -509,23 +515,23 @@ public class OfflineMessageStore {
         return cassandra.select(query, StoredMessage.class);
     }
 
-    public void markDelivered(String recipientId, String conversationId, String msgId) {
+    public void markDelivered(String recipientId, String msgId) {
         cassandra.delete(Query.query(
             Criteria.where("recipient_id").is(recipientId),
-            Criteria.where("conversation_id").is(conversationId),
             Criteria.where("msg_id").is(msgId)
         ), StoredMessage.class);
     }
 
+    @Table("messages")
     public record StoredMessage(
-        String recipientId,
-        String conversationId,
-        String msgId,
-        String senderId,
-        byte[] ciphertext,
-        Instant sentAt,
-        Instant deliveredAt,
-        Instant readAt
+        @PrimaryKeyColumn(name = "recipient_id", type = PrimaryKeyType.PARTITIONED) String recipientId,
+        @Column("conversation_id") String conversationId,
+        @PrimaryKeyColumn(name = "msg_id", type = PrimaryKeyType.CLUSTERED) String msgId,
+        @Column("sender_id") String senderId,
+        ByteBuffer ciphertext, // the driver maps a blob to ByteBuffer, not to byte[]
+        @Column("sent_at") Instant sentAt,
+        @Column("delivered_at") Instant deliveredAt,
+        @Column("read_at") Instant readAt
     ) {}
 }
 ```
@@ -537,8 +543,10 @@ package dev.pushkar.whatsapp.transport;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import dev.pushkar.whatsapp.messaging.OfflineMessageStore;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.TextMessage;
@@ -546,10 +554,19 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 @Component
 public class ChatWebSocketHandler extends TextWebSocketHandler {
+
+    private static final int SYNC_PAGE = 200;
+
+    // Deletes the route only if it is still ours: the user may already be connected elsewhere
+    private static final RedisScript<Long> DELETE_ROUTE = RedisScript.of("""
+        if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+        return 0
+        """, Long.class);
 
     private final KafkaTemplate<String, String> kafka;
     private final StringRedisTemplate redis;
@@ -566,9 +583,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
-        String userId = extractUserId(session);
-        String serverAddr = System.getenv("POD_IP") + ":" + System.getenv("GRPC_PORT");
-        redis.opsForValue().set("chatserver:" + userId, serverAddr, 90, TimeUnit.SECONDS);
+        registerRoute(session);
     }
 
     @Override
@@ -579,20 +594,37 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
 
         switch (type) {
             case "message" -> {
+                // The sender is the logged-in user, never a field the client sent
+                ((ObjectNode) frame).put("from", userId);
                 String payload = mapper.writeValueAsString(frame);
                 kafka.send("chat-messages", frame.get("to").asText(), payload);
             }
             case "ack" -> {
                 String msgId = frame.get("msg_id").asText();
-                String convId = frame.get("conversation_id").asText();
-                offlineStore.markDelivered(userId, convId, msgId);
+                offlineStore.markDelivered(userId, msgId);
                 kafka.send("read-receipts", userId, mapper.writeValueAsString(frame));
             }
-            case "heartbeat" -> redis.opsForValue().set(
-                "presence:" + userId,
-                String.valueOf(Instant.now().toEpochMilli()),
-                75, TimeUnit.SECONDS
-            );
+            case "sync" -> {
+                String since = frame.path("since_msg_id").asText(""); // empty for the first page
+                for (var msg : offlineStore.fetchUndelivered(userId, since, SYNC_PAGE)) {
+                    ObjectNode deliver = mapper.createObjectNode()
+                        .put("type", "deliver")
+                        .put("from", msg.senderId())
+                        .putPOJO("payload", msg.ciphertext()) // Jackson writes a ByteBuffer as base64
+                        .put("msg_id", msg.msgId())
+                        .put("conversation_id", msg.conversationId())
+                        .put("timestamp_server", msg.sentAt().toEpochMilli());
+                    session.sendMessage(new TextMessage(mapper.writeValueAsString(deliver)));
+                }
+            }
+            case "heartbeat" -> {
+                registerRoute(session); // or an online user looks offline after 90 s
+                redis.opsForValue().set(
+                    "presence:" + userId,
+                    String.valueOf(Instant.now().toEpochMilli()),
+                    75, TimeUnit.SECONDS
+                );
+            }
         }
     }
 
@@ -600,11 +632,20 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
     public void afterConnectionClosed(WebSocketSession session,
                                        org.springframework.web.socket.CloseStatus status) {
         String userId = extractUserId(session);
-        redis.delete("chatserver:" + userId);
+        redis.execute(DELETE_ROUTE, List.of("chatserver:" + userId), route(session));
         redis.opsForValue().set(
             "last_seen_persistent:" + userId,
             String.valueOf(Instant.now().toEpochMilli())
         );
+    }
+
+    private void registerRoute(WebSocketSession session) {
+        redis.opsForValue().set("chatserver:" + extractUserId(session), route(session),
+            90, TimeUnit.SECONDS);
+    }
+
+    private String route(WebSocketSession session) { // server address and session
+        return System.getenv("POD_IP") + ":" + System.getenv("GRPC_PORT") + "/" + session.getId();
     }
 
     private String extractUserId(WebSocketSession session) {
@@ -620,7 +661,7 @@ The handler is intentionally thin. The `switch` dispatches by frame type and del
 | Approach | E2E Security | Offline Support | Group Scale | Complexity |
 |---|---|---|---|---|
 | Server-side encryption (no E2E) | None — server can read all messages; legally compelled disclosure is trivial | Full — server has plaintext and can queue/re-deliver trivially | Excellent — server decrypts once and re-encrypts per recipient (cheap) | Low — no client-side crypto; standard queue-and-deliver |
-| Client-side E2E, server stores ciphertext (Signal Protocol — WhatsApp) | Strong — server stores ciphertext; key compromise does not reveal past messages (forward secrecy) | Good — ciphertext queued server-side; TTL enforced; ordering via Cassandra clustering key | Moderate — sender-side O(N) encryption per message; Sender Key optimization reduces to O(1) with rotation cost | High — X3DH session setup, Double Ratchet state machine, prekey management, multi-device sessions |
+| Client-side E2E, server stores ciphertext (Signal Protocol — WhatsApp) | Strong — server stores ciphertext; key compromise does not reveal past messages (forward secrecy) | Good — ciphertext queued server-side; TTL enforced; ordering via Cassandra clustering key | Good — one encryption per message with a Sender Key; sharing the key costs O(N) per sender and repeats when a member leaves | High — X3DH session setup, Double Ratchet state machine, prekey management, multi-device sessions |
 | Client-side E2E, no offline queue (iMessage-style push-only) | Strong — Apple has no access to message content in iMessage | Poor — messages dropped if recipient offline; relies on push notification wakeup which is unreliable | Poor — push token fan-out required; no guaranteed ordering | Medium — crypto is client-side but simpler delivery model (push or fail) |
 | Federation (Matrix protocol) | Varies — homeservers exchange encrypted events; server admins can read if client-side crypto not used | Good — federated homeservers queue for offline members | Excellent — rooms fan-out across homeservers; each homeserver delivers to its own members | Very High — federation protocol, homeserver trust model, DAG-based event ordering, room state resolution |
 
@@ -656,11 +697,11 @@ The important nuance for the interview: metadata is not nothing. Knowing who tal
 
 <Curveball question="Design message delivery for a group of 1,024 members where 800 are offline. How do you avoid sending 1,024 Kafka messages per group post?">
 
-The naive implementation publishes one Kafka message per recipient — 1,024 messages for a single group post. At a group posting rate of 10 messages per second across 500M groups, that is 5.12 billion Kafka messages per second from group fan-out alone. This is clearly untenable.
+The naive implementation publishes one Kafka message per recipient — 1,024 messages for a single group post. If one in ten of the 1.16M messages per second went to a group this size, that would be 116,000 × 1,024, or about 119 million Kafka messages per second from group fan-out alone. This is clearly untenable.
 
-The correct design separates the fan-out into two stages with a group-level Kafka message as the unit of routing, not per-recipient messages. Stage 1: the Chat Server publishes a single message to the `group-messages` Kafka topic with payload `{group_id, sender_id, encrypted_blobs: {userId: ciphertext, ...}, msg_id}`. The key is `group_id`, so all messages for a group land in the same partition in order.
+The correct design separates the fan-out into two stages with a group-level Kafka message as the unit of routing, not per-recipient messages. Stage 1: the Chat Server publishes a single message to the `group-messages` Kafka topic with payload `{group_id, sender_id, ciphertext, msg_id}`. The key is `group_id`, so all messages for a group land in the same partition in order.
 
-Stage 2: a **Group Fan-out Service** consumes from `group-messages`. For each group message, it reads the member list from MySQL (or a Redis cache of the member list), looks up each member's current Chat Server from the WebSocket Registry, and batches deliveries: for all online members sharing the same Chat Server, it sends a single gRPC batch call to that server with N ciphertext blobs. For offline members, it does a Cassandra batch write — one `UNLOGGED BATCH` per Cassandra partition (per recipient) to amortize write overhead.
+Stage 2: a **Group Fan-out Service** consumes from `group-messages`. For each group message, it reads the member list from MySQL (or a Redis cache of the member list), looks up each member's current Chat Server from the WebSocket Registry, and batches deliveries: for all online members sharing the same Chat Server, it sends a single gRPC batch call to that server with the one ciphertext and the list of recipients. For offline members, it does a Cassandra batch write — one `UNLOGGED BATCH` per Cassandra partition (per recipient) to amortize write overhead.
 
 This reduces Kafka messages from O(N) per group post to O(1), and gRPC calls from O(N) to O(unique Chat Servers with online members) — typically O(1) to O(10) for most groups. The Cassandra write for 800 offline members can be parallelized across Cassandra partitions with async writes and a semaphore to cap concurrency at 200 parallel writes. The entire fan-out for a 1,024-member group with 800 offline members completes in under 200ms at p99 — well within the 1-second delivery SLA.
 

@@ -9,7 +9,7 @@ companyFlavors: ["Google Search", "Twitter", "Amazon", "LinkedIn", "YouTube"]
 prerequisites: []
 relatedQuestions: ["google-search", "yelp-nearby-places", "top-k-trending"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design a typeahead suggestion service that returns top-K search completions in < 50ms — covering trie sharding, prefix caching in Redis, personalization layer, and the data pipeline that keeps suggestions fresh from query logs."
 javaPackages: ["redis.clients:jedis:5.1.3", "org.springframework.boot:spring-boot-starter-webflux:3.3.0", "com.github.ben-manes.caffeine:caffeine:3.1.8"]
 ---
@@ -47,8 +47,8 @@ Eight questions to ask before drawing any boxes. The answers collapse a large de
 |---|---|---|
 | How many unique queries exist (what is the prefix space)? | 100M+ unique queries across all users | Determines whether a single-machine trie is feasible or whether Redis sharding is necessary |
 | How many suggestions should be returned per prefix (K)? | 5–10 is typical; 25 is a ceiling | Directly controls Redis value size and response payload |
-| Are suggestions language- or locale-specific? | Yes — English "pizza" vs Spanish "pizza" should have separate suggestion sets | Prefix keys must include locale: `suggest:en:{prefix}` |
-| Is personalization required? | Yes for logged-in users; anonymous users get global top-K | Adds a personal-layer Redis SET per user and a blend step on the serving path |
+| Are suggestions language- or locale-specific? | Yes — English "pizza" vs Spanish "pizza" should have separate suggestion sets | Prefix keys must include locale: `en:{prefix}`, not just `{prefix}` |
+| Is personalization required? | Yes for logged-in users; anonymous users get global top-K | Adds a personal-layer Redis List per user and a blend step on the serving path |
 | How often should suggestions update — real-time or hourly? | Hourly freshness is acceptable for most; trending queries need faster refresh | Drives pipeline complexity; real-time requires Flink; hourly allows Spark batch |
 | Must inappropriate content be filtered? | Yes — blocklist required | Adds a filter step; blocklist must propagate to all serving nodes quickly |
 | What is the search domain — web queries, product names, or usernames? | Each domain has different cardinality and ranking signals | Product name autocomplete can use sales rank; web query autocomplete uses global query frequency |
@@ -81,10 +81,10 @@ Concrete numbers to design toward:
 **Redis storage for precomputed prefix cache**
 
 $$
-100{,}000{,}000 \; \text{prefixes} \times 10 \; \text{suggestions/prefix} \times 20 \; \text{bytes/suggestion} = 20 \; \text{GB}
+100{,}000{,}000 \; \text{prefixes} \times 10 \; \text{suggestions/prefix} \times 40 \; \text{bytes/suggestion} = 40 \; \text{GB}
 $$
 
-A single Redis cluster with 32 GB memory covers the full prefix space with headroom. At $0.30/GB-hr on managed Redis, that is under $3/hr for the serving layer.
+The 40 bytes are one entry of the stored JSON, such as `{"text":"pizza near me","score":9823410}`. On top of these 40 GB, keys and Redis's own bookkeeping add about 100 bytes per prefix, another 10 GB. A single Redis cluster with 128 GB memory covers the full prefix space with headroom, including the second copy that exists for a short time during each rebuild (100 GB for both). At \$0.30/GB-hr on managed Redis, that is about \$38/hr for the serving layer.
 
 **Query log throughput**
 
@@ -139,14 +139,17 @@ The `GET /suggestions` is the hot path. It must be non-blocking end-to-end: the 
 
 ## Data model
 
-**Redis hash: prefix → suggestions**
+**Redis string: prefix → suggestions**
 
 ```
-Key:   suggest:{locale}:{prefix}
-       e.g. suggest:en:piz
+Key:   suggest:{build}:{locale}:{prefix}
+       e.g. suggest:4812:en:piz
 Type:  String (serialized JSON array)
 Value: [{"text":"pizza near me","score":9823410},{"text":"pizza dough recipe","score":7234100},...]
-TTL:   none (rebuilt hourly; old values replaced atomically)
+TTL:   none (rebuilt hourly; the old build is deleted after the switch)
+
+Key:   suggest:live:{locale}
+Value: the build number that is being served, e.g. 4812
 ```
 
 **Redis sorted set alternative for dynamic scoring**
@@ -157,7 +160,7 @@ Key:     szuggest:{locale}:{prefix}
 Type:    ZSET
 Members: suggestion text strings
 Score:   query frequency (higher = more popular)
-Access:  ZREVRANGE suggest:en:piz 0 9 → top 10 suggestions
+Access:  ZREVRANGE szuggest:en:piz 0 9 → top 10 suggestions
 ```
 
 The ZSET approach trades ~2× memory for flexibility: scores can be updated without rebuilding the full prefix cache. For most deployments the precomputed JSON string is simpler and more memory-efficient. Use ZSET when you need sub-hourly score updates without a full pipeline run.
@@ -193,7 +196,7 @@ CREATE TABLE query_frequency (
 CREATE INDEX ON query_frequency (locale, count DESC);
 ```
 
-**Personal history (Redis SET per user)**
+**Personal history (Redis List per user)**
 
 ```
 Key:   personal:{userId}
@@ -210,7 +213,7 @@ Using a Redis List (not SET) preserves insertion order so the most recent query 
 <Mermaid caption="Typeahead serving path (left) and suggestion refresh pipeline (right)" diagram={`graph LR
   User[User Typing] --> Client[Browser / App\\nDebounce 150ms]
   Client --> API[Suggest API\\nReactive Spring Boot]
-  API --> Redis[(Redis\\nsuggest:en:prefix → top-K)]
+  API --> Redis[(Redis\\nsuggest:build:en:prefix → top-K)]
   API --> Personal[Personal Layer\\npersonal:userId]
   Redis --> API
   Personal --> API
@@ -222,7 +225,7 @@ Using a Redis List (not SET) preserves insertion order so the most recent query 
   FreqDB --> TrieBuilder[Trie Builder\\nOffline Spark Job]
   TrieBuilder --> Redis`} />
 
-The architecture cleanly separates the serving path from the refresh pipeline. The serving path is entirely read-only: client debounces, API looks up Redis, blends personal layer, returns. The refresh pipeline is entirely async: Kafka buffers query logs, Spark aggregates hourly, the trie builder generates the full prefix cache, and the result is pushed to Redis atomically. No serving request ever blocks on a write, and no write ever disrupts the serving path.
+The architecture cleanly separates the serving path from the refresh pipeline. The serving path is entirely read-only: client debounces, API looks up Redis, blends personal layer, returns. The refresh pipeline is entirely async: Kafka buffers query logs, Spark aggregates hourly, the trie builder generates the full prefix cache, and the result goes live in Redis with a single write. No serving request ever blocks on a write, and no write ever disrupts the serving path.
 
 ## Deep dives
 
@@ -244,7 +247,7 @@ The rebuild pipeline has four stages, each designed to be fault-tolerant and ide
 
 **Stage 3 — Trie build and top-K extraction**: Another Spark job loads the frequency table, builds an in-memory trie, and runs a DFS. At each node, it maintains a min-heap of the top-K completions seen in the subtree. When it reaches a leaf (a full query term), it pushes `(query, frequency)` into the heap; if the heap exceeds K it pops the minimum. After the DFS, each internal node has the top-K completions for its prefix. This DFS runs in O(total_nodes × K) time — for 100M nodes and K=10, that is about 1B operations, which completes in under 10 minutes on a 16-core Spark executor.
 
-**Stage 4 — Atomic Redis update**: The Spark job writes to Redis using a pipeline of `SET suggest:{locale}:{prefix} {json_value}` commands, batched into groups of 1000 for network efficiency. Atomicity matters: if the job writes half the prefixes and then crashes, clients would see a mix of old and new suggestions for different prefixes. The pattern to avoid this is a two-phase write: write all new keys under a staging namespace (`suggest_next:en:{prefix}`), then execute a Lua script that renames all `suggest_next:*` keys to `suggest:*` atomically within a single Redis transaction. Since `RENAME` is O(1), the cutover is instantaneous.
+**Stage 4 — Atomic Redis update**: The Spark job writes to Redis using a pipeline of `SET suggest:{build}:{locale}:{prefix} {json_value}` commands, batched into groups of 1000 for network efficiency. Atomicity matters: if the job writes half the prefixes and then crashes, clients would see a mix of old and new suggestions for different prefixes. The build number in the key avoids this: a new build never touches the keys that are being served. When every key is written, the job sets one small key, `suggest:live:{locale}`, to the new build number. The API servers read that number every few seconds, so the cutover is a single write. A few minutes later the job deletes the old build in batches with `UNLINK`. If the job crashes halfway, the old build simply stays live. Renaming all keys in one Lua script would not work: a single `RENAME` is O(1), but 100M of them block Redis for well over a minute, and in a Redis cluster one script cannot touch keys in different hash slots.
 
 ### Personalization
 
@@ -273,14 +276,20 @@ import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.Jedis;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
 import java.util.List;
-import java.util.ArrayList;
+import java.util.stream.Stream;
 
 @Service
 public class AutocompleteService {
 
     private final JedisPool jedis;
     private final Cache<String, List<String>> l1Cache; // in-process for ultra-hot prefixes
+    private final ObjectMapper mapper = new ObjectMapper();
+    private volatile String live; // key start of the live build, "suggest:4812:en:"
 
     public AutocompleteService(JedisPool jedis) {
         this.jedis = jedis;
@@ -288,6 +297,14 @@ public class AutocompleteService {
             .maximumSize(10_000)       // top 10K prefixes in RAM
             .expireAfterWrite(java.time.Duration.ofSeconds(30))
             .build();
+        refreshBuild();
+    }
+
+    @Scheduled(fixedDelay = 5_000)
+    void refreshBuild() {
+        try (Jedis j = jedis.getResource()) {
+            live = "suggest:" + j.get("suggest:live:en") + ":en:";
+        }
     }
 
     public List<String> suggest(String prefix, String userId, int limit) {
@@ -299,12 +316,12 @@ public class AutocompleteService {
         if (cached != null) return blend(cached, getPersonal(userId, normalized), limit);
 
         try (Jedis j = jedis.getResource()) {
-            String raw = j.get("suggest:en:" + normalized);
+            String raw = j.get(live + normalized);
             if (raw == null) {
                 // Truncate to 10 chars and retry (handles very long prefixes)
                 String truncated = normalized.length() > 10
                     ? normalized.substring(0, 10) : normalized;
-                raw = j.get("suggest:en:" + truncated);
+                raw = j.get(live + truncated);
             }
             if (raw == null) return List.of();
             List<String> global = deserialize(raw);
@@ -324,24 +341,23 @@ public class AutocompleteService {
     }
 
     private List<String> blend(List<String> global, List<String> personal, int limit) {
-        var result = new ArrayList<>(personal);
-        global.stream()
-            .filter(g -> !personal.contains(g))
-            .limit(limit - personal.size())
-            .forEach(result::add);
-        return result;
+        return Stream.concat(personal.stream(), global.stream())
+            .distinct() // a personal match that is also global is shown once, on top
+            .limit(limit)
+            .toList();
     }
 
-    @SuppressWarnings("unchecked")
     private List<String> deserialize(String raw) {
-        // In production: use Jackson or Gson with proper type reference
-        return com.fasterxml.jackson.databind.ObjectMapper
-            .readValue(raw, new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {});
+        try {
+            return mapper.readTree(raw).findValuesAsText("text"); // [{"text":…,"score":…}, …]
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Broken suggestion list", e);
+        }
     }
 }
 ```
 
-The L1 Caffeine cache is the key production detail here. Redis at 1ms round-trip × 50M prefix lookups/sec would require 50K Redis connections — clearly infeasible. Caffeine's in-process cache handles the top 10K most-requested prefixes (which by Zipf's law account for the overwhelming majority of traffic) with sub-microsecond latency and zero network overhead. The 30-second TTL ensures that when the Redis cache is rebuilt hourly, the in-process cache catches up within 30 seconds rather than immediately — an acceptable staleness window given the 1-hour freshness requirement.
+The L1 Caffeine cache is the key production detail here. Redis at 1ms round-trip × 50M prefix lookups/sec would require 50K Redis connections — clearly infeasible. Caffeine's in-process cache handles the top 10K most-requested prefixes (which by Zipf's law account for the overwhelming majority of traffic) with sub-microsecond latency and zero network overhead. The 30-second TTL ensures that when the Redis cache is rebuilt hourly, the in-process cache catches up within about 35 seconds (up to 5 for the build number, 30 for a cached list) rather than immediately — an acceptable staleness window given the 1-hour freshness requirement.
 
 **Part B — Reactive Spring Boot controller**
 
@@ -377,7 +393,7 @@ public class SuggestionController {
 | Strategy | Latency | Freshness | Memory | Complexity |
 |---|---|---|---|---|
 | In-process trie (live serving) | < 1ms | Stale (redeploy to update) | High (1 GB+ per pod) | Medium |
-| Redis prefix cache (precomputed) | 1–5ms | Hourly refresh | Medium (20 GB cluster) | Low |
+| Redis prefix cache (precomputed) | 1–5ms | Hourly refresh | Medium (50 GB, twice that during a rebuild) | Low |
 | Elasticsearch prefix query | 10–30ms | Minutes | High | Low |
 | Database LIKE query | 100ms+ | Real-time | None | Very low |
 
@@ -405,7 +421,7 @@ Two client-side mechanisms eliminate this. First, debounce the API call: only fi
 
 The hourly batch pipeline is designed for steady-state freshness, not for viral events. The fix is a lightweight real-time override layer that sits alongside the batch system without replacing it.
 
-When a query crosses a frequency threshold (e.g., 100K occurrences in the past 5 minutes, detected by a Flink streaming job on the Kafka query-log topic), a "hot term" event is emitted to a separate hot-terms topic. A small hot-term injector service consumes this topic and directly writes the new suggestion into Redis for the relevant prefixes — no full trie rebuild required. It only updates the prefixes that the new query is a completion for: if the viral query is "covfefe news", it writes to `suggest:en:c`, `suggest:en:co`, `suggest:en:cov`, `suggest:en:covf`, and so on (up to 10 characters). That is at most 10 Redis `SET` operations per viral query, completing in under 50ms.
+When a query crosses a frequency threshold (e.g., 100K occurrences in the past 5 minutes, detected by a Flink streaming job on the Kafka query-log topic), a "hot term" event is emitted to a separate hot-terms topic. A small hot-term injector service consumes this topic and directly writes the new suggestion into Redis for the relevant prefixes — no full trie rebuild required. It only updates the prefixes that the new query is a completion for: if the viral query is "covfefe news", it writes to the lists for `c`, `co`, `cov`, `covf`, and so on (up to 10 characters) in the live build. That is at most 10 Redis `SET` operations per viral query, completing in under 50ms.
 
 The edge case is eviction: inserting the hot term may displace an existing top-K suggestion. The hot-term injector fetches the existing suggestion list for each prefix, appends the new term, re-sorts by combined score (using a pre-estimated count from the Flink job), and overwrites the Redis entry. The result is that viral queries surface in typeahead within 5–10 minutes of their spike, while the hourly batch rebuild continues to maintain long-term accuracy for the full prefix space.
 
@@ -413,13 +429,13 @@ The edge case is eviction: inserting the hot term may displace an existing top-K
 
 <Curveball question="You need to support typeahead in 50 languages. How do you structure your Redis key space and trie builder to handle character sets like Chinese, where prefix matching works very differently from English?">
 
-The Redis key space is straightforward: include the locale in every key — `suggest:{locale}:{prefix}` — and run one trie builder per locale. The Chinese case is where the interesting complexity lives.
+The Redis key space is straightforward: include the locale in every key — `suggest:{build}:{locale}:{prefix}` — and run one trie builder per locale. The Chinese case is where the interesting complexity lives.
 
 In alphabetic languages (English, Spanish, French), prefix matching is character-by-character and the trie branching factor is small (26 for ASCII, ~100 for extended Latin). In Chinese, users type using a romanized input method editor (Pinyin) and see character suggestions. The "prefix" the user types is Pinyin — "pizza" in Chinese is typed as "bishasheng" — but the stored query might be the Chinese characters "比萨饼" or the Pinyin romanization or both. This means you need two separate trie structures per Chinese locale: one keyed on Pinyin prefixes (for type-to-suggest), and one on Chinese character prefixes (for copy-paste scenarios). The suggestion display value is always the final Chinese character form.
 
 For languages written in non-Latin scripts (Arabic, Devanagari, Thai), the same principle applies: normalize the query to a canonical Unicode form (NFC) before ingesting into the frequency table, and build the prefix cache in the native script. Prefix matching in Arabic works right-to-left at the word level but the data structure is still a left-to-right character trie over the UTF-8 byte sequence — the trie does not need to understand language semantics, only byte sequences.
 
-The operational cost of 50 locales is roughly linear: 50 frequency tables, 50 trie builders (parallelized in Spark), and 50 × 20 GB = 1 TB of Redis storage if all locales are similarly sized. In practice, 5–6 major locales (en, zh, es, ar, pt, fr) account for 80% of query volume; smaller locales get much smaller frequency tables and correspondingly smaller Redis footprints.
+The operational cost of 50 locales is roughly linear: 50 frequency tables, 50 trie builders (parallelized in Spark), and 50 × 50 GB = 2.5 TB of Redis storage if all locales are similarly sized. In practice, 5–6 major locales (en, zh, es, ar, pt, fr) account for 80% of query volume; smaller locales get much smaller frequency tables and correspondingly smaller Redis footprints.
 
 </Curveball>
 

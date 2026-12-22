@@ -1,10 +1,10 @@
 {
   "one": "Kafka remembers every event. Flink counts them by the time they happened, and saves its memory every 30 seconds.",
   "load": { "n": 1000000, "unit": "events a second" },
-  "numbers": [["1M", "events a second"], ["7-day", "history of events in Kafka, ready to replay"], ["10 million", "keys, each with its own running count"], ["1–2%", "of the state changes between two saves"]],
+  "numbers": [["1M", "events a second"], ["30 days", "of history to replay, 7 of them on brokers"], ["10 million", "keys, each with its own running count"], ["1–2%", "of the state changes between two saves"]],
   "nodes": {
     "prod": { "t": "Apps and sensors", "sub": "send events", "k": "people", "at": [0, 1], "what": "Phones, web apps and devices. Some are offline for a while, so their events can arrive late." },
-    "queue": { "t": "Kafka", "sub": "keeps events for 7 days", "k": "queue", "cap": 4, "at": [1, 1], "what": "A long log of events in order. It can be read again from any point, which makes recovery possible." },
+    "queue": { "t": "Kafka", "sub": "7 days here, 30 with S3", "k": "queue", "cap": 4, "at": [1, 1], "what": "A long log of events in order. It can be read again from any point, which makes recovery possible." },
     "src": { "t": "Source tasks", "sub": "one per Kafka partition", "k": "worker", "at": [2, 1], "what": "Read the events, look at the time inside them, and pass each key to the task that owns it." },
     "win": { "t": "Window tasks", "sub": "count per minute", "k": "worker", "at": [3, 1], "cap": 3.5, "what": "Group endless events into windows of time. All events of one key go to the same task." },
     "state": { "t": "RocksDB state", "sub": "on the local SSD", "k": "db", "at": [3, 0], "cap": 4, "what": "What Flink remembers for each key. It sits next to the task, so no network is needed to update a count." },
@@ -43,7 +43,7 @@
     "queue": "When Flink is too slow, unread events wait here. Results come later, but they stay correct and nothing is lost.",
     "win": "Group by arrival time instead, and a phone that was offline for 10 minutes puts its events into the wrong window.",
     "s3": "Uploading all of 1TB each time would take 10–20 minutes, far longer than the 30 seconds between two saves.",
-    "sink": "If the job crashes before the commit, the open transaction is rolled back. That is how each result is written exactly once.",
+    "sink": "If the job crashes before a checkpoint is complete, its transaction is dropped and the events are read again. That is how each result is written exactly once.",
     "state": "Memory alone ends at about 4–8GB per task. On a local SSD the state can grow to terabytes."
   }
 }

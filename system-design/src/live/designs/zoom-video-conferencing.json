@@ -1,7 +1,7 @@
 {
   "one": "Everyone sends video once, to a server that passes it on without converting it. That keeps large calls quick and affordable.",
-  "load": { "n": 167000, "unit": "people joining a second" },
-  "numbers": [["10 million", "people in calls at the same time"], ["150 ms", "for your voice to arrive"], ["500", "people one SFU server can carry"], ["2.25 Mbps", "upload for three sizes of your video"]],
+  "load": { "n": 67000, "unit": "people joining a second" },
+  "numbers": [["20 million", "people in calls at the same time"], ["150 ms", "for your voice to arrive"], ["500", "people one SFU server can carry"], ["2.25 Mbps", "upload for three sizes of your video"]],
   "nodes": {
     "you": { "t": "Your Zoom app", "sub": "camera and microphone", "k": "people", "at": [0, 1], "what": "Sends your picture in three sizes at once, so nobody has to convert it later." },
     "lb": { "t": "Load balancer", "sub": "keeps you on one server", "k": "door", "at": [1, 0], "what": "Sends each app to a signaling server and keeps it there while it stays connected." },
@@ -25,7 +25,7 @@
     { "name": "Join a meeting", "share": 32, "steps": [
       ["you", "lb", "You click the meeting link."],
       ["lb", "sig", "The app opens a connection to a signaling server and says what it can send and receive."],
-      ["sig", "redis", "Redis knows on which SFU this meeting runs. Everyone in the meeting must meet on the same one."],
+      ["sig", "redis", "Redis knows on which SFU this meeting runs. Everyone who joins from the same region must meet on the same one."],
       ["sig", "sfu", "The signaling server introduces you to the SFU."],
       ["sig", "you", "Your app gets the SFU's address."],
       ["you", "sfu", "From now on, sound and video go straight there. The signaling server is out of the way."]

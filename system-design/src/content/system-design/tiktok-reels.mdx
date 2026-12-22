@@ -9,7 +9,7 @@ companyFlavors: ["TikTok", "Instagram Reels", "YouTube Shorts", "Snapchat Spotli
 prerequisites: ["youtube-design", "instagram", "cdn-design"]
 relatedQuestions: ["youtube-design", "instagram", "netflix"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design TikTok's short-form video platform: upload pipeline, the For You Page recommendation engine that drives 70% of watch time, cold-start for new creators, edge-cached pre-loading for instant playback, and content moderation at 100M videos per day."
 javaPackages:
   - "software.amazon.awssdk:s3:2.25.0"
@@ -39,7 +39,7 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 
 ## The scale of the problem
 
-TikTok crossed 1 billion daily active users faster than any platform before it. At that scale, 100 million videos are uploaded every day, and at US peak hours approximately 30 million streams are happening concurrently. These numbers are not just large — they are architecturally decisive. A platform at Instagram's scale can still afford to build the feed around the social graph: users follow accounts, posts fan out to follower feeds, and ranking is a refinement on top of that socially curated candidate set. TikTok eliminated that premise entirely. The For You Page has no mandatory social component. A brand-new user with zero follows and zero followers can open the app and immediately receive a personalized feed, and a creator with zero followers can upload a video and go globally viral within 24 hours. This is not a product feature layered on top of a conventional social architecture — it is a fundamentally different system design in which the recommendation engine replaces the social graph as the primary content routing mechanism.
+In September 2021, TikTok announced that more than 1 billion people used it every month. This design plans for 1 billion every day. At that scale, 100 million videos are uploaded every day, and at US peak hours approximately 30 million streams are happening concurrently. These numbers are not just large — they are architecturally decisive. A platform at Instagram's scale can still afford to build the feed around the social graph: users follow accounts, posts fan out to follower feeds, and ranking is a refinement on top of that socially curated candidate set. TikTok eliminated that premise entirely. The For You Page has no mandatory social component. A brand-new user with zero follows and zero followers can open the app and immediately receive a personalized feed, and a creator with zero followers can upload a video and go globally viral within 24 hours. This is not a product feature layered on top of a conventional social architecture — it is a fundamentally different system design in which the recommendation engine replaces the social graph as the primary content routing mechanism.
 
 The architectural implications are significant. Without a social graph to generate candidates, the FYP must derive every candidate from content embeddings and behavioral signals alone. This requires a two-tower recommendation model — one tower for users, one for videos — both producing 128-dimensional embedding vectors in a shared latent space, with approximate nearest-neighbor search bridging the two. The model must be retrained frequently enough to capture rapidly shifting trends (sounds, dances, challenges) without requiring a full batch retrain on every interaction. Online learning with a 4-hour batch cycle is the practical operating point.
 
@@ -58,12 +58,12 @@ Lock down these eight questions in the first five minutes. Each one gates a majo
 | Live streaming in scope? | Out of scope — treat live as a separate product with its own WebRTC/RTMP pipeline | Live streaming has fundamentally different latency requirements (sub-2s vs sub-300ms for first frame) and cannot share the same transcoding pipeline |
 | Duet and Stitch features? | Yes — Duet records a side-by-side video referencing a source video; Stitch clips up to 5 seconds from a source video | Both require the system to store a `source_video_id` reference on the derivative video and enforce permissions (creators can disable duet/stitch per video) |
 | Geographic content restrictions? | Yes — per-region content policies apply (certain content visible in some countries, blocked in others) | CDN edge PoPs must apply geo-filtering rules per video; the FYP recommendation pipeline must exclude geo-blocked videos from candidates for users in restricted regions |
-| Comments in scope? | Yes, basic — nested replies out of scope for this interview | Adds a comments table with `video_id`, `user_id`, `body`, `created_at`; no threaded reply tree required |
+| Comments in scope? | Yes, basic — nested replies out of scope for this interview | Needs a comments table with `video_id`, `user_id`, `body`, `created_at` (not shown in the data model below); no threaded reply tree required |
 
 ## Functional requirements
 
 - Users can upload videos up to 10 minutes long; uploads are chunked directly to S3 via pre-signed multipart URLs so the API servers never handle raw video bytes.
-- Every uploaded video is processed asynchronously: transcoded to multiple quality variants (360p, 540p, 720p, 1080p), thumbnail extracted at 3 representative frames, and assessed by a multi-modal content moderation classifier before the video goes live.
+- Every uploaded video is processed asynchronously: transcoded to five quality variants (240p, 360p, 540p, 720p, 1080p), thumbnail extracted at 3 representative frames, and assessed by a multi-modal content moderation classifier before the video goes live.
 - Each user receives a personalized For You Page feed that sources candidates from content embeddings — no social follows required; the FYP is the primary discovery surface.
 - Users can swipe vertically through the FYP feed with sub-300ms first-frame latency; the client pre-fetches the next 3 videos while the current video is playing.
 - Users can like, comment, share, and follow creators; all interaction events are published to Kafka and consumed by both the signal store (for recommendation model features) and the engagement counters.
@@ -91,7 +91,7 @@ Raw video average size is 50 MB. Transcoded to 5 quality variants averages 15 MB
 
 $$50\text{ MB} \times 100\text{M} \times 365 = 1.83 \text{ EB/year (raw)}$$
 
-$$15\text{ MB} \times 5 \times 100\text{M} \times 365 = 27.4 \text{ PB/year (transcoded variants)}$$
+$$15\text{ MB} \times 5 \times 100\text{M} \times 365 = 2.74 \text{ EB/year (transcoded variants)}$$
 
 Raw video can be deleted 30 days after transcoding is confirmed, keeping the live storage footprint closer to the transcoded figure plus a 30-day raw buffer (~150 PB raw backlog).
 
@@ -208,7 +208,7 @@ GET /api/v1/search?q={query}&type={video|user|sound|hashtag}&cursor={cursor}
 
 ## Data model
 
-**videos table — Cassandra, partition key = video_id**
+**videos and video_counters tables — Cassandra, partition key = video_id**
 
 ```sql
 CREATE TABLE videos (
@@ -222,9 +222,6 @@ CREATE TABLE videos (
   status          text,          -- processing | active | under_review | removed
   s3_keys         map<text, text>,  -- quality -> s3_key e.g. "720p" -> "videos/2025/vid_xyz_720p.m3u8"
   thumbnail_keys  list<text>,    -- 3 frames
-  view_count      counter,
-  like_count      counter,
-  share_count     counter,
   geo_restrictions list<text>,   -- ISO country codes where video is blocked
   allow_duet      boolean,
   allow_stitch    boolean,
@@ -232,9 +229,18 @@ CREATE TABLE videos (
   created_at      timestamp,
   PRIMARY KEY (video_id)
 );
+
+CREATE TABLE video_counters (
+  video_id        bigint,
+  view_count      counter,
+  like_count      counter,
+  comment_count   counter,
+  share_count     counter,
+  PRIMARY KEY (video_id)
+);
 ```
 
-Cassandra is chosen for videos because the access pattern is almost entirely point reads by `video_id` — the FYP service resolves a batch of video IDs from the cache into metadata, not a range scan. Counter columns handle high-frequency view/like increments without read-before-write.
+Cassandra is chosen for videos because the access pattern is almost entirely point reads by `video_id` — the FYP service resolves a batch of video IDs from the cache into metadata, not a range scan. Counter columns handle high-frequency view/like increments without the client reading the old value first. They have a table of their own because Cassandra does not allow counters and regular columns in the same table.
 
 **video_interactions — Kafka to data warehouse**
 

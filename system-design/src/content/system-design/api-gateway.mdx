@@ -9,7 +9,7 @@ companyFlavors: ["Kong", "AWS API Gateway", "Istio", "Envoy", "Linkerd", "Netfli
 prerequisites: ["distributed-rate-limiter"]
 relatedQuestions: ["distributed-rate-limiter", "cdn-design", "metrics-monitoring"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design the API Gateway and service mesh layer that handles cross-cutting concerns — rate limiting, authentication, mTLS, traffic shifting for canary deploys, circuit breaking, and retry budgets — so individual microservices don't need to implement these themselves."
 javaPackages: ["org.springframework.cloud:spring-cloud-gateway:4.1.4", "io.github.resilience4j:resilience4j-spring-boot3:2.2.0", "org.springframework.boot:spring-boot-starter-webflux:3.3.0"]
 ---
@@ -27,7 +27,7 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 
 <Tldr>
 - **API Gateway = north-south traffic** (client → services). **Service Mesh = east-west traffic** (service → service). They solve different problems; production systems need both.
-- **Retry budgets, not retry counts**: if 20% of requests are failing and every client retries 3×, you generate 3× traffic — making the outage worse. Budget = max 10% of total RPS can be retries.
+- **Retry budgets, not retry counts**: if 20% of requests are failing and every client retries 3×, you generate up to 1.6× traffic — making the outage worse. Budget = max 10% of total RPS can be retries.
 - **Circuit breaker states**: Closed → Open (after threshold failures) → Half-Open (probe with 1 request) → Closed (if probe succeeds). Never implement retries without a circuit breaker.
 - **mTLS in service mesh**: sidecar proxy (Envoy/Linkerd) handles TLS handshake automatically — services don't need TLS code. Zero-trust: every service call is authenticated and encrypted.
 - **Traffic shifting for canary**: route 5% of traffic by header, user cohort, or random to the new version. Shift gradually (5% → 20% → 50% → 100%) with automatic rollback on error rate increase.
@@ -98,7 +98,7 @@ $$
 \text{checks/sec} = \underbrace{10^8}_{\text{API keys}} \times \underbrace{10}_{\text{req/s budget each}} = 10^9 \text{ checks/sec (theoretical)}
 $$
 
-In practice, active keys at any moment are 0.01% of total: $10^8 \times 10^{-4} = 10^4$ active keys. At 10 req/s each: $10^5$ Redis ops/sec per shard. A single Redis node handles $\sim 500\text{ K ops/sec}$, so 1 shard is sufficient for this load; horizontal sharding is a capacity choice, not a mandatory architecture.
+In practice, active keys at any moment are 0.1% of total: $10^8 \times 10^{-3} = 10^5$ active keys. At 10 req/s each: $10^6$ Redis ops/sec in total, one check for each of the 1 M req/sec. A single Redis node handles $\sim 500\text{ K ops/sec}$, so 2 shards would run at their limit; plan at least 3, sharded by API key.
 
 **Sidecar resource budget**
 
@@ -288,6 +288,7 @@ Two routing strategies are used in practice, and they serve different purposes. 
 ```java
 package dev.pushkar.gateway;
 
+import org.springframework.cloud.gateway.filter.ratelimit.RedisRateLimiter;
 import org.springframework.cloud.gateway.route.RouteLocator;
 import org.springframework.cloud.gateway.route.builder.RouteLocatorBuilder;
 import org.springframework.context.annotation.Bean;
@@ -300,6 +301,11 @@ import java.time.Duration;
 public class GatewayConfig {
 
     @Bean
+    public RedisRateLimiter redisRateLimiter() {
+        return new RedisRateLimiter(10, 20); // 10 requests a second per API key, bursts up to 20
+    }
+
+    @Bean
     public RouteLocator routes(RouteLocatorBuilder builder) {
         return builder.routes()
             .route("payments-route", r -> r
@@ -309,7 +315,7 @@ public class GatewayConfig {
                     .addRequestHeader("X-Gateway", "spring-cloud-gateway")
                     .requestRateLimiter(rl -> rl
                         .setRateLimiter(redisRateLimiter())
-                        .setKeyResolver(exchange -> Mono.just(
+                        .setKeyResolver(exchange -> Mono.justOrEmpty( // no key: 403
                             exchange.getRequest().getHeaders()
                                 .getFirst("X-API-Key"))))
                     .circuitBreaker(cb -> cb
@@ -329,7 +335,7 @@ public class GatewayConfig {
 }
 ```
 
-Spring Cloud Gateway runs on WebFlux (non-blocking Netty), which is important: a blocking gateway negates most of the latency benefits you're trying to achieve. The `requestRateLimiter` filter integrates with Redis via Reactive Redis — the rate check is a non-blocking EVALSHA call to a Lua script. The `circuitBreaker` filter delegates to Resilience4j. The `retry` filter on the orders route uses exponential backoff (`setBackoff(initialInterval, maxInterval, multiplier, firstBackoffDisabled)`) — `false` for `firstBackoffDisabled` means the first retry is immediate; subsequent retries back off. Always cap `setRetries` at 2-3 and pair it with a circuit breaker, or you defeat the retry budget model.
+Spring Cloud Gateway runs on WebFlux (non-blocking Netty), which is important: a blocking gateway negates most of the latency benefits you're trying to achieve. The `requestRateLimiter` filter integrates with Redis via Reactive Redis — the rate check is a non-blocking EVALSHA call to a Lua script. The `circuitBreaker` filter delegates to Resilience4j. The `retry` filter on the orders route uses exponential backoff (`setBackoff(firstBackoff, maxBackoff, factor, basedOnPreviousValue)`): the first retry waits 100 ms, the second 200 ms, and no wait is longer than 1 second. `false` for `basedOnPreviousValue` means each wait is calculated from the first one and the retry number, not from the wait before it. Always cap `setRetries` at 2-3 and pair it with a circuit breaker, or you defeat the retry budget model.
 
 ### Resilience4j circuit breaker for service-to-service calls
 
@@ -367,12 +373,11 @@ public class InventoryClient {
     }
 
     public Mono<InventoryStatus> checkStock(String productId) {
-        return Mono.fromCallable(() -> productId)
-            .transformDeferred(CircuitBreakerOperator.of(cb))
-            .flatMap(id -> webClient.get()
-                .uri("/inventory/{id}", id)
-                .retrieve()
-                .bodyToMono(InventoryStatus.class))
+        return webClient.get()
+            .uri("/inventory/{id}", productId)
+            .retrieve()
+            .bodyToMono(InventoryStatus.class)
+            .transformDeferred(CircuitBreakerOperator.of(cb)) // wraps the HTTP call itself
             .onErrorReturn(CallNotPermittedException.class,
                 InventoryStatus.unknown()); // fallback when circuit is open
     }
@@ -422,7 +427,7 @@ The `slowCallRateThreshold` is the setting most engineers miss. A circuit breake
 />
 
 <Pitfall title="Retry amplification — the 3×3 multiplier">
-If Service A retries failed calls to Service B 3×, and Service B also retries failed calls to Service C 3×, a 1% failure at Service C generates 9× the traffic at Service C (3 × 3 = 9). At 10% failure rate with three-tier deep retry stacks, you can generate 27× amplification. This is how a minor database hiccup becomes a full system outage: every layer is helpfully retrying, collectively overwhelming the struggling dependency.
+If Service A tries every call to Service B up to 3 times, and Service B also tries every call to Service C up to 3 times, a full outage of Service C generates 9× the traffic at Service C (3 × 3 = 9). With retries on three levels it is 27×. This is how a minor database hiccup becomes a full system outage: every layer is helpfully retrying, collectively overwhelming the struggling dependency.
 
 The fix has two parts. First, use **retry budgets**: define that retries may consume at most 10% of outgoing RPS per service. Once the budget is exhausted, return the error immediately without retrying. Second, use **idempotency keys** on mutating operations so that retries don't cause duplicate side effects (double charges, duplicate orders). A retry budget without idempotency just means you get fewer duplicates; idempotency without a retry budget means you still amplify load but at least you don't corrupt data.
 </Pitfall>

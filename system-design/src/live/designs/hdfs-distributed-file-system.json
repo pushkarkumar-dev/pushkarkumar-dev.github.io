@@ -1,7 +1,7 @@
 {
   "one": "One machine knows where everything is, and many machines hold the data. Every block has three copies on two racks.",
   "load": { "n": 33333, "unit": "NameNode calls a second" },
-  "numbers": [["128 MB", "in one block"], ["3×", "copies of every block"], ["200 GB", "of memory to know 1 billion files"], ["30 seconds", "at most until the standby takes over"]],
+  "numbers": [["128 MB", "in one block"], ["3×", "copies of every block"], ["250 GB", "of memory to know 1 billion files"], ["30 seconds", "at most until the standby takes over"]],
   "nodes": {
     "client": { "t": "HDFS client", "sub": "a Spark job", "k": "people", "at": [0, 2], "what": "Reads and writes huge files from start to end. It never changes bytes in the middle." },
     "nn": { "t": "Active NameNode", "sub": "the map of all files", "k": "clock", "at": [1, 1], "cap": 3.5, "spare": "The standby NameNode takes over in under 30 seconds. It has followed the same log all along.", "what": "Knows every file and where its blocks are, all in memory. File data never passes through it." },
@@ -37,7 +37,7 @@
     ] }
   ],
   "breaks": {
-    "nn": "Each file costs about 200 bytes of its memory, big or small. Millions of tiny files fill it long before the disks are full.",
+    "nn": "Each file costs at least 250 bytes of its memory, however small it is. Millions of tiny files fill it long before the disks are full.",
     "sb": "Do not mix it up with the old Secondary NameNode. That one only tidies the log and cannot take over.",
     "jn": "A client hears 'ok' only after 2 of 3 have the change. That is why a crash of the NameNode loses no write.",
     "dn1": "After 10 minutes without a heartbeat it counts as dead, and the NameNode has its blocks copied to healthy nodes.",

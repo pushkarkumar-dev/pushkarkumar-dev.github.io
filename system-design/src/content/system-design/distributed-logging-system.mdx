@@ -9,7 +9,7 @@ companyFlavors: ["Elastic (ELK Stack)", "Datadog", "Splunk", "Grafana Loki", "AW
 prerequisites: []
 relatedQuestions: ["metrics-monitoring", "distributed-job-scheduler", "api-gateway"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design a logging pipeline that ingests billions of structured log lines per day, supports full-text search with sub-second latency, and implements hot/warm/cold tiering to control storage costs — covering sampling strategies, schema design, and query performance."
 javaPackages: ["org.springframework.boot:spring-boot-starter-actuator:3.3.0", "net.logstash.logback:logstash-logback-encoder:7.4", "org.springframework.kafka:spring-kafka:3.2.0", "co.elastic.clients:elasticsearch-java:8.13.0"]
 ---
@@ -48,7 +48,7 @@ Before designing anything, pin down these eight dimensions. Each answer gates a 
 | Question | Ideal answer to extract | Why it matters |
 |---|---|---|
 | What is the log volume per day in bytes and events? | "10 TB/day, roughly 5 billion events" | Determines Kafka partition count, Elasticsearch shard size, and storage tier budgets |
-| What is the required retention period? | "30 days hot, 1 year archive" | Drives the ILM policy and determines whether you need S3 cold storage |
+| What is the required retention period? | "30 days searchable, 1 year archive" | Drives the ILM policy and determines whether you need S3 cold storage |
 | What are the primary query patterns? | "Full-text search, field filtering by service/level/traceId, trace correlation" | Decides whether Elasticsearch (full-text), Loki (label-only), or ClickHouse (columnar) wins |
 | Do we need real-time alerting on log patterns? | "Yes — ERROR rate spike should page on-call within 60 seconds" | Requires a streaming processor (Flink, Kafka Streams) on the Kafka topic, not just index queries |
 | Is this multi-tenant — different teams or customers? | "Multi-team internally; index-level RBAC per team" | Affects index naming strategy and Elasticsearch role mapping |
@@ -70,13 +70,13 @@ Before designing anything, pin down these eight dimensions. Each answer gates a 
 - **Ingestion throughput**: sustain 10 TB/day raw log volume (~116 MB/sec) with the ability to absorb 10× bursts for up to 10 minutes via Kafka buffering
 - **Search latency**: p99 < 1 second for queries against the last 24 hours of data; p99 < 10 seconds for queries spanning 30 days
 - **Delivery guarantee**: 99.9% log delivery under normal conditions; tolerate up to 0.1% loss during extreme sustained bursts (this is a logging system, not a financial ledger)
-- **Hot retention**: 30 days fully indexed and searchable in Elasticsearch
+- **Search retention**: at least 30 days fully indexed and searchable in Elasticsearch (hot plus warm tier)
 - **Archive retention**: 1 year in object storage (S3/GCS), queryable via Athena/BigQuery on demand
 - **Availability**: logging pipeline failure must be non-blocking to application services — the logging agent must never stall the application thread
 
 ## Capacity estimation
 
-<Capacity title="Back-of-envelope: 10 TB/day raw logs, 30-day hot tier, 1-year archive">
+<Capacity title="Back-of-envelope: 10 TB/day raw logs, 7-day hot tier, 1-year archive">
 
 **Ingestion rate**
 
@@ -183,7 +183,7 @@ POST /alerts
 
 **Elasticsearch index strategy** — daily rolling indices named `logs-YYYY-MM-DD`. This pattern enables three things: (1) time-range queries route to a small number of indices rather than scanning everything, (2) retention enforcement is a single `DELETE /logs-2026-04-06` API call with no document-level deletion, (3) ILM transitions happen at index granularity, not document granularity.
 
-**Elasticsearch field mapping** — explicit mapping is mandatory; dynamic mapping on a high-cardinality field will silently create a `text` field with an inverted index that balloons heap usage:
+**Elasticsearch field mapping** — explicit mapping is mandatory; dynamic mapping will silently turn every new string field into a `text` field plus a `keyword` copy, so each value is indexed twice:
 
 ```json
 {
@@ -193,7 +193,7 @@ POST /alerts
       "level":       { "type": "keyword" },
       "service":     { "type": "keyword" },
       "host":        { "type": "keyword" },
-      "traceId":     { "type": "keyword" },
+      "traceId":     { "type": "keyword", "doc_values": false },
       "spanId":      { "type": "keyword" },
       "userId":      { "type": "keyword" },
       "message":     { "type": "text", "analyzer": "standard" },
@@ -211,8 +211,8 @@ The `extra` field uses Elasticsearch's `flattened` type — it indexes all leaf 
 
 | Phase | Trigger | Node tier | Replicas | Segment state | Storage |
 |---|---|---|---|---|---|
-| Hot | On creation | SSD data nodes | 1 (primary + 1) | Normal | NVMe SSD |
-| Warm | 7 days old OR primary shard > 50 GB | HDD warm nodes | 0 replicas | Force-merged to 1 segment | Spinning HDD |
+| Hot | On creation | SSD data nodes | 2 (primary + 2) | Normal | NVMe SSD |
+| Warm | 7 days after rollover | HDD warm nodes | 1 (primary + 1) | Force-merged to 1 segment | Spinning HDD |
 | Cold (frozen) | 90 days old | No local copies | 0 replicas | Loaded from snapshot | S3 via searchable snapshot |
 | Delete | 365 days old | — | — | Index deleted | — |
 
@@ -234,7 +234,7 @@ The `extra` field uses Elasticsearch's `flattened` type — it indexes all leaf 
 
 **Logstash / Vector ingestors** are stateless consumers that read from Kafka, run the PII scrubbing pipeline, enrich events with Kubernetes metadata (namespace, pod name, node), and bulk-write to Elasticsearch using the `_bulk` API with batches of 5,000 documents. Vector (Rust-based) is preferred over Logstash for new deployments — 3× lower CPU at equivalent throughput and no JVM heap tuning.
 
-**Elasticsearch cluster** runs three tiers of data nodes: hot (NVMe SSD, 8 primary shards per daily index, sized to keep each shard under 50 GB), warm (HDD, ILM migrates indices automatically), and frozen (searchable snapshots backed by S3 — no local storage, reads hydrate from S3 on demand). A separate coordinating node tier handles query fan-out without competing with data node resources.
+**Elasticsearch cluster** runs three tiers of data nodes: hot (NVMe SSD, about 250 primary shards per daily index: 10 TB of logs plus 20% index overhead is 12 TB, so each shard stays just under 50 GB), warm (HDD, ILM migrates indices automatically), and frozen (searchable snapshots backed by S3 — no local storage, reads hydrate from S3 on demand). A separate coordinating node tier handles query fan-out without competing with data node resources.
 
 **Stream processor** (Kafka Streams or Flink) consumes the same `log-events` topic in parallel and evaluates alert rules. It maintains sliding window counts per `(service, level)` and fires notifications when thresholds are crossed. This path has sub-10-second latency from log emission to alert, independent of Elasticsearch indexing lag.
 
@@ -259,13 +259,13 @@ The unstructured line requires a regex at query time to extract `userId` — and
 
 **MDC (Mapped Diagnostic Context)** is the mechanism in Java for propagating request context — `traceId`, `userId`, `orderId` — through all log lines in a request without passing them as method arguments. SLF4J's `MDC` is a thread-local map that logback-logstash-encoder serializes as top-level JSON fields automatically. Set it in an `OncePerRequestFilter` at the entry point of every request, and clear it in a `finally` block.
 
-**Field cardinality governs cost.** Every unique value of a `keyword` field adds an entry to Elasticsearch's term dictionary. Fields like `traceId` and `requestId` — with billions of unique values — are appropriate as `keyword` only if you actually search for specific values. If you only need them for correlation (fetch by exact ID), they are fine. If you try to run aggregations (e.g., `terms` aggregation on `traceId`), you will immediately OOM the coordinating node. Forbid aggregations on high-cardinality fields via index aliases that set `"aggregate_metric_only": true` on those fields.
+**Field cardinality governs cost.** Every unique value of a `keyword` field adds an entry to Elasticsearch's term dictionary. Fields like `traceId` and `requestId` — with billions of unique values — are appropriate as `keyword` only if you actually search for specific values. If you only need them for correlation (fetch by exact ID), they are fine. If you try to run aggregations (e.g., `terms` aggregation on `traceId`), you will immediately OOM the coordinating node. Forbid aggregations on such fields by setting `"doc_values": false` in the mapping, as on `traceId` above: an exact-match search still works, because it uses the inverted index, but Elasticsearch rejects an aggregation on the field with an error.
 
 ### Sampling strategies
 
 At 58,000 events per second, even a 2× amplification event (a chatty error loop) doubles your ingestion cost and risks overwhelming your Elasticsearch cluster. Sampling is the pressure relief valve — but the strategy determines whether it is useful or destructive.
 
-**Head-based sampling** makes the sampling decision at the start of a trace. A random number is drawn; if it falls below the sampling rate (say 1%), the trace is recorded. Simple to implement, but catastrophic for error visibility: a 1% sampling rate means 99% of error traces are discarded before you even know they are errors. During an incident where 0.1% of requests are failing, head-based sampling at 1% means you have a 10% chance of capturing any given error trace. You would be debugging a production incident blind.
+**Head-based sampling** makes the sampling decision at the start of a trace. A random number is drawn; if it falls below the sampling rate (say 1%), the trace is recorded. Simple to implement, but catastrophic for error visibility: a 1% sampling rate means 99% of error traces are discarded before you even know they are errors. During an incident where 0.1% of requests are failing, head-based sampling at 1% means you have a 1% chance of capturing any given error trace. You would be debugging a production incident blind.
 
 **Tail-based sampling** defers the decision until the trace is complete. A trace buffer in the OpenTelemetry Collector holds all spans for every in-flight trace for up to 30 seconds. When the root span completes, a sampling processor evaluates the completed trace: if any span has an error status or if the total trace duration exceeds a latency threshold (e.g., p99 of 2 seconds), keep 100% of it. Otherwise, apply a 1% random sample to successful, fast traces. This gives you complete visibility into errors at the cost of a 30-second buffering delay and the memory required to hold in-flight traces.
 
@@ -292,7 +292,7 @@ processors:
 
 ### Hot/warm/cold tiering
 
-The economics of tiering are stark. NVMe SSD in AWS (`io2`) costs roughly $0.125/GB-month. `gp3` SSD is $0.08/GB-month. HDD (`st1`) is $0.045/GB-month. S3 Standard is $0.023/GB-month. S3 Glacier Instant Retrieval is $0.004/GB-month. Keeping all 1-year logs on SSD would cost 30× what tiered storage costs.
+The economics of tiering are stark. NVMe SSD in AWS (`io2`) costs roughly \$0.125/GB-month. `gp3` SSD is \$0.08/GB-month. HDD (`st1`) is \$0.045/GB-month. S3 Standard is \$0.023/GB-month. S3 Glacier Instant Retrieval is $0.004/GB-month. Keeping all 1-year logs on SSD would cost 30× what tiered storage costs.
 
 Elasticsearch ILM automates the transitions. The critical implementation details:
 
@@ -322,7 +322,7 @@ The scrubbing pipeline runs as a Logstash/Vector filter stage with three layers:
 
 ### Structured logging with Logback and Logstash encoder
 
-The `logstash-logback-encoder` library replaces Logback's default text encoder with a JSON encoder that serializes every MDC field as a top-level JSON key. The result is machine-parseable JSON on stdout, which FluentBit tails and ships to Kafka without any regex parsing.
+The `logstash-logback-encoder` library replaces Logback's default text encoder with a JSON encoder that serializes every MDC field as a top-level JSON key. Values for a single line are passed as `kv(...)` arguments, which the `<arguments>` provider below writes into `extra`; a plain `Map` argument would be dropped without a warning. The result is machine-parseable JSON on stdout, which FluentBit tails and ships to Kafka without any regex parsing.
 
 ```java
 package dev.pushkar.logging;
@@ -332,7 +332,7 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 
 import org.springframework.stereotype.Service;
-import java.util.Map;
+import static net.logstash.logback.argument.StructuredArguments.kv;
 
 @Service
 public class OrderService {
@@ -347,12 +347,12 @@ public class OrderService {
 
         try {
             log.info("Creating order",
-                Map.of("amount", req.amount(), "currency", req.currency()));
+                kv("amount", req.amount()), kv("currency", req.currency()));
 
             Order order = repo.save(req.toOrder());
 
             log.info("Order created successfully",
-                Map.of("orderId", order.id(), "totalCents", order.totalCents()));
+                kv("orderId", order.id()), kv("totalCents", order.totalCents()));
 
             return order;
         } catch (Exception e) {
@@ -371,18 +371,19 @@ The corresponding `logback-spring.xml` configures the JSON appender with an asyn
 ```xml
 <configuration>
   <appender name="JSON_STDOUT" class="ch.qos.logback.core.ConsoleAppender">
-    <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+    <encoder class="net.logstash.logback.encoder.LoggingEventCompositeJsonEncoder">
       <providers>
         <timestamp><fieldName>@timestamp</fieldName></timestamp>
         <logLevel><fieldName>level</fieldName></logLevel>
-        <loggerName><fieldName>logger</fieldName></logName>
+        <loggerName><fieldName>logger</fieldName></loggerName>
         <threadName><fieldName>thread</fieldName></threadName>
         <message/>
         <mdc/>
+        <arguments><fieldName>extra</fieldName></arguments>
         <stackTrace>
           <fieldName>stackTrace</fieldName>
           <throwableConverter class="net.logstash.logback.stacktrace.ShortenedThrowableConverter">
-            <maxDepthPerCause>20</maxDepthPerCause>
+            <maxDepthPerThrowable>20</maxDepthPerThrowable>
             <rootCauseFirst>true</rootCauseFirst>
           </throwableConverter>
         </stackTrace>
@@ -392,7 +393,7 @@ The corresponding `logback-spring.xml` configures the JSON appender with an asyn
 
   <appender name="ASYNC" class="ch.qos.logback.classic.AsyncAppender">
     <queueSize>8192</queueSize>
-    <discardingThreshold>0</discardingThreshold>
+    <neverBlock>true</neverBlock>
     <appender-ref ref="JSON_STDOUT"/>
   </appender>
 
@@ -402,7 +403,7 @@ The corresponding `logback-spring.xml` configures the JSON appender with an asyn
 </configuration>
 ```
 
-The `AsyncAppender` with `discardingThreshold=0` prevents Logback from silently dropping WARN and ERROR lines when the queue is 80% full (the default behavior). Set `queueSize` large enough that the async buffer can absorb a 1-second burst at peak logging rate.
+With `neverBlock=true`, a full queue costs log lines and never application time; by default the appender makes the calling thread wait for space. Leave `discardingThreshold` at its default: once the queue is 80% full, Logback drops TRACE, DEBUG and INFO lines and keeps the rest of the queue for WARN and ERROR. Set `queueSize` large enough that the async buffer can absorb a 1-second burst at peak logging rate.
 
 For Spring Boot applications, OpenTelemetry auto-instrumentation injects `traceId` and `spanId` into MDC automatically when the `opentelemetry-javaagent` is on the classpath — you get distributed trace correlation with zero code changes to existing services.
 
@@ -490,7 +491,7 @@ public class LogSearchService {
 }
 ```
 
-A key implementation detail: the `bool` query separates `must` (full-text, scored, affects relevance) from `filter` (exact match, not scored, cached by Elasticsearch). Filters are always faster than must clauses for exact keyword matches because Elasticsearch caches filter bitsets in the field data cache. Always use `filter` for `term`, `terms`, and `range` queries on structured fields.
+A key implementation detail: the `bool` query separates `must` (full-text, scored, affects relevance) from `filter` (exact match, not scored, cacheable). Filters are faster than must clauses for exact matches because Elasticsearch skips the scoring and can keep their results in the node query cache (single `term` lookups are not cached there). Always use `filter` for `term`, `terms`, and `range` queries on structured fields.
 
 ## Storage backend comparison
 
@@ -511,7 +512,7 @@ Grafana Loki's log-label-only indexing model is a deliberate tradeoff: by refusi
 
 <Pitfall title="High-cardinality fields mapped as text — silent heap bomb">
 
-Mapping `userId` or `requestId` as a `text` field (with full-text analysis) on a column with one billion unique values creates a term dictionary entry for every unique value. Elasticsearch stores this term dictionary in heap (the JVM field data cache). On a cluster indexing 10 TB/day, this blows heap within hours and triggers cascading GC pauses, eventually causing the cluster to go read-only as a circuit breaker.
+Mapping `userId` or `requestId` as a `text` field (with full-text analysis) on a column with one billion unique values creates a term dictionary entry for every unique value. That dictionary is on disk, so by itself it costs space and indexing work, not heap. The bomb goes off when someone wants to sort or aggregate on the field. Elasticsearch refuses this on `text` fields by default, and the setting that allows it (`fielddata: true`) loads the terms into the field data cache, which is in the JVM heap. With a billion values the heap fills up, GC pauses cascade, and the circuit breaker rejects requests.
 
 Use `keyword` type for exact-match fields — it stores the raw string without analysis overhead. For fields with truly massive cardinality that you never filter on (like raw `requestId` UUIDs), consider not indexing them at all and relying on the `_source` document for retrieval. You can achieve this with `"index": false` in the field mapping while still storing the field value in `_source`.
 
@@ -533,7 +534,7 @@ This is where the Kafka-first architecture pays off. Because every log line is c
 
 For direct triage, use the stream processor to run an ad-hoc query: scan the Kafka topic from the earliest unconsumed offset, filter for the service and level in question, and stream matching events to the operator's terminal. This is functionally equivalent to `kafka-console-consumer --topic log-events --from-beginning | grep "order-service" | grep "ERROR"` — no Elasticsearch required.
 
-For the Elasticsearch lag itself, the recovery path is: temporarily increase ingestor parallelism (spin up additional Logstash/Vector instances consuming from Kafka), reduce Elasticsearch refresh interval from 1 second to 5 seconds to reduce indexing overhead, and increase bulk batch size from 5K to 20K documents. Kafka's consumer group offset tracks exactly where the ingestor is — there is no data loss, just a delay in searchability.
+For the Elasticsearch lag itself, the recovery path is: temporarily increase ingestor parallelism (spin up additional Logstash/Vector instances consuming from Kafka), raise the Elasticsearch refresh interval from 1 second to 5 seconds to reduce indexing overhead, and increase bulk batch size from 5K to 20K documents. Kafka's consumer group offset tracks exactly where the ingestor is — there is no data loss, just a delay in searchability.
 
 </Curveball>
 
@@ -551,7 +552,7 @@ For the pseudonymization HMAC key: if the key is rotated and the mapping is dest
 
 <Curveball question="Your log ingestion pipeline handles 10 TB/day. A bad deploy causes 100× log amplification — effectively 1 PB/day — for 30 minutes. What happens to your system and what circuit breakers prevent a full meltdown?">
 
-Without circuit breakers, the sequence is: Kafka producers overwhelm broker disk within minutes (at 116 GB/sec sustained, 2 TB of Kafka disk fills in 17 seconds), back-pressure propagates to the agent, the agent's local buffer fills, and the agent starts dropping log lines or — worst case — blocking the application thread. Meanwhile, Elasticsearch ingestors are falling arbitrarily far behind on a topic they can never catch up with, and the Elasticsearch cluster is being hammered with bulk requests that it cannot keep up with either.
+Without circuit breakers, the sequence is: Kafka producers overwhelm broker disk in little more than a minute (at 11.6 GB/sec sustained, the 2-hour buffer of 835 GB is full after 72 seconds), back-pressure propagates to the agent, the agent's local buffer fills, and the agent starts dropping log lines or — worst case — blocking the application thread. Meanwhile, Elasticsearch ingestors are falling arbitrarily far behind on a topic they can never catch up with, and the Elasticsearch cluster is being hammered with bulk requests that it cannot keep up with either.
 
 The circuit breakers at each layer: (1) **Agent-level rate limiting** — FluentBit and the OTel Collector both support output rate limiting; configure a maximum bytes-per-second to Kafka, with drop-oldest semantics beyond that limit. (2) **Kafka producer quotas** — Kafka broker-side producer quotas (`quota.producer.byte-rate`) cap per-client-ID throughput, returning throttle metadata to the producer rather than accepting unbounded writes. (3) **Elasticsearch backpressure** — the ingestor should implement exponential backoff on bulk API 429 responses and reduce batch size under load, not increase it. (4) **Log level escalation alert** — a Kafka Streams job should alert if the per-minute event count from any single service exceeds 10× its 7-day p99 baseline. This catches log amplification within 60 seconds and pages the on-call engineer before downstream systems are impacted. (5) **Dynamic log level suppression** — expose a runtime API (`POST /log-level?service=order-service&level=WARN`) backed by a distributed config store (Zookeeper/etcd); the agent respects it and drops DEBUG/INFO lines from the offending service at the source, before they reach Kafka.
 

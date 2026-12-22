@@ -12,9 +12,9 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "dp[i] = dp[i-1] + dp[i-2]. Ways to reach step i = ways via 1-step from i-1 + ways via 2-step from i-2.",
     "coreIdeaHinglish": "Step i pe pahunchne ke ways = step (i-1) se + step (i-2) se. Fibonacci series hi hai. O(1) space me solve ho jaata hai.",
     "approach": [
-      "a, b = 1, 1 (base cases for n=1, n=2)",
-      "For _ in range(n-1): a, b = b, a+b",
-      "Return b"
+      "a = 1, b = 1 (the ways for n = 0 and n = 1)",
+      "For i from 2 to n: c = a + b, then a = b and b = c",
+      "Return b (1 when n ≤ 1)"
     ],
     "time": "O(n)",
     "space": "O(1)",
@@ -42,8 +42,8 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "dp[i] = max(dp[i-1], dp[i-2] + nums[i]). At each house, decide: skip it (take dp[i-1]) or rob it (take dp[i-2] + current value).",
     "coreIdeaHinglish": "Har ghar pe choice: skip karo (dp[i-1] lo) ya rob karo (dp[i-2] + nums[i] lo). Space optimize karke sirf do values track karo.",
     "approach": [
-      "prev2, prev1 = 0, 0",
-      "For num: curr = max(prev1, prev2 + num); prev2 = prev1; prev1 = curr",
+      "prev2 = 0, prev1 = 0",
+      "For each value n: cur = max(prev1, prev2 + n), then prev2 = prev1 and prev1 = cur",
       "Return prev1"
     ],
     "time": "O(n)",
@@ -69,14 +69,17 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "trigger": [
       "house robber but houses arranged in a circle (first and last are adjacent)"
     ],
-    "coreIdea": "Run House Robber twice: once on nums[0:-1] (exclude last), once on nums[1:] (exclude first). Take the max. The first/last adjacency is broken by excluding one of them.",
+    "coreIdea": "Run House Robber twice: once on a copy without the last house, once on a copy without the first. Take the max. The first/last adjacency is broken by excluding one of them.",
     "coreIdeaHinglish": "Circular constraint handle karne ke liye do runs: ek pehle ko exclude karke, ek aakhir ko exclude karke. Dono ka max lo.",
     "approach": [
-      "def rob(arr): standard House Robber I",
-      "Return max(rob(nums[:-1]), rob(nums[1:])) if len > 1 else nums[0]"
+      "If there is only one house, return nums[0]",
+      "rob(a) is House Robber I, with prev2 and prev1",
+      "Run it on Arrays.copyOfRange(nums, 0, nums.length-1), so without the last house",
+      "Run it on Arrays.copyOfRange(nums, 1, nums.length), so without the first",
+      "Return the larger result"
     ],
     "time": "O(n)",
-    "space": "O(1)",
+    "space": "O(n) for the two copied arrays; O(1) if rob takes a start and an end index instead",
     "pitfalls": [
       "Handle n==1 separately (single house, just return nums[0])",
       "Two independent runs — don't try to track both cases simultaneously",
@@ -98,18 +101,18 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "minimum number of coins to make amount",
       "unbounded knapsack (coins reusable)"
     ],
-    "coreIdea": "dp[i] = min coins to make amount i. For each amount, try each coin: dp[i] = min(dp[i], dp[i-coin]+1). Build bottom-up from 0 to amount.",
-    "coreIdeaHinglish": "dp[i] = amount i banane ke liye minimum coins. Har amount ke liye har coin try karo. dp[i] = min(dp[i], dp[i-coin] + 1). Bottom-up.",
+    "coreIdea": "dp[a] = min coins to make amount a. Take the coins one by one: for each amount a from c up, dp[a] = min(dp[a], dp[a-c] + 1). Bottom-up, so dp[a-c] is ready when it is needed.",
+    "coreIdeaHinglish": "dp[a] = amount a banane ke liye minimum coins. Ek-ek karke har coin c lo, aur c se amount tak har a ke liye: dp[a] = min(dp[a], dp[a-c] + 1). Bottom-up.",
     "approach": [
-      "dp = [inf]*(amount+1); dp[0]=0",
-      "For i in 1..amount: for coin: if coin<=i: dp[i]=min(dp[i], dp[i-coin]+1)",
-      "Return dp[amount] if != inf else -1"
+      "Fill dp with amount + 1 (more coins than could ever be needed), then dp[0] = 0",
+      "For each coin c, for each amount a from c up to amount: dp[a] = min(dp[a], dp[a-c] + 1)",
+      "Return -1 if dp[amount] is still above amount, else dp[amount]"
     ],
-    "time": "O(amount × n)",
+    "time": "O(amount × n), n = number of coins",
     "space": "O(amount)",
     "pitfalls": [
-      "Initialize dp[0]=0, rest=inf (not -1 — you need inf for min operation)",
-      "Return -1 if dp[amount] is still inf at the end",
+      "dp[0] = 0, the rest amount + 1. Not -1 (min would keep it) and not Integer.MAX_VALUE: adding 1 to that overflows to a negative number, and min picks it",
+      "Return -1 if dp[amount] is still above amount at the end",
       "Both loop orders work (coin-outer or amount-outer) for unbounded"
     ],
     "code": "int[] dp=new int[amount+1]; Arrays.fill(dp,amount+1); dp[0]=0;\nfor(int c:coins) for(int a=c;a<=amount;a++) dp[a]=Math.min(dp[a],dp[a-c]+1);\nreturn dp[amount]>amount ? -1 : dp[amount];",
@@ -126,21 +129,21 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "pattern": "1-D DP",
     "trigger": [
       "length of longest strictly increasing subsequence",
-      "O(n log n) patience sorting, or O(n²) DP"
+      "n is small enough for O(n²) DP (patience sorting can do it in O(n log n))"
     ],
-    "coreIdea": "DP: dp[i] = LIS ending at index i. For each i, scan j < i: if nums[j] < nums[i]: dp[i] = max(dp[i], dp[j]+1). O(n²). O(n log n): maintain a 'tails' array with binary search.",
+    "coreIdea": "DP: dp[i] = LIS ending at index i. For each i, scan j < i: if nums[j] < nums[i]: dp[i] = max(dp[i], dp[j]+1). O(n²). Another way, in O(n log n), is a 'tails' array with binary search.",
     "coreIdeaHinglish": "dp[i] = index i pe khatam hone wali LIS ki length. j < i: nums[j] < nums[i]? dp[i] = max(dp[i], dp[j]+1). Ya patience sort use karo for O(n log n).",
     "approach": [
-      "tails = []",
-      "For num: i = bisect_left(tails, num)",
-      "If i==len(tails): append; else: tails[i]=num",
-      "Return len(tails)"
+      "Fill dp with 1: every number alone is a subsequence of length 1",
+      "For each i, look at every j before it: if nums[j] < nums[i], dp[i] = max(dp[i], dp[j] + 1)",
+      "Then res = max(res, dp[i])",
+      "Return res"
     ],
-    "time": "O(n log n) with tails, O(n²) with DP",
+    "time": "O(n²); O(n log n) is possible with a tails array and binary search",
     "space": "O(n)",
     "pitfalls": [
-      "tails is NOT the actual LIS — it's a structure to track length only",
-      "Use bisect_left for strictly increasing (bisect_right for non-decreasing)",
+      "The answer is the largest dp[i], not dp[n-1]: the longest subsequence can end anywhere",
+      "Use nums[j] < nums[i] for strictly increasing (<= would let equal numbers in)",
       "The O(n²) DP is more intuitive for interviews if O(n log n) isn't required"
     ],
     "code": "int[] dp=new int[nums.length]; Arrays.fill(dp,1);\nint res=1;\nfor(int i=1;i<nums.length;i++){\n    for(int j=0;j<i;j++) if(nums[j]<nums[i]) dp[i]=Math.max(dp[i],dp[j]+1);\n    res=Math.max(res,dp[i]);\n}\nreturn res;",
@@ -159,17 +162,19 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "can string s be segmented into words from a dictionary?",
       "dp[i] = can we reach position i?"
     ],
-    "coreIdea": "dp[i] = True if s[:i] can be segmented. For each i, check all j < i: if dp[j] and s[j:i] in word_set: dp[i] = True.",
-    "coreIdeaHinglish": "dp[i] = s ke pehle i chars segment ho sakte hain? Har i ke liye, pehle ke saare j check karo: dp[j] True hai aur s[j:i] dictionary me hai? dp[i] = True.",
+    "coreIdea": "dp[i] = true if the first i characters of s can be segmented. For each i, check all j < i: if dp[j] is true and s.substring(j, i) is in the set, dp[i] = true.",
+    "coreIdeaHinglish": "dp[i] = s ke pehle i chars segment ho sakte hain? Har i ke liye, pehle ke saare j check karo: dp[j] true hai aur s.substring(j, i) dictionary me hai? dp[i] = true.",
     "approach": [
-      "word_set = set(wordDict); dp = [False]*(n+1); dp[0]=True",
-      "For i in 1..n: for j in 0..i: if dp[j] and s[j:i] in word_set: dp[i]=True; break"
+      "dp = boolean array of size n + 1 (n = s.length()), dp[0] = true",
+      "Put the words of wordDict in a HashSet called set",
+      "For i from 1 to n, for j from 0 to i-1: if dp[j] and set.contains(s.substring(j, i)), then dp[i] = true and go to the next i",
+      "Return dp[n]"
     ],
-    "time": "O(n² · m) where m = max word length",
-    "space": "O(n)",
+    "time": "O(n³): n² pieces, each copied and hashed; O(n · m²) if j stays within m, the length of the longest word",
+    "space": "O(n + W), W = number of words in the dictionary",
     "pitfalls": [
-      "dp[0]=True — empty string is always 'breakable' (base case)",
-      "Use a set for O(1) lookup instead of checking the list",
+      "dp[0] = true: the empty string is always 'breakable' (base case)",
+      "Look each piece up in a HashSet: wordDict.contains(…) on the list compares it with one word after another",
       "Optimization: limit j to max word length back from i"
     ],
     "code": "boolean[] dp=new boolean[s.length()+1]; dp[0]=true;\nSet<String> set=new HashSet<>(wordDict);\nfor(int i=1;i<=s.length();i++) for(int j=0;j<i;j++)\n    if(dp[j]&&set.contains(s.substring(j,i))){ dp[i]=true; break; }\nreturn dp[s.length()];",
@@ -188,17 +193,18 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "maximum sum of any contiguous subarray",
       "Kadane's algorithm"
     ],
-    "coreIdea": "Kadane's: at each position, either extend the current subarray or start fresh. curr = max(num, curr+num). Update global max.",
-    "coreIdeaHinglish": "Kadane's: har position pe choose karo — current element se fresh start karo ya pehle se extend karo. curr = max(num, curr+num). Global max track karo.",
+    "coreIdea": "Kadane's: at each position, either extend the current subarray or start fresh. cur = max(nums[i], cur + nums[i]). Update maxSum.",
+    "coreIdeaHinglish": "Kadane's: har position pe choose karo — current element se fresh start karo ya pehle se extend karo. cur = max(nums[i], cur + nums[i]). maxSum track karo.",
     "approach": [
-      "curr = ans = nums[0]",
-      "For num in nums[1:]: curr = max(num, curr+num); ans = max(ans, curr)"
+      "maxSum = nums[0], cur = nums[0]",
+      "For i from 1: cur = max(nums[i], cur + nums[i]), then maxSum = max(maxSum, cur)",
+      "Return maxSum"
     ],
     "time": "O(n)",
     "space": "O(1)",
     "pitfalls": [
-      "Initialize curr AND ans to nums[0] — handles all-negative arrays",
-      "curr = max(num, curr+num) — if curr < 0, restart from num",
+      "Initialize cur AND maxSum to nums[0] — handles all-negative arrays",
+      "cur = max(nums[i], cur + nums[i]) — if cur < 0, restart from nums[i]",
       "Don't initialize to 0 if array can have all negatives"
     ],
     "code": "int maxSum=nums[0], cur=nums[0];\nfor(int i=1;i<nums.length;i++){ cur=Math.max(nums[i],cur+nums[i]); maxSum=Math.max(maxSum,cur); }\nreturn maxSum;",
@@ -217,17 +223,18 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "maximum product of any contiguous subarray",
       "negative numbers can flip sign — track both min and max"
     ],
-    "coreIdea": "Track both max_prod and min_prod at each position (negatives can turn min into max). At each step: new max = max(num, max_prod*num, min_prod*num); similarly for min.",
-    "coreIdeaHinglish": "Negative number current max aur min dono flip kar sakta hai. Isliye dono track karo. Har step pe: naya max = max(num, cur_max*num, cur_min*num). Same for min.",
+    "coreIdea": "Track both maxP and minP at each position (negatives can turn min into max). At each step, with a = nums[i]: newMax = the largest of a, maxP*a and minP*a; newMin = the smallest of the three.",
+    "coreIdeaHinglish": "Negative number current max aur min dono flip kar sakta hai. Isliye dono track karo. Har step pe a = nums[i]: newMax = a, maxP*a, minP*a me sabse bada. newMin = teeno me sabse chhota.",
     "approach": [
-      "cur_max = cur_min = ans = nums[0]",
-      "For num in nums[1:]: candidates = (num, cur_max*num, cur_min*num)",
-      "cur_max, cur_min = max(candidates), min(candidates); ans = max(ans, cur_max)"
+      "maxP = minP = res = nums[0]",
+      "For each next number a: newMax = the largest of a, maxP * a and minP * a; newMin = the smallest of the three",
+      "maxP = newMax, minP = newMin, res = max(res, maxP)",
+      "Return res"
     ],
     "time": "O(n)",
     "space": "O(1)",
     "pitfalls": [
-      "Must compute new max AND min from SAME old cur_max and cur_min — don't update in sequence",
+      "Must compute newMax AND newMin from the SAME old maxP and minP — don't update in sequence",
       "0 resets both max and min (multiplying by 0 gives 0 — start fresh from next element)",
       "Initialize to nums[0] (not 0 or 1) — handles all-negative or single-element arrays"
     ],
@@ -247,12 +254,13 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "count ways to decode a string of digits (1→A, 2→B, ... 26→Z)",
       "one-digit and two-digit decodings"
     ],
-    "coreIdea": "dp[i] = ways to decode s[:i]. If s[i-1] is non-zero: dp[i] += dp[i-1] (1-digit decode). If s[i-2:i] is 10-26: dp[i] += dp[i-2] (2-digit decode).",
-    "coreIdeaHinglish": "dp[i] = s ke pehle i chars decode karne ke ways. s[i-1] != '0'? dp[i] += dp[i-1]. s[i-2:i] in 10-26? dp[i] += dp[i-2].",
+    "coreIdea": "dp[i] = ways to decode the first i characters. If s.charAt(i-1) is not '0': dp[i] += dp[i-1] (1-digit decode). If s.substring(i-2, i) is 10-26: dp[i] += dp[i-2] (2-digit decode).",
+    "coreIdeaHinglish": "dp[i] = s ke pehle i chars decode karne ke ways. s.charAt(i-1) != '0'? dp[i] += dp[i-1]. s.substring(i-2, i) 10 se 26 ke beech hai? dp[i] += dp[i-2].",
     "approach": [
-      "dp = [0]*(n+1); dp[0]=1; dp[1]=1 if s[0]!='0' else 0",
-      "For i in 2..n+1: one = int(s[i-1]); two = int(s[i-2:i])",
-      "if one: dp[i]+=dp[i-1]; if 10<=two<=26: dp[i]+=dp[i-2]"
+      "dp = int array of size n + 1; dp[0] = 1; dp[1] = 1 if s.charAt(0) is not '0', else 0",
+      "For i from 2 to n: one = the digit at i-1, two = Integer.parseInt(s.substring(i-2, i))",
+      "If one ≥ 1: dp[i] += dp[i-1]. If two is from 10 to 26: dp[i] += dp[i-2]",
+      "Return dp[n]"
     ],
     "time": "O(n)",
     "space": "O(n) → O(1) with rolling vars",
@@ -276,19 +284,20 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "can array be split into two subsets with equal sum?",
       "0/1 knapsack — find subset summing to total/2"
     ],
-    "coreIdea": "Reduce to: can any subset sum to total/2? 0/1 knapsack DP: dp[j] = True if sum j is achievable. Process each num: iterate j from target down to num (to avoid reuse).",
-    "coreIdeaHinglish": "Total/2 sum banana possible hai? 0/1 knapsack: dp[j] = True agar sum j achieve ho sake. Har num ke liye j ko target se num tak reverse iterate karo (reuse avoid karne ke liye).",
+    "coreIdea": "Reduce to: can any subset sum to target = sum/2? 0/1 knapsack DP: dp[j] = true if sum j is achievable. Process each number n: iterate j from target down to n (to avoid reuse).",
+    "coreIdeaHinglish": "target = sum/2 banana possible hai? 0/1 knapsack: dp[j] = true agar sum j achieve ho sake. Har number n ke liye j ko target se n tak reverse iterate karo (reuse avoid karne ke liye).",
     "approach": [
-      "total = sum(nums); if odd: return False; target = total//2",
-      "dp = {False}*(target+1); dp[0]=True",
-      "For num: for j in range(target, num-1, -1): dp[j] |= dp[j-num]"
+      "Add up the numbers in sum; if it is odd, return false; target = sum / 2",
+      "dp = boolean array of size target + 1, dp[0] = true",
+      "For each number n, for j from target down to n: dp[j] |= dp[j-n]",
+      "Return dp[target]"
     ],
     "time": "O(n × target)",
     "space": "O(target)",
     "pitfalls": [
-      "If total is odd → impossible (return False immediately)",
-      "REVERSE iterate j (target down to num) — prevents using the same element twice in one pass",
-      "Any num > target → also return False early"
+      "If sum is odd → impossible (return false immediately)",
+      "REVERSE iterate j (target down to n) — prevents using the same element twice in one pass",
+      "Stop j at n: below that, dp[j-n] throws an ArrayIndexOutOfBoundsException. A number above target just skips the loop"
     ],
     "code": "int sum=0; for(int n:nums) sum+=n;\nif(sum%2!=0) return false;\nint target=sum/2;\nboolean[] dp=new boolean[target+1]; dp[0]=true;\nfor(int n:nums) for(int j=target;j>=n;j--) dp[j]|=dp[j-n];\nreturn dp[target];",
     "variants": [
@@ -310,7 +319,9 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdeaHinglish": "Har index ko center maan ke expand karo — odd aur even dono. Har valid expansion = ek palindromic substring. Count karo.",
     "approach": [
       "count = 0",
-      "For i in range(n): for l,r in [(i,i),(i,i+1)]: while valid: count++; l--; r++"
+      "For each i: expand(i, i) for odd lengths and expand(i, i+1) for even lengths",
+      "expand(l, r): while l and r are inside s and their letters are equal: count++, l--, r++",
+      "Return count"
     ],
     "time": "O(n²)",
     "space": "O(1)",
@@ -335,19 +346,21 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "delete a number to earn it (removes all adjacent integers), maximize earnings",
       "reduce to House Robber"
     ],
-    "coreIdea": "Choosing value v earns v × (count of v), but deletes all v-1 and v+1. This is exactly House Robber on a points array where points[v] = v × count(v).",
+    "coreIdea": "Choosing value v earns v × (count of v), but deletes all v-1 and v+1. This is exactly House Robber on an array called sum, where sum[v] = v × count(v).",
     "coreIdeaHinglish": "Value v choose karne par v × count(v) milta hai par adjacent values delete ho jaate hain. Yeh House Robber hai — non-adjacent elements ka max sum.",
     "approach": [
-      "points = [0]*(max(nums)+1)",
-      "For n in nums: points[n] += n",
-      "Run House Robber on points array"
+      "dp and sum = int arrays of size 10,001 (values go up to 10,000)",
+      "For each n in nums: sum[n] += n",
+      "dp[1] = sum[1]",
+      "House Robber, for i from 2 to 10,000: dp[i] = max(dp[i-1], dp[i-2] + sum[i])",
+      "Return dp[10000]"
     ],
-    "time": "O(n + max_val)",
-    "space": "O(max_val)",
+    "time": "O(n + max_val), max_val = 10,000 for every input",
+    "space": "O(max_val), max_val = 10,000",
     "pitfalls": [
-      "points[v] = v × frequency of v (not just count)",
+      "sum[v] = v × frequency of v (not just count)",
       "The transformation to House Robber is the key insight",
-      "Max value can be up to 10^4 — points array is bounded"
+      "Values go up to 10^4, so both arrays need 10,001 places: with new int[10000], dp[10000] is out of bounds"
     ],
     "code": "int[] dp=new int[10001];\nint[] sum=new int[10001];\nfor (int n:nums) sum[n]+=n;\ndp[1]=sum[1];\nfor (int i=2;i<dp.length;i++) dp[i]=Math.max(dp[i-1],dp[i-2]+sum[i]);\nreturn dp[10000];",
     "variants": [

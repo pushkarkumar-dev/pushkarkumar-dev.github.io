@@ -9,7 +9,7 @@ companyFlavors: ["Apache HDFS", "Google GFS", "Facebook Tectonic", "Azure Data L
 prerequisites: ["consistent-hashing", "distributed-locking-service"]
 relatedQuestions: ["s3-object-storage", "distributed-kv-store", "dropbox-google-drive"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design a distributed file system in the style of HDFS and GFS — covering NameNode/DataNode architecture, block replication with rack awareness, NameNode HA using Quorum Journal Manager, and the write-once-read-many access model that enables MapReduce-style workloads at petabyte scale."
 javaPackages: ["org.apache.hadoop:hadoop-client:3.3.6", "org.springframework.boot:spring-boot-starter:3.3.0"]
 ---
@@ -26,7 +26,7 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 <Bookmark slug="hdfs-distributed-file-system" title="Design a Distributed File System (HDFS)" />
 
 <Tldr>
-- **NameNode/DataNode split**: NameNode is a single coordinator that holds the entire file system namespace in RAM (~200 bytes per file/block). DataNodes are storage nodes that hold actual data blocks and send heartbeats every 3 seconds.
+- **NameNode/DataNode split**: NameNode is a single coordinator that holds the entire file system namespace in RAM (~200 bytes per file, plus ~50 bytes per block). DataNodes are storage nodes that hold actual data blocks and send heartbeats every 3 seconds.
 - **Block size 128 MB** (not 4 KB like a local FS) — large blocks minimize NameNode metadata overhead and maximize sequential read throughput for analytics workloads. This is intentionally bad for small files.
 - **Rack awareness**: first replica on the local rack, second on a different rack, third on the same rack as the second — this minimizes cross-rack traffic while surviving a full rack failure.
 - **NameNode HA with Quorum Journal Manager (QJM)**: Active NN writes the edit log to 3+ JournalNodes (Paxos-based). Standby NN tails the edit log and keeps its namespace in sync. Failover completes in under 30 seconds.
@@ -39,7 +39,7 @@ HDFS was not designed to be a general-purpose file system. It was designed to su
 
 The write-once-read-many (WORM) model is the second foundational choice. HDFS does not support in-place block updates: once a block is written, its bytes are immutable. This simplicity enables several aggressive read optimizations. The NameNode never needs to track write locks on blocks. DataNodes never need to handle concurrent writers. The client can safely cache block locations returned by the NameNode for the lifetime of a read — they will not change. Appends are supported because they only extend the last block of a file, but they are not a general-purpose write interface. Systems that need random write access — relational databases, OLTP workloads — do not belong on HDFS; they belong on Ceph, HDFS with HBase, or a proper block store.
 
-The "small files problem" is the sharpest illustration of HDFS's opinionated design. Every file in HDFS — regardless of size — occupies at least one block's worth of metadata in the NameNode's heap (an INode record of approximately 150–200 bytes), plus one block record per 128 MB of file data. A 10 KB log file consumes the same NameNode RAM as a 10 KB slice of a 10 TB Parquet file. If you store 1 billion 10 KB log files, you consume 200 GB of NameNode RAM and generate 1 billion nearly-empty blocks — 127.99 MB of wasted block space each. The NameNode becomes the bottleneck, GC pauses lengthen as the heap fills, and read throughput collapses because MapReduce must schedule billions of tasks (one per block). The canonical solutions — SequenceFiles, HAR archives, or simply not putting small files in HDFS — are compensations for the fact that HDFS was never designed for this access pattern. Recognizing which workloads belong in HDFS versus object storage versus a local FS is the first conversation you should have at the design table.
+The "small files problem" is the sharpest illustration of HDFS's opinionated design. Every file in HDFS — regardless of size — occupies at least one block's worth of metadata in the NameNode's heap (an INode record of approximately 150–200 bytes), plus one block record of about 50 bytes for every 128 MB of file data or part of it. A 10 KB log file costs about 250 bytes of NameNode RAM; a full 128 MB block of a 10 TB Parquet file costs about 50. If you store 1 billion 10 KB log files, you consume 250 GB of NameNode RAM and create 1 billion block records for only 10 TB of data. The NameNode becomes the bottleneck, GC pauses lengthen as the heap fills, and read throughput collapses because MapReduce must schedule billions of tasks (one per block). The canonical solutions — SequenceFiles, HAR archives, or simply not putting small files in HDFS — are compensations for the fact that HDFS was never designed for this access pattern. Recognizing which workloads belong in HDFS versus object storage versus a local FS is the first conversation you should have at the design table.
 
 ## Clarifying questions
 
@@ -49,7 +49,7 @@ Lock down these eight questions before sketching any architecture. Each one gate
 |---|---|---|
 | What is the dominant access pattern — sequential reads for analytics, or random access for OLTP? | Sequential read-heavy, analytics (Spark/MapReduce) | Sequential reads drive the 128 MB block size choice and data locality scheduling; random access would require a different architecture (Ceph, or HBase on top of HDFS) |
 | What is the file size distribution — mostly large files or many small files? | Mostly large (GBs to TBs), occasional small config/metadata files | Millions of small files exhaust NameNode RAM and require a mitigation strategy (SequenceFiles, HAR); large files are the native happy path |
-| What replication factor is required? | 3× by default; critical data at 5× | Drives raw storage capacity planning and the rack-aware placement policy — 3× is the minimum to survive a rack failure with rack-aware placement |
+| What replication factor is required? | 3× by default; critical data at 5× | Drives raw storage capacity planning and the rack-aware placement policy — with rack-aware placement, 2× already survives the loss of one node or one rack; 3× also survives the loss of any two nodes |
 | Is NameNode HA required? | Yes — no single point of failure in production | Determines whether you deploy Active/Standby NN with QJM, or accept the legacy Secondary NameNode checkpoint model (not a hot standby) |
 | Is the cluster multi-rack or multi-datacenter? | Multi-rack within a single datacenter | Multi-rack enables rack-aware placement; multi-datacenter adds DistCp replication complexity and consistency trade-offs |
 | What workloads run on top of HDFS? | Spark batch jobs, Hive queries, occasional HBase WAL appends | Spark and Hive drive large-block sequential reads; HBase WAL requires append semantics, which HDFS supports since version 0.21 |
@@ -69,7 +69,7 @@ Lock down these eight questions before sketching any architecture. Each one gate
 
 - **Storage scale**: petabyte-scale; 100+ DataNodes × 30 TB each = 3+ PB raw capacity per cluster
 - **Namespace scale**: up to 1 billion files and directories in a single cluster before NameNode RAM becomes a hard constraint
-- **NameNode in-memory namespace**: ~200 bytes per INode → 1 billion files = 200 GB RAM; the NameNode must be provisioned with a correspondingly large heap (e.g., 256 GB RAM server)
+- **NameNode in-memory namespace**: ~200 bytes per INode plus ~50 bytes per block → 1 billion files = at least 250 GB RAM; the NameNode must be provisioned with a correspondingly large heap (e.g., 512 GB RAM server)
 - **Replication**: 3× by default; under-replicated blocks must be detected and re-replicated within minutes of a DataNode failure
 - **Read throughput**: ~1 GB/sec sustained sequential read per DataNode from spinning disk; NVMe DataNodes can sustain 3–5 GB/sec
 - **NameNode failover**: Active/Standby with QJM achieves failover in under 30 seconds; the cluster remains readable during failover and writable within 30 seconds
@@ -87,21 +87,23 @@ $$
 \text{NameNode RAM} = 1 \times 10^9\ \text{files} \times 200\ \frac{\text{bytes}}{\text{inode}} = 200\ \text{GB}
 $$
 
-This is the minimum heap requirement just for the namespace — before accounting for the block-to-DataNode mapping, JVM overhead, or GC headroom. A production NameNode for a billion-file cluster requires a 256–512 GB RAM server with a tuned G1 or ZGC garbage collector to avoid stop-the-world pauses.
+This is the minimum heap requirement just for the namespace — before accounting for the block-to-DataNode mapping, JVM overhead, or GC headroom. A production NameNode for a billion-file cluster requires a 512 GB RAM server with a tuned G1 or ZGC garbage collector to avoid stop-the-world pauses.
 
 **Block metadata overhead**
 
-Each file contributes one INode plus one block record per 128 MB of file data. Each block record stores the block ID, generation stamp, and a list of DataNode locations — approximately 50 bytes per block record.
+Each file contributes one INode plus one block record for every 128 MB of file data or part of it. Each block record stores the block ID, generation stamp, and a list of DataNode locations — approximately 50 bytes per block record. One petabyte in 1 billion files is 1 MB per file, so every file has one block:
 
 $$
-\text{blocks for 1 PB} = \frac{1\ \text{PB}}{128\ \text{MB}} = \frac{10^{15}\ \text{bytes}}{128 \times 10^6\ \text{bytes}} \approx 7.8 \times 10^6\ \text{blocks}
+\text{block map RAM} = 1 \times 10^9\ \text{blocks} \times 50\ \text{bytes} = 50\ \text{GB}
 $$
 
+The same petabyte in large files with full blocks would need far less:
+
 $$
-\text{block map RAM} = 7.8 \times 10^6 \times 50\ \text{bytes} \approx 390\ \text{MB}
+\frac{1\ \text{PB}}{128\ \text{MB}} = \frac{10^{15}\ \text{bytes}}{128 \times 10^6\ \text{bytes}} \approx 7.8 \times 10^6\ \text{blocks} \Rightarrow 7.8 \times 10^6 \times 50\ \text{bytes} \approx 390\ \text{MB}
 $$
 
-Block map RAM is negligible compared to the INode table — the NameNode RAM bottleneck is driven by the number of files, not the volume of data.
+INodes and block map together need at least 250 GB — the NameNode RAM bottleneck is driven by the number of files, not the volume of data.
 
 **Raw storage with 3× replication**
 
@@ -260,7 +262,7 @@ DataNodes do not maintain any metadata about which file a block belongs to — t
   DN2 -->|heartbeat + block report| NN
   DN3 -->|heartbeat + block report| NN
   NN <-->|leader election| ZK[ZooKeeper]
-  SNN <-->|leader election| ZK`} />
+  SNN <--> ZK`} />
 
 <Mermaid caption="HDFS write pipeline for a 3-replica write. The NameNode assigns block IDs and returns the ordered DataNode pipeline. The client writes to DN1 which forwards to DN2 which forwards to DN3. Acks propagate back up the chain. Once all three acks reach the client, the block is committed and the client requests the next block allocation." diagram={`sequenceDiagram
   autonumber
@@ -303,7 +305,7 @@ The default HDFS rack-awareness policy for a replication factor of 3 follows a s
 2. **Replica 2**: place on a DataNode in a **different rack** from replica 1. This is the one cross-rack write. It ensures that no single rack failure can destroy all replicas.
 3. **Replica 3**: place on a **different DataNode in the same rack as replica 2**. This avoids a second cross-rack write while ensuring that if the rack containing replica 1 fails entirely, there are still 2 replicas on a separate rack.
 
-The result: 2 of 3 replicas survive any single rack failure (replicas 2 and 3 are on Rack B; replica 1 is on Rack A — either rack can fail independently). Only 1 cross-rack hop occurs during the write pipeline (DN1 on Rack A → DN2 on Rack B). Read locality: when a Spark task is scheduled on Rack A, it reads from replica 1 (rack-local). If Rack A is down, it reads from replicas 2 or 3 on Rack B. The placement policy is a configurable interface (`BlockPlacementPolicy`) — production clusters at companies like ByteDance and Facebook extend it to be datacenter-aware for geo-redundant deployments.
+The result: at least 1 of 3 replicas survives any single rack failure (replica 1 is on Rack A, replicas 2 and 3 are on Rack B: 2 survive if Rack A fails, 1 if Rack B fails). Only 1 cross-rack hop occurs during the write pipeline (DN1 on Rack A → DN2 on Rack B). Read locality: when a Spark task is scheduled on Rack A, it reads from replica 1 (rack-local). If Rack A is down, it reads from replicas 2 or 3 on Rack B. The placement policy is a configurable interface (`BlockPlacementPolicy`) — production clusters at companies like ByteDance and Facebook extend it to be datacenter-aware for geo-redundant deployments.
 
 ### NameNode HA with Quorum Journal Manager
 
@@ -323,7 +325,7 @@ The small files problem is not merely a performance inconvenience — at suffici
 
 The three principal mitigations:
 
-**SequenceFiles** aggregate many small records into one large file using a key-value binary format. A SequenceFile of 10 million log records stored as `(filename, bytes)` pairs takes one HDFS block and one INode. MapReduce reads SequenceFiles efficiently by splitting them at record boundaries. The downside is that individual records are not independently accessible — you must read a full block to find a specific record. Hive and Spark support SequenceFile as a native input format, so the change is transparent to analytic queries.
+**SequenceFiles** aggregate many small records into one large file using a key-value binary format. A SequenceFile of 10 million log records stored as `(filename, bytes)` pairs takes one INode and about 80 blocks (10 GB at 1 KB per record), instead of 10 million of each. MapReduce reads SequenceFiles efficiently by splitting them at record boundaries. The downside is that individual records are not independently accessible — you must read a full block to find a specific record. Hive and Spark support SequenceFile as a native input format, so the change is transparent to analytic queries.
 
 **HAR (HDFS Archive) files** pack an existing directory of small files into a single `.har` archive that is stored as a normal HDFS file. HAR maintains an index file mapping original file paths to byte offsets within the archive. This dramatically reduces NameNode INode count — thousands of original files become 3 HDFS files (index, master index, data). The caveat: HAR files cannot be appended to, and reading a single file from a HAR requires a seek into the archive — suitable for cold archival data, not active ingestion pipelines.
 
@@ -485,11 +487,11 @@ If the primary NameNode crashes when the SNN is in use (not QJM HA), recovery re
 
 <Pitfall title="Storing millions of small files directly in HDFS">
 
-HDFS block size and NameNode metadata overhead are intentionally tuned for large files. Every file — regardless of size — occupies one INode record in NameNode RAM (~200 bytes) and produces at least one block (128 MB allocation for even a 1-byte file at the storage layer). If you ingest 100 million small files (a common pattern in log pipelines, IoT telemetry, or per-event JSON writes), the consequences compound:
+HDFS block size and NameNode metadata overhead are intentionally tuned for large files. Every file — regardless of size — occupies one INode record in NameNode RAM (~200 bytes) and at least one block record (~50 bytes), even if it holds a single byte. If you ingest 100 million small files (a common pattern in log pipelines, IoT telemetry, or per-event JSON writes), the consequences compound:
 
-First, NameNode RAM: $100 \times 10^6 \times 200\ \text{bytes} = 20\ \text{GB}$ consumed just for INodes, plus block map entries. On a 200 GB NameNode heap this leaves little headroom and pushes GC pressure into territory where stop-the-world pauses become frequent — pausing all metadata operations for multiple seconds at a time.
+First, NameNode RAM: $100 \times 10^6 \times 200\ \text{bytes} = 20\ \text{GB}$ consumed just for INodes, plus 5 GB of block map entries. Eight such pipelines fill a 200 GB NameNode heap, and well before that GC pressure reaches territory where stop-the-world pauses become frequent — pausing all metadata operations for multiple seconds at a time.
 
-Second, storage efficiency: a 1 KB log file allocated to a 128 MB HDFS block wastes 127.999 MB of raw disk capacity (replicated 3×, so actually 384 MB wasted per 1 KB file). One hundred million such files waste 38.4 PB of raw storage for 100 GB of actual data.
+Second, slow reads. Disk space is not the problem, which surprises many people: a block file on a DataNode is only as long as its data, so a 1 KB log file takes about 1 KB per replica, not 128 MB. One hundred million such files need about 300 GB with 3× replication. What they waste is seeks: a job must look up and open one hundred million files to read 100 GB of actual data.
 
 Third, MapReduce/Spark job overhead: one task is spawned per block. One hundred million blocks means one hundred million map tasks — the YARN scheduler overhead alone exceeds the compute cost of the actual job. The pattern fails catastrophically at scale. The fix is upstream aggregation: buffer incoming records into SequenceFiles or Parquet files of at least 512 MB before writing to HDFS. Never write a file to HDFS that is smaller than one block unless you have an explicit, well-understood reason to do so.
 
@@ -507,9 +509,9 @@ When the Standby becomes the new Active, it does not immediately start serving r
 
 <Curveball question="You have 100 DataNodes. A network switch failure isolates 30 of them from the NameNode and the rest of the cluster. Some blocks have all 3 replicas on those 30 nodes. How does HDFS detect and recover from this, and how long does it take?">
 
-Detection happens via heartbeat timeout. DataNodes send a heartbeat every 3 seconds. The NameNode marks a DataNode as "stale" after 30 seconds without a heartbeat (configurable via `dfs.heartbeat.interval` and `dfs.namenode.heartbeat.recheck-interval`) and as "dead" after 10 minutes by default (`dfs.namenode.heartbeat.recheck-interval * 2`). After the switch failure, the NameNode begins marking the 30 isolated DataNodes as stale within 30 seconds and dead within 10 minutes.
+Detection happens via heartbeat timeout. DataNodes send a heartbeat every 3 seconds. The NameNode marks a DataNode as "stale" after 30 seconds without a heartbeat (`dfs.namenode.stale.datanode.interval`) and as "dead" after about 10 minutes by default (twice `dfs.namenode.heartbeat.recheck-interval` plus ten times `dfs.heartbeat.interval`, exactly 10.5 minutes). After the switch failure, the NameNode begins marking the 30 isolated DataNodes as stale after 30 seconds and dead after about 10 minutes.
 
-Upon marking DataNodes dead, the NameNode scans its BlocksMap for blocks whose replica count has fallen below the target replication factor (3). Blocks with all 3 replicas on the 30 isolated nodes are now at replication factor 0 from the NameNode's perspective (it cannot reach any replica). These blocks are queued as "under-replicated" in the NameNode's replication work queue. The NameNode instructs the 70 remaining DataNodes to create new replicas — selecting source DataNodes that hold a replica of the block and target DataNodes for the new copies.
+Upon marking DataNodes dead, the NameNode scans its BlocksMap for blocks whose replica count has fallen below the target replication factor (3). Blocks that still have 1 or 2 replicas on the healthy side are queued as "under-replicated" in the NameNode's replication work queue. The NameNode instructs the 70 remaining DataNodes to create new replicas — selecting source DataNodes that hold a replica of the block and target DataNodes for the new copies. Blocks with all 3 replicas on the 30 isolated nodes are now at 0 live replicas, so there is nothing to copy from. The NameNode reports them as missing, and reads of their files fail until the switch is repaired.
 
 Re-replication throughput is limited by `dfs.namenode.replication.max-streams` (default 2 streams per DataNode) to avoid saturating the cluster's network. With 70 DataNodes × 2 streams = 140 concurrent re-replication streams, each streaming ~128 MB blocks at ~100 MB/sec, the cluster handles ~14 GB/sec of re-replication. For the worst case where all 30 nodes had distinct blocks (30 nodes × 30 TB each = 900 TB affected), full re-replication takes roughly 900 TB / 14 GB/sec ≈ 18 hours. In practice, with 3× replication most blocks have at least one replica on the healthy 70 nodes — only blocks with all 3 replicas in the 30-node partition are truly unavailable, a smaller fraction. When the partition heals, the NameNode detects the DataNodes rejoining via heartbeat resume and rebalances over-replicated blocks back down to the target factor.
 

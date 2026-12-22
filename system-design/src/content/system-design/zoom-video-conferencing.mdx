@@ -9,7 +9,7 @@ companyFlavors: ["Zoom", "Google Meet", "Microsoft Teams", "WebEx"]
 prerequisites: ["design-a-cache", "cdn-design"]
 relatedQuestions: ["slack", "twitch-live-streaming", "discord"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design a video conferencing system like Zoom: WebRTC peer negotiation, SFU vs MCU topologies, simulcast for adaptive quality, jitter buffer management, and the network engineering behind 1-second latency for 1,000-person webinars."
 javaPackages:
   - "org.springframework.boot:spring-boot-starter-websocket:3.3.0"
@@ -71,7 +71,7 @@ Lock down these eight questions before sketching any architecture. Each answer c
 
 ## Non-functional requirements
 
-- **Scale**: 300 million daily meeting participants; peak 10 million concurrent participants across millions of simultaneous meetings.
+- **Scale**: 300 million daily meeting participants; peak 20 million concurrent participants across millions of simultaneous meetings.
 - **Audio latency**: p99 glass-to-glass audio latency under 150 ms on a stable connection (jitter-free path); p99 under 500 ms on a congested residential connection (jitter buffer engaged).
 - **Video latency**: p99 glass-to-glass video latency under 500 ms at 720p; degradation to lower simulcast layer is preferred over buffering.
 - **Packet loss resilience**: no visible audio artifacts up to 5% random packet loss (FEC + redundant encoding); no visible video freeze up to 3% loss (NACK + FEC); PLI keyframe recovery for loss spikes above 10%.
@@ -86,7 +86,7 @@ Daily active participants: 300 M. Average meeting duration: 45 minutes. Meetings
 
 $$\text{Concurrent participants} = \frac{300{,}000{,}000 \times 45\text{ min}}{16\text{ h} \times 60\text{ min/h}} \approx 14{,}000{,}000$$
 
-Round to **10 M concurrent participants** at sustained peak (accounting for non-uniform distribution and burst headroom).
+That is the average over the active hours. Round up to **20 M concurrent participants** at sustained peak (accounting for non-uniform distribution and burst headroom).
 
 **Per-participant bandwidth**
 
@@ -98,29 +98,29 @@ Total per participant: approximately **5.25 Mbps bidirectional** at 720p.
 
 **Aggregate SFU egress**
 
-$$\text{SFU egress} = 10{,}000{,}000 \times 3\text{ Mbps} = 30\text{ Pbps aggregate}$$
+$$\text{SFU egress} = 20{,}000{,}000 \times 3\text{ Mbps} = 60\text{ Tbps aggregate}$$
 
-This is distributed across thousands of geographically dispersed edge SFU clusters — no single datacenter approaches this number.
+This is distributed across thousands of geographically dispersed edge SFU clusters — no single datacenter has to carry it.
 
 **SFU server count**
 
 One SFU server (64-core, 10 Gbps NIC) can handle approximately 500 participants at 720p (packet forwarding is CPU-bound on SRTP cipher + RTP header inspection).
 
-$$\text{SFU servers} = \frac{10{,}000{,}000}{500} = 20{,}000 \text{ SFU servers at peak}$$
+$$\text{SFU servers} = \frac{20{,}000{,}000}{500} = 40{,}000 \text{ SFU servers at peak}$$
 
 **Signaling load**
 
-Average 5 participants per meeting; 10 M concurrent meetings; joins spread over 5-minute windows:
+Average 5 participants per meeting; 4 M concurrent meetings; joins spread over 5-minute windows:
 
-$$\text{Join events/s} = \frac{10{,}000{,}000 \times 5}{5 \times 60} \approx 167{,}000 \text{ WebSocket events/s}$$
+$$\text{Join events/s} = \frac{4{,}000{,}000 \times 5}{5 \times 60} \approx 67{,}000 \text{ WebSocket events/s}$$
 
-Signaling servers are horizontally scalable; 1,000 WebSocket servers at 200 connections each covers the load with headroom.
+Signaling servers are horizontally scalable, and the open connections decide how many you need: 20 M participants at 10,000 connections per server take 2,000 WebSocket servers. Each one then handles only about 33 joins a second.
 
 **Recording storage**
 
-If 10% of meetings are recorded at 720p (average 500 MB/hour):
+If 10% of meetings are recorded at 720p (average 500 MB/hour), at 5 participants per meeting:
 
-$$\text{Daily storage} = 300{,}000{,}000 \times \frac{45}{60}\text{ h} \times 10\% \times 500\text{ MB/h} \approx 1.1\text{ PB/day}$$
+$$\text{Daily storage} = \frac{300{,}000{,}000}{5} \times \frac{45}{60}\text{ h} \times 10\% \times 500\text{ MB/h} = 2.25\text{ PB/day}$$
 
 </Capacity>
 
@@ -138,6 +138,7 @@ Client to server — join a meeting and begin WebRTC negotiation:
   "meeting_id": "abc-123-xyz",
   "user_id": "u_9f3a",
   "display_name": "Alice",
+  "region": "us-east-1",
   "sdp_offer": "v=0\r\no=- 46... (full WebRTC SDP)"
 }
 ```
@@ -248,13 +249,17 @@ Value: JSON { display_name, is_muted, is_video_on, sfu_server_addr,
               video_track_id, audio_track_id, joined_at_epoch }
 ```
 
-**sfu_assignments** — which SFU cluster owns this meeting:
+**sfu_assignments** — which SFU cluster serves this meeting in one region, and the region's hash ring:
 
 ```text
-Key:   meeting:{meeting_id}:sfu
+Key:   meeting:{meeting_id}:sfu:{region}
 Type:  String (or List for cascaded multi-SFU)
 Value: "sfu-us-east-1a.internal:8443"
 TTL:   86400
+
+Key:   sfu_ring:{region}
+Type:  Sorted Set
+Value: "sfu-us-east-1a.internal:8443#17" (100 of these per SFU), score = its hash
 ```
 
 **signaling_sessions** — maps a user's current WebSocket connection to a signaling server:
@@ -294,7 +299,7 @@ CREATE TABLE recordings (
   participant SFU as SFU Server
 
   CA->>SS: WS connect + {type:join, meeting_id, sdp_offer}
-  SS->>RD: GET meeting:{id}:sfu
+  SS->>RD: GET meeting:{id}:sfu:us-east-1
   RD-->>SS: sfu-us-east-1a:8443
   SS->>SFU: Forward SDP offer (gRPC)
   SFU-->>SS: SDP answer + ICE candidates
@@ -336,7 +341,7 @@ The choice of server topology is the single most consequential architectural dec
 
 **MCU (Multipoint Control Unit)** solves the client bandwidth problem by centralizing all mixing on a server. Each participant uploads one stream to the MCU and downloads one composite stream. From the client's perspective the call is always a two-party WebRTC connection regardless of group size. The server cost is ruinous: the MCU must decode every incoming stream, composite video frames using a layout engine (CPU/GPU intensive), and re-encode the composite for every outgoing stream. A 16-person 720p MCU call requires 16 decoder instances and 16 encoder instances running simultaneously, with a typical server handling fewer than 10 such calls. GPU-accelerated MCU infrastructure costs 10-50x more per participant-hour than SFU. There is also an inherent 500 ms+ latency from the decode-composite-encode pipeline.
 
-**SFU (Selective Forwarding Unit)** is the architecture used by Zoom, Google Meet, Microsoft Teams, and every other modern video conferencing system at scale. The SFU receives RTP packets from senders and forwards them — without decoding — to selected subscribers. SRTP packets are forwarded as opaque byte arrays; the SFU inspects only the RTP header (sequence number, timestamp, SSRC) to make forwarding decisions. This makes the SFU CPU-efficient: the bottleneck is network I/O and SRTP cipher (AES-128-GCM), not video processing. The SFU tradeoff: each receiver downloads multiple streams (one per visible participant) rather than a single composite. This is managed through active-speaker selection — in a 100-person meeting, a client only downloads 4-6 streams (active speaker + a few others), not 99. The SFU tracks audio levels reported by participants and routes only the relevant streams to each subscriber.
+**SFU (Selective Forwarding Unit)** is the architecture used by Zoom, Google Meet, Microsoft Teams, and every other modern video conferencing system at scale. The SFU receives RTP packets from senders and forwards them — without decoding — to selected subscribers. It re-encrypts each packet for each receiver but never decodes the video; to make forwarding decisions it reads only the RTP header (sequence number, timestamp, SSRC, audio level). This makes the SFU CPU-efficient: the bottleneck is network I/O and SRTP cipher (AES-128-GCM), not video processing. The SFU tradeoff: each receiver downloads multiple streams (one per visible participant) rather than a single composite. This is managed through active-speaker selection — in a 100-person meeting, a client only downloads 4-6 streams (active speaker + a few others), not 99. The SFU tracks audio levels reported by participants and routes only the relevant streams to each subscriber.
 
 ### Simulcast and bandwidth adaptation
 
@@ -374,9 +379,9 @@ When the SFU receives an active speaker change, it simultaneously updates the si
 
 The signaling server is intentionally stateless at the application layer, pushing all meeting state into Redis. A WebSocket load balancer (HAProxy or AWS NLB with sticky sessions) routes a client's WebSocket connection to a signaling server instance; if that instance crashes, the client reconnects and a different instance can serve the session by reading state from Redis. Stateless signaling servers can be horizontally scaled without any session migration logic.
 
-SFU assignment uses consistent hashing on the meeting_id. The consistent hash ring maps meeting IDs to SFU clusters; all participants joining the same meeting land on the same SFU cluster, ensuring the SFU can internally forward streams between participants without crossing network boundaries. The consistent hash ring is stored in Redis and updated as SFU instances are added or drained. Geographic selection adds a second dimension: clients report their geolocation (from IP geolookup) to the signaling server, which selects the hash ring for the nearest regional SFU pool. A participant in Tokyo is assigned to an Asia-Pacific SFU cluster regardless of where the meeting was created.
+SFU assignment uses consistent hashing on the meeting_id. Each region has a consistent hash ring that maps meeting IDs to SFU clusters; all participants joining the same meeting from one region land on the same SFU cluster, ensuring the SFU can internally forward streams between them without crossing network boundaries. The ring is stored in Redis and updated as SFU instances are added or drained. Geographic selection comes first: clients report their region (from IP geolookup) to the signaling server, which selects the hash ring for the nearest regional SFU pool. A participant in Tokyo is assigned to an Asia-Pacific SFU cluster regardless of where the meeting was created, and the regional SFUs of a meeting exchange their streams.
 
-For webinars with more than 500 participants, a single SFU server cannot handle the full participant count within its NIC bandwidth budget. These large meetings use a **cascade SFU topology**: a root SFU receives streams from all senders and connects to a tier of leaf SFUs; each leaf SFU serves a subset of subscribers. The root SFU forwards each sender's stream to all leaf SFUs that have at least one subscriber interested in that sender. Leaf SFUs perform per-subscriber simulcast layer selection independently. The cascade adds one additional network hop (root SFU to leaf SFU) but keeps each SFU's participant count within single-server limits. This cascade is transparent to clients — they connect to their assigned leaf SFU and communicate with the signaling server exactly as in a small meeting.
+For webinars with more than 500 participants, a single SFU server cannot handle the full participant count within its CPU budget. These large meetings use a **cascade SFU topology**: a root SFU receives streams from all senders and connects to a tier of leaf SFUs; each leaf SFU serves a subset of subscribers. The root SFU forwards each sender's stream to all leaf SFUs that have at least one subscriber interested in that sender. Leaf SFUs perform per-subscriber simulcast layer selection independently. The cascade adds one additional network hop (root SFU to leaf SFU) but keeps each SFU's participant count within single-server limits. This cascade is transparent to clients — they connect to their assigned leaf SFU and communicate with the signaling server exactly as in a small meeting.
 
 ## Java integration
 
@@ -386,20 +391,19 @@ For webinars with more than 500 participants, a single SFU server cannot handle 
 package com.zoom.meeting.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.lettuce.core.Limit;
+import io.lettuce.core.Range;
+import io.lettuce.core.Range.Boundary;
 import io.lettuce.core.api.sync.RedisCommands;
 import org.springframework.stereotype.Service;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 @Service
 public class MeetingSignalingService {
 
     private static final int TTL_SECONDS = 86_400;
-    private static final List<String> SFU_POOL = List.of(
-        "sfu-us-east-1a.internal:8443",
-        "sfu-us-east-1b.internal:8443",
-        "sfu-eu-west-1a.internal:8443",
-        "sfu-ap-east-1a.internal:8443"
-    );
+    private static final int POINTS_PER_SFU = 100;
 
     private final RedisCommands<String, String> redis;
     private final ObjectMapper mapper;
@@ -410,14 +414,32 @@ public class MeetingSignalingService {
         this.mapper = mapper;
     }
 
-    public String assignSfu(String meetingId) {
-        String key = "meeting:" + meetingId + ":sfu";
+    public String assignSfu(String meetingId, String region) {
+        String key = "meeting:" + meetingId + ":sfu:" + region;
         String existing = redis.get(key);
         if (existing != null) return existing;
-        int index = Math.abs(meetingId.hashCode()) % SFU_POOL.size();
-        String sfuAddr = SFU_POOL.get(index);
+        // The first SFU on the region's ring at or after the meeting's own position
+        String ring = "sfu_ring:" + region;
+        List<String> next = redis.zrangebyscore(ring,
+            Range.from(Boundary.including(ringPosition(meetingId)), Boundary.unbounded()),
+            Limit.from(1));
+        if (next.isEmpty()) next = redis.zrange(ring, 0, 0); // past the end: wrap around
+        String sfuAddr = next.get(0).split("#")[0];
         redis.setex(key, TTL_SECONDS, sfuAddr);
         return sfuAddr;
+    }
+
+    /** Called when an SFU starts. Many points per SFU spread the meetings evenly. */
+    public void addSfu(String region, String sfuAddr) {
+        for (int i = 0; i < POINTS_PER_SFU; i++) {
+            String point = sfuAddr + "#" + i;
+            redis.zadd("sfu_ring:" + region, ringPosition(point), point);
+        }
+    }
+
+    private static long ringPosition(String s) { // 48 bits of an MD5 hash
+        return UUID.nameUUIDFromBytes(s.getBytes(StandardCharsets.UTF_8))
+            .getMostSignificantBits() >>> 16;
     }
 
     public void addParticipant(String meetingId, String userId,
@@ -485,8 +507,7 @@ public class MeetingController {
     public MeetingResponse createMeeting(@RequestBody CreateMeetingRequest req) {
         String meetingId  = UUID.randomUUID().toString();
         String joinToken  = UUID.randomUUID().toString();
-        String sfuEndpoint = signalingService.assignSfu(meetingId);
-        return new MeetingResponse(meetingId, joinToken, sfuEndpoint);
+        return new MeetingResponse(meetingId, joinToken); // the SFU is chosen at the first join
     }
 
     @GetMapping("/{id}/participants")
@@ -501,7 +522,7 @@ public class MeetingController {
 
     @MessageMapping("/join")
     public void handleJoin(JoinMessage msg) throws Exception {
-        String sfuAddr = signalingService.assignSfu(msg.meetingId());
+        String sfuAddr = signalingService.assignSfu(msg.meetingId(), msg.region());
         signalingService.addParticipant(
             msg.meetingId(), msg.userId(), sfuAddr, msg.displayName());
         ws.convertAndSend(
@@ -511,9 +532,9 @@ public class MeetingController {
     }
 
     public record CreateMeetingRequest(String hostUserId, String topic) {}
-    public record MeetingResponse(String meetingId, String joinToken, String sfuEndpoint) {}
+    public record MeetingResponse(String meetingId, String joinToken) {}
     public record JoinMessage(String meetingId, String userId,
-                               String displayName, String sdpOffer) {}
+                               String displayName, String region, String sdpOffer) {}
 }
 ```
 
@@ -524,7 +545,7 @@ public class MeetingController {
 |---|---|---|---|---|
 | P2P mesh | None — zero server involvement in media | O(N) upload per client — catastrophic at N > 4 | 3–4 practical limit (residential uplink) | Lowest — direct path, no server hop |
 | MCU (server mixing) | Extremely high — decode + composite + encode for every stream; GPU fleet required | Minimal — one upload, one download regardless of N | Theoretically unlimited, economically limited to ~50 per server | High — 500 ms+ encode-decode pipeline adds unavoidable latency |
-| SFU (basic, forward all) | Low — packet routing only, no transcoding; SRTP cipher is the bottleneck | O(N) download per client — grows with meeting size | 500–1,000 per SFU instance (NIC-bound not CPU-bound) | Very low — one network hop through SFU, no codec processing |
+| SFU (basic, forward all) | Low — packet routing only, no transcoding; SRTP cipher is the bottleneck | O(N) download per client — grows with meeting size | 500–1,000 per SFU instance (CPU-bound, not NIC-bound) | Very low — one network hop through SFU, no codec processing |
 | SFU + simulcast + active speaker | Low to medium — per-subscriber bandwidth estimation adds CPU; otherwise same as SFU | Controlled — client downloads only top-N speakers at adaptive quality; typical 2–4 Mbps down | 100 per meeting (regular); 1,000+ with cascaded SFU for webinars | Very low — same as basic SFU; simulcast layer switching adds < 1 RTT of switching latency |
 </TradeoffTable>
 
@@ -547,9 +568,9 @@ The solution is join rate-limiting with a virtual waiting room: the signaling se
 <Curveball>
 **"Zoom needs to offer end-to-end encryption for meetings. How does E2E encryption change the SFU architecture — specifically, if the SFU can't decrypt, how do you do active-speaker detection?"**
 
-Standard Zoom uses SRTP with server-held keys: the SFU decrypts SRTP to inspect RTP headers and audio level extensions, then re-encrypts for forwarding. E2E encryption (E2EE) means clients hold the media keys and the SFU cannot decrypt the media payload. The SFU becomes a true black-box forwarder — it forwards opaque encrypted packets without reading audio levels.
+In a standard WebRTC SFU, each connection has its own SRTP keys: the SFU decrypts every packet with the sender's keys and re-encrypts it with each receiver's keys, so it could read the media. Zoom's own clients share one meeting key instead, but Zoom's servers hold that key too. E2E encryption (E2EE) means only the clients hold the media keys and the SFU cannot decrypt the media payload. It forwards content it cannot read. The RTP header stays readable for the SFU, because without sequence number, timestamp and SSRC it could not forward anything.
 
-Active speaker detection must move client-side. In E2EE mode, each participant's browser reads its own microphone audio level (already available from the WebRTC API's `getStats()` or the Web Audio API `AnalyserNode`) and sends a signed audio level metadata message over the signaling channel (not in the media stream). The signaling server aggregates these self-reported levels and broadcasts the active speaker. The vulnerability is that participants could spoof their reported audio level; Zoom's E2EE implementation uses a cryptographic signature on the level report using the participant's E2EE identity key pair, allowing other participants to verify authenticity. SFU-based simulcast layer selection also changes: without reading audio levels, the SFU relies entirely on the active speaker metadata channel and subscriber-reported bandwidth preferences for layer selection, rather than server-side audio level observation. E2EE is architecturally compatible with SFU forwarding; the cost is losing any server-side media intelligence that requires payload inspection.
+Active speaker detection can therefore stay on the SFU: the audio level (RFC 6464) is an RTP header extension, outside the encrypted payload. The price is metadata: the server learns who speaks when, but not what is said. If the levels must stay private too, detection moves client-side. Each participant's browser reads its own microphone audio level (already available from the WebRTC API's `getStats()` or the Web Audio API `AnalyserNode`) and sends it to the other participants, encrypted with the meeting key, and each client picks the active speaker itself. SFU-based simulcast layer selection then changes too: without audio levels, the SFU relies on the `simulcast_layer` requests of each subscriber and on its bandwidth estimate. Those requests still hint at who is speaking. In both designs the level is self-reported, so a participant can spoof it: a signature proves who sent the report, not that the level is true. E2EE is architecturally compatible with SFU forwarding; the cost is losing any server-side media intelligence that requires payload inspection.
 </Curveball>
 
 <Curveball>
@@ -563,7 +584,7 @@ The host receives a `participant_waiting` event via their signaling WebSocket. W
 ## Further reading
 
 - **WebRTC specification** — W3C WebRTC 1.0: Real-Time Communication Between Browsers: w3.org/TR/webrtc/
-- **RFC 8888** — RTP Control Protocol (RTCP) Feedback for Congestion Control: IETF RFC 8888 documents the Transport-CC feedback mechanism used by Google Congestion Control in libwebrtc.
+- **RFC 8888** — RTP Control Protocol (RTCP) Feedback for Congestion Control: the IETF standard for reporting the arrival time of every packet to the sender. The Transport-CC extension that Google Congestion Control uses in libwebrtc has the same purpose, but it is a separate format (draft-holmer-rmcat-transport-wide-cc-extensions).
 - **Jitsi Meet architecture** — "How Jitsi Videobridge Works" on the Jitsi blog: deep dive into an open-source SFU implementation with specific details on simulcast, bandwidth estimation, and the bridge's internal RTP routing engine.
 - **Scalable Video Coding for WebRTC** — Google Research paper by Kranch and Raman: the theoretical foundation for simulcast and SVC (Scalable Video Coding) in WebRTC, with performance measurements from real-world Chrome deployments.
 - **RFC 5764** — DTLS Extension to Establish Keys for the SRTP: the key negotiation mechanism underlying all WebRTC media security; essential reading for understanding the security boundary between signaling and media planes.

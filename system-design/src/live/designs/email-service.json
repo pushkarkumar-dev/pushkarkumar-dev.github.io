@@ -1,7 +1,7 @@
 {
   "one": "Takes in mail from any server in the world. Cheap checks drop most spam first, so the slow ML model sees only the rest.",
   "load": { "n": 173000, "unit": "emails a second" },
-  "numbers": [["15 billion", "emails a day"], ["99.9%", "of incoming mail is spam or malware"], ["200ms", "to check one email"], ["1.8 billion", "mailboxes"]],
+  "numbers": [["15 billion", "emails a day"], ["99.9%", "of spam must be caught"], ["200ms", "to check one email"], ["1.8 billion", "mailboxes"]],
   "nodes": {
     "world": { "t": "Other mail servers", "sub": "Outlook, Yahoo and others", "k": "outside", "at": [0, 0], "cap": 30, "what": "Any server on the internet may bring mail, and anyone can forge a sender's name." },
     "mx": { "t": "SMTP receivers", "sub": "the front door for mail", "k": "door", "at": [1, 0], "what": "Speak SMTP, the language of mail servers. They keep nothing, so more of them can be added easily." },
@@ -47,7 +47,7 @@
     ] }
   ],
   "breaks": {
-    "spam": "The ML model needs 50–150ms for one mail. The early checks remove the vast majority of spam, so it only has to look at a small part.",
+    "spam": "The ML model needs 50–150ms for one mail. The early checks remove the vast majority of spam, so it only has to look at what is left.",
     "s3": "A 500 KB body stored in Cassandra is read and rewritten each time the database merges its files. At this rate it would fall behind for good.",
     "relay": "If all mail leaves from the same IP addresses, one bad campaign is enough and everyone's password resets land in spam.",
     "es": "Mail is private, so a search never needs more than one user's shard. More shards do not make a search slower."

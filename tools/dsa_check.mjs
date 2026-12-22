@@ -9,6 +9,8 @@ const dir = new URL('../dsa-assets/data/', import.meta.url);
 for (const f of fs.readdirSync(dir)) (0, eval)(fs.readFileSync(new URL(f, dir), 'utf8'));
 const want = process.argv.slice(2).map(Number);
 const list = window.PROBLEMS.filter((p) => !want.length || want.includes(p.id));
+// Problem 116: the values alone say nothing, the answer is in the next links
+const linked = (root) => { const out = []; for (let first = root; first; first = first.f.left) { const row = []; for (let n = first; n; n = n.f.next) row.push(toPlain(n.f.val)); out.push(row); } return out; };
 const norm = (v, any) => (any && Array.isArray(v) ? v.map((x) => JSON.stringify(Array.isArray(x) && any === 1 ? [...x].sort() : x)).sort().join() : JSON.stringify(v));
 let good = 0; const long = [];
 for (const p of list) {
@@ -22,6 +24,7 @@ for (const p of list) {
     const got = toPlain(c.out ? r.finals[sig.ps.findIndex((q) => q.n === c.out)] : r.result);
     if (r.error) say('stops: ' + r.error);
     else if (norm(got, c.any) !== norm(c.x, c.any)) say(`gives ${JSON.stringify(got)}, the right answer is ${JSON.stringify(c.x)}`);
+    else if (c.levels && JSON.stringify(linked(r.result)) !== JSON.stringify(c.levels)) say(`links ${JSON.stringify(linked(r.result))}, should be ${JSON.stringify(c.levels)}`);
     else { good++; long.push([r.steps.length, p.id]); }
   } catch (e) { say('ENGINE ' + e.message + (want.length ? '\n' + e.stack : '')); }
 }

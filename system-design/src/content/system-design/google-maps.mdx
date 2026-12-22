@@ -9,7 +9,7 @@ companyFlavors: ["Google Maps", "Apple Maps", "HERE", "OpenStreetMap", "Waze"]
 prerequisites: []
 relatedQuestions: ["yelp-nearby-places", "google-search", "typeahead-autocomplete"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design the core systems behind Google Maps: a tile-based map rendering pipeline, a routing engine using Contraction Hierarchies for sub-second driving directions on billions of edges, and a real-time traffic ingestion system that continuously updates route weights."
 javaPackages: ["org.locationtech.jts:jts-core:1.19.0", "org.springframework.boot:spring-boot-starter-webflux:3.3.0", "redis.clients:jedis:5.1.3"]
 ---
@@ -26,16 +26,16 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 <Bookmark slug="google-maps" title="Design Google Maps + Routing" />
 
 <Tldr>
-- Map tiles are pre-rendered at zoom levels 0–22 (zoom 0 = whole world, zoom 22 = building-level). Tile pyramid: at zoom z, there are 4^z tiles. Zoom 18 alone = 68 billion tiles. All tiles cached at CDN edge nodes globally.
+- Map tiles cover zoom levels 0–22 (zoom 0 = whole world, zoom 22 = building-level). Levels 0–14 are pre-rendered worldwide, 15–18 for populated areas, and 19–22 on demand. Tile pyramid: at zoom z, there are 4^z tiles. Zoom 18 alone = 68 billion tiles. All tiles cached at CDN edge nodes globally.
 - Routing graph: Earth's road network contains ~1 billion edges. Vanilla Dijkstra on 1B edges takes minutes per query. Contraction Hierarchies (CH) precomputes "shortcut" edges that skip low-importance nodes, reducing query time to milliseconds on the same graph.
-- Real-time traffic: hundreds of millions of devices send GPS pings every 15–30 seconds. A streaming pipeline aggregates pings into per-segment speed observations, updates edge weights in the routing graph, and triggers re-routing if a faster path emerges.
-- S2 cells (Google's spherical geometry library): decompose Earth's surface into a hierarchy of quadrilateral cells on a Hilbert space-filling curve. A cell at level 14 covers roughly 600 m². Used for geospatial indexing — mapping a GPS coordinate to the set of road segments it belongs to runs in O(1).
+- Real-time traffic: 100 million devices each send a GPS ping every 30 seconds. A streaming pipeline aggregates pings into per-segment speed observations, updates edge weights in the routing graph, and triggers re-routing if a faster path emerges.
+- S2 cells (Google's spherical geometry library): decompose Earth's surface into a hierarchy of quadrilateral cells on a Hilbert space-filling curve. A cell at level 14 covers roughly 0.3 km², about 550 m on a side. Used for geospatial indexing — mapping a GPS coordinate to the set of road segments it belongs to runs in O(1).
 - ETA = sum of (edge length / edge speed) along the chosen route, corrected by an ML model trained on historical completion times. Model features: time of day, day of week, live traffic observations, weather, and historical ETA error on geometrically similar routes. Google reports a range ("Arrive between 3:15 and 3:25"), not a point estimate.
 </Tldr>
 
 ## Why maps is a different class of problem
 
-Most system design questions ask you to optimize one dominant variable: write throughput (Kafka), read latency (cache), or consistency (distributed lock). Google Maps is different because it is simultaneously three unrelated systems that happen to share a geographic coordinate space. The first is a **static tile serving pipeline** — pre-rendering rasterized images of the planet at 23 zoom levels and delivering them from CDN edge nodes in under 200 ms worldwide. The second is a **graph routing engine** — running shortest-path algorithms over a road network with a billion edges fast enough that a user never waits. The third is a **real-time stream processing pipeline** — ingesting hundreds of millions of GPS pings per minute from mobile devices, aggregating them into per-segment speed estimates, and feeding those estimates back into the routing graph continuously.
+Most system design questions ask you to optimize one dominant variable: write throughput (Kafka), read latency (cache), or consistency (distributed lock). Google Maps is different because it is simultaneously three unrelated systems that happen to share a geographic coordinate space. The first is a **static tile serving pipeline** — rendering images of the planet at 23 zoom levels, in advance where people look most, and delivering them from CDN edge nodes in under 200 ms worldwide. The second is a **graph routing engine** — running shortest-path algorithms over a road network with a billion edges fast enough that a user never waits. The third is a **real-time stream processing pipeline** — ingesting hundreds of millions of GPS pings per minute from mobile devices, aggregating them into per-segment speed estimates, and feeding those estimates back into the routing graph continuously.
 
 These three subsystems interact but are architecturally independent. The tile pipeline is a batch ETL job that runs when map data changes. The routing engine is a query engine over an in-memory graph. The traffic pipeline is a streaming job that produces edge weight updates. Interviews that conflate them — treating "serving maps" and "computing routes" as one system — miss the opportunity to reason clearly about any of the three. Your first move in an interview is to name all three, scope which ones you'll design, and ask which matters most to the interviewer.
 
@@ -93,7 +93,7 @@ $$
 \text{tile storage} = 91 \times 10^9 \times 20 \text{ KB} \approx 1.8 \text{ PB}
 $$
 
-This is the pre-rendered tile corpus at 20 KB average. In practice, tiles at zoom 0–10 are tiny (the whole world fits in a few GB at low zoom); the storage is dominated by zoom 15–18 where per-tile detail is high. Tiles are stored in object storage (GCS/S3) and served via a globally distributed CDN. The CDN cache hit rate for popular tiles exceeds 99%, so origin storage throughput is not the bottleneck.
+This is the upper limit: every tile up to zoom 18, at 20 KB average. Pre-rendering zoom 15–18 only for populated areas takes much less. In practice, tiles at zoom 0–10 are tiny (the whole world fits in a few GB at low zoom); the storage is dominated by zoom 15–18 where per-tile detail is high. Tiles are stored in object storage (GCS/S3) and served via a globally distributed CDN. The CDN cache hit rate for popular tiles exceeds 99%, so origin storage throughput is not the bottleneck.
 
 **Road network graph**
 
@@ -203,14 +203,14 @@ Shortcuts are stored in the same adjacency list format as real edges, distinguis
   TrafficIngest --> Aggregator[Segment Aggregator\nFlink Streaming]
   Aggregator --> TrafficDB
 
-  OSM[Map Data\nOpenStreetMap / HERE] --> TileGen[Tile Generator\nMapnik / Valhalla]
+  OSM[Map Data\nOpenStreetMap / HERE] --> TileGen[Tile Generator\nMapnik]
   TileGen --> TileStore[Tile Store\nGCS + CDN]`} />
 
 **Tile serving path:** The client requests `GET /maps/tiles/15/16384/10921.png`. The CDN checks its edge cache. On a hit (99%+ of the time for populated areas), the PNG is returned directly without touching origin. On a miss, the CDN fetches from GCS. GCS serves the pre-rendered tile. If a tile has not been pre-rendered (e.g., very high zoom over ocean), the Tile Generator produces it on-demand and stores it in GCS for future requests.
 
 **Routing path:** The client calls `GET /directions?origin=37.7749,-122.4194&destination=37.3382,-121.8863&mode=driving`. The Routing API service reads current traffic state for the relevant geographic region from Redis, builds a weight-adjusted in-memory edge snapshot, and invokes the CH bidirectional Dijkstra. The result is an ordered list of node IDs (the path), which is unpacked to real waypoints, decorated with turn-by-turn instructions, and returned with an ETA range.
 
-**Traffic ingestion path:** Mobile clients batch GPS pings and POST to `/traffic/pings` every 30 seconds. The Traffic Ingest service writes each ping as a Kafka message with topic `gps-pings`. A Flink streaming job consumes from Kafka, maps each GPS coordinate to the nearest road segment using the S2 cell index, computes median speed per segment over a 5-minute sliding window, and writes results to Redis. The routing engine's next query picks up the updated weights without any explicit invalidation signal.
+**Traffic ingestion path:** Mobile clients batch GPS pings and POST to `/traffic/pings` every 30 seconds. The Traffic Ingest service writes each ping as a Kafka message with topic `gps-pings`. A Flink streaming job consumes from Kafka, maps each GPS coordinate to the nearest road segment using the S2 cell index, computes the harmonic mean speed per segment over a 5-minute sliding window, and writes results to Redis. The routing engine's next query picks up the updated weights without any explicit invalidation signal.
 
 ## Deep dives
 
@@ -244,13 +244,13 @@ The query complexity is $O(n_s \log n_s + n_t \log n_t)$ where $n_s$ and $n_t$ a
 
 **Unpacking the path.** The CH route is a sequence of node IDs including shortcut edges. Each shortcut edge represents a bypassed contracted node. Unpacking recursively expands each shortcut back to the original edges, yielding the full path with all real waypoints. This unpacking step is fast (linear in the path length) and produces the turn-by-turn waypoint sequence.
 
-**Traffic integration.** CH is precomputed assuming static edge weights (speed limits). When traffic changes edge weights, there are two options: (1) re-run CH preprocessing from scratch — this takes hours and is not feasible in real time; (2) use a hybrid: keep the static CH structure but apply traffic multipliers at query time. If a segment's current speed is 40% of its speed limit (due to congestion), its edge weight at query time is `length / (speedLimit * 0.4)`. This breaks the strict CH correctness guarantee but in practice yields near-optimal routes. For more significant disruptions (road closures), a small set of edges can be "forbidden" during the query, and the CH bidirectional search avoids them.
+**Traffic integration.** CH is precomputed assuming static edge weights (speed limits). When traffic changes edge weights, there are two options: (1) re-run CH preprocessing from scratch — this takes hours and is not feasible in real time; (2) use a hybrid: keep the static CH structure but apply traffic multipliers at query time. If a segment's current speed is 40% of its speed limit (due to congestion), its edge weight at query time is `length / (speedLimit * 0.4)`. This breaks the strict CH correctness guarantee but in practice yields near-optimal routes. A road closure needs more than a blocked edge, because the shortcuts built over the closed road must change too. The Curveball about the parade below shows how.
 
 ### Real-time traffic ingestion
 
 GPS pings from mobile apps arrive at 3.3 million per second globally. The pipeline must ingest, aggregate, and deliver segment-level speed estimates to the routing engine within 5 minutes of a road condition changing.
 
-**Ingestion layer.** Mobile clients (Android, iOS) batch pings and POST to the traffic ingestion endpoint. The ingest service writes each ping to Kafka with the topic `gps-pings-{region}`, partitioned by geographic region (a coarse S2 cell at level 4, covering roughly 500 km²). This partitioning ensures that all pings from the same region are processed by the same Flink task, keeping the segment aggregation stateful but not requiring cross-partition joins.
+**Ingestion layer.** Mobile clients (Android, iOS) batch pings and POST to the traffic ingestion endpoint. The ingest service writes each ping to Kafka with the topic `gps-pings-{region}`, partitioned by geographic region (a coarse S2 cell at level 4, covering roughly 330,000 km², about 575 km on a side). This partitioning ensures that all pings from the same region are processed by the same Flink task, keeping the segment aggregation stateful but not requiring cross-partition joins.
 
 **Segment mapping using S2 cells.** A GPS coordinate (lat, lng) must be mapped to a road segment ID. The S2 library decomposes Earth's surface into a hierarchy of cells indexed on a Hilbert curve, which preserves geographic locality — nearby points on Earth have nearby S2 cell IDs. For each Kafka partition (S2 level-4 cell), the Flink task maintains an in-memory S2 level-14 cell index that maps cell IDs to lists of road segments intersecting that cell. Mapping a GPS ping to its road segment is an O(1) lookup: compute the S2 cell ID at level 14 for the ping's coordinates, look up candidate segments, and pick the closest one using Euclidean distance from the GPS point to the segment's geometry.
 
@@ -264,7 +264,7 @@ The naive ETA is the sum of `edgeLength / edgeSpeed` along the route edges. This
 
 **Historical speed model.** For each road segment, a historical model stores the median observed speed broken down by hour of day (24 buckets) and day of week (7 buckets). This gives a 168-cell lookup table per segment. The historical model is the fallback when live GPS data is sparse. It is trained weekly from trip completion data — the actual travel time of completed navigating sessions is used as the ground truth to calibrate segment speeds.
 
-**Live traffic correction.** If a segment has a live traffic observation (median speed from the Flink aggregator), the routing engine blends the historical and live estimates: a weighted average with the live observation weighted by its confidence score (proportional to the number of pings in the window). A segment with 100 recent pings gets nearly 100% weight on the live observation; a segment with 5 pings gets 70% historical, 30% live.
+**Live traffic correction.** If a segment has a live traffic observation (harmonic mean speed from the Flink aggregator), the routing engine blends the historical and live estimates: a weighted average with the live observation weighted by its confidence score (proportional to the number of pings in the window). A segment with 100 recent pings gets nearly 100% weight on the live observation; a segment with 5 pings gets 70% historical, 30% live.
 
 **ML-based ETA correction.** The blended speed-based ETA is the input feature to a gradient boosting model (Google uses a deep learning model in production) that predicts the delta between speed-based ETA and actual travel time. Features include: time of day, day of week, total route distance, number of intersections, road class distribution along the route, current traffic density in the region, historical ETA error on geometrically similar routes in the last 30 days, and weather. The model is trained on millions of completed trips and re-trained weekly. The output is a corrected ETA along with a confidence interval — the 10th and 90th percentile of the predicted arrival time distribution. This is what produces the "Arrive between 3:15 and 3:25" display rather than a single timestamp.
 
@@ -347,17 +347,12 @@ public class DirectionsController {
 
     @GetMapping
     public DirectionsResponse route(
-            @RequestParam double originLat,
-            @RequestParam double originLng,
-            @RequestParam double destLat,
-            @RequestParam double destLng,
+            @RequestParam LatLng origin,       // "37.7749,-122.4194"
+            @RequestParam LatLng destination,
             @RequestParam(defaultValue = "driving") String mode) {
 
-        LatLng origin = new LatLng(originLat, originLng);
-        LatLng dest   = new LatLng(destLat, destLng);
-
-        EdgeWeightSnapshot weights = traffic.getCurrentWeights(origin, dest);
-        Route route = engine.route(origin, dest, TransportMode.of(mode), weights);
+        EdgeWeightSnapshot weights = traffic.getCurrentWeights(origin, destination);
+        Route route = engine.route(origin, destination, TransportMode.of(mode), weights);
         EtaEstimate eta = traffic.estimateEta(route);
 
         return new DirectionsResponse(
@@ -377,9 +372,16 @@ public class DirectionsController {
         List<String> instructions
     ) {}
 }
+
+public record LatLng(double lat, double lng) {
+    public static LatLng valueOf(String text) { // Spring reads the parameter with this; bad input gives a 400
+        String[] parts = text.split(",");
+        return new LatLng(Double.parseDouble(parts[0]), Double.parseDouble(parts[1]));
+    }
+}
 ```
 
-The `traffic.getCurrentWeights(origin, dest)` call fetches an immutable `EdgeWeightSnapshot` — a copy of the current traffic-adjusted edge weights for the geographic bounding box of the query. The routing engine queries this snapshot, not a live mutable map, so there are no concurrent modification hazards during the Dijkstra traversal. A background thread in `TrafficService` refreshes the snapshot every 30 seconds from Redis. This pattern — immutable snapshot, background refresh — decouples query correctness from traffic update frequency.
+The `traffic.getCurrentWeights(origin, destination)` call fetches an immutable `EdgeWeightSnapshot` — a copy of the current traffic-adjusted edge weights for the geographic bounding box of the query. The routing engine queries this snapshot, not a live mutable map, so there are no concurrent modification hazards during the Dijkstra traversal. A background thread in `TrafficService` refreshes the snapshot every 30 seconds from Redis. This pattern — immutable snapshot, background refresh — decouples query correctness from traffic update frequency.
 
 <TradeoffTable title="Routing algorithm comparison for road networks">
 
@@ -414,13 +416,13 @@ This pattern is a specific instance of the general "copy-on-write" or "epoch-bas
 
 <Curveball question="A city blocks off 10 streets for a parade at 9 AM. These road closures need to be reflected in routing immediately. CH preprocessing takes 4 hours. How do you handle real-time road closures without re-running full CH preprocessing?">
 
-The key insight is that real-time closures are a **penalty** on specific edges, not a topology change that invalidates the full CH hierarchy. Two approaches work in practice.
+The key insight is that a closure changes the **weight** of a few edges, not the topology that the hierarchy was built from. But blocking only the closed edges is not enough. A shortcut that was built over a closed street still has its old weight, so the search would jump straight across the parade. Blocking those shortcuts too keeps routes off the street, but it can miss the best detour: preprocessing left out every shortcut that an open street made unnecessary. Two approaches work in practice.
 
-The first is **forbidden edge injection at query time**. The closed segments are tagged in a fast lookup set (Redis `SADD closure:{edgeId}` with a TTL). Before the CH bidirectional Dijkstra starts, the routing engine fetches the current closed-edge set for the query's bounding box. During traversal, any edge whose ID is in the closed set is treated as having infinite weight — effectively removed from the graph for this query. This preserves CH correctness as long as the closure set is small (< a few hundred edges). Waze and Google Maps handle city-scale events this way.
+The first is **recomputing the affected shortcut weights**. It needs a variant called customizable CH (CCH), which takes the node order from the topology alone and keeps every possible shortcut, so none is missing. The closed segments get infinite weight, and the engine recomputes only the shortcuts built on top of them, from the bottom of the hierarchy up. In the [CCH paper](https://arxiv.org/abs/1402.0402), changing one edge in the road network of Western Europe took 135 ms at worst and far less than 1 ms on average, so 10 streets are no problem. The new weights go live as the next immutable snapshot. An engine with plain CH has a slower way out: unpack each route it finds, check it against a Redis set of closed edges, and if the route uses one, search again with A* on the original graph without the closed edges. All other routes are still the fastest, because a closure never makes a road faster.
 
 The second approach is **partial re-contraction of the affected subgraph**. If a closure persists for more than a few hours (a multi-day construction zone, a permanent road removal), a targeted re-contraction of the affected geographic area can be completed in minutes, not hours, because only the local neighbourhood of the closed segment is affected. The re-contracted subgraph replaces the stale region in the CH index while the rest of the global hierarchy remains valid.
 
-For the parade scenario — known start and end time — the closure is scheduled in advance. The closures are pre-applied to the next CH preprocessing run that would complete before 9 AM, and reverted in the run after the parade ends. Scheduled events are trivial; unscheduled emergency closures use the forbidden-edge injection approach.
+For the parade scenario — known start and end time — the closure is scheduled in advance. The closures are pre-applied to the next CH preprocessing run that would complete before 9 AM, and reverted in the run after the parade ends. Scheduled events are trivial; unscheduled emergency closures use the first approach.
 
 </Curveball>
 
@@ -456,4 +458,4 @@ For larger N (10+ stops), dynamic programming over the permutations (the Held-Ka
 - [Google S2 Geometry Library](https://s2geometry.io/) — Official documentation for the S2 library covering cell hierarchy, Hilbert curve indexing, and the geospatial query API. The "S2 Cell Hierarchy" page explains the level-to-area mapping that underpins the traffic segment index.
 - [OpenStreetMap Data Model](https://wiki.openstreetmap.org/wiki/Elements) — The OSM wiki's description of nodes, ways, and relations — the three primitive types that make up all map data. Understanding the OSM data model is prerequisite to understanding how road network graphs are constructed from raw map data.
 - [Engineering Google Maps (Google I/O talks, various years)](https://www.youtube.com/results?search_query=google+maps+engineering+google+io) — Multiple I/O talks from Google engineers covering tile rendering at scale, the transition from raster to vector tiles, and how real-time traffic is ingested from Android location history. The 2013 talk on the vector tile transition is particularly detailed.
-- [Valhalla Open-Source Routing Engine](https://github.com/valhalla/valhalla) — An open-source routing engine used by Mapbox and others. Studying its graph structure, tile format, and routing algorithm implementation gives concrete grounding for the abstract concepts in this article. The `thor` library implements CH and other routing algorithms.
+- [Valhalla Open-Source Routing Engine](https://github.com/valhalla/valhalla) — An open-source routing engine used by Mapbox and others. Studying its graph structure, tile format, and routing algorithm implementation gives concrete grounding for the abstract concepts in this article. Its `thor` library does not use CH: it runs bidirectional A* over several road levels with shortcut edges, which makes it a good comparison.

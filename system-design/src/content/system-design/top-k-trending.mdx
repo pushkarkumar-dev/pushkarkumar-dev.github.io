@@ -9,9 +9,9 @@ companyFlavors: ["Twitter Trending", "YouTube Trending", "Google Trends", "TikTo
 prerequisites: []
 relatedQuestions: ["distributed-rate-limiter", "design-a-cache", "twitter-timeline"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design a system that identifies the top-K most frequent items (trending hashtags, popular videos, heavy-hitter IPs) in a stream of billions of events — covering Count-Min Sketch for frequency estimation, HyperLogLog for distinct count, and a two-tier aggregation pipeline."
-javaPackages: ["org.apache.kafka:kafka-streams:3.7.0", "redis.clients:jedis:5.1.3", "org.springframework.boot:spring-boot-starter:3.3.0", "com.clearspring.analytics:stream:2.9.10"]
+javaPackages: ["org.apache.kafka:kafka-streams:3.7.0", "redis.clients:jedis:5.1.3", "org.springframework.boot:spring-boot-starter:3.3.0", "com.clearspring.analytics:stream:2.9.8"]
 ---
 
 import Tldr from '../../components/content/Tldr.astro';
@@ -29,7 +29,7 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 - You cannot keep exact counts for 100B events/day in RAM — use Count-Min Sketch (CMS): O(w×d) space where w×d ≈ a few MB, with at most ε overcount and 1-δ probability of correctness
 - Top-K is a two-tier problem: (1) identify candidates using CMS or Lossy Counting, (2) maintain exact counts for only the top 10K candidates in a Redis sorted set
 - "Trending" ≠ "most popular all-time" — trending needs a decay function (exponential decay: `score = count × e^(-λt)`) to surface recently hot items over stale popular ones
-- HyperLogLog for distinct counts (unique users who viewed a video): O(1.5 KB) per counter, ~0.81% standard error vs an exact set which costs O(n) memory
+- HyperLogLog for distinct counts (unique users who viewed a video): at most 12 KB per counter, ~0.81% standard error vs an exact set which costs O(n) memory
 - Two-stage pipeline: local aggregation in Kafka Streams (per partition, 10-second tumbling windows) → global aggregation in Redis → serve from a precomputed cache
 </Tldr>
 
@@ -120,15 +120,15 @@ $$
 10{,}000 \; \text{candidates} \times 100 \; \text{bytes/member} = 1 \; \text{MB per ZSET}
 $$
 
-Three windows × 50 countries + global = ~150 ZSETs at 1 MB each = 150 MB total. Trivially fits in a single Redis node; one `r7g.large` ($0.48/hr) is sufficient for serving.
+Three windows × 50 countries + global = ~150 ZSETs at 1 MB each = 150 MB total. Trivially fits in a single Redis node; one ElastiCache `r7g.large` (about \$0.22/hr) is sufficient for serving.
 
 **HyperLogLog for distinct user counts**
 
 $$
-1.5 \; \text{KB per HLL} \times 10{,}000 \; \text{tracked items} = 15 \; \text{MB}
+12 \; \text{KB per HLL} \times 10{,}000 \; \text{tracked items} = 120 \; \text{MB}
 $$
 
-Run HLL only for the top-K candidates (not all items), updated on the fly via `PFADD`. Three windows = 45 MB — well within budget.
+Run HLL only for the top-K candidates (not all items), updated on the fly via `PFADD`. Three windows = 360 MB for the global list — well within budget. One HLL per country as well, for 50 countries, is up to 50 × 360 MB = 18 GB. That is more than one `r7g.large` holds, so spread those keys over two or three nodes.
 
 </Capacity>
 
@@ -288,7 +288,7 @@ $$
 
 Items whose score drops below a threshold (e.g., 0.01) are evicted from the ZSET entirely, keeping the working set bounded. This is why items eventually fall off the trending list naturally — they decay out rather than requiring explicit deletion.
 
-The practical effect: an item that received 100K events 23 hours ago has a score of `100000 × e^(-0.000193 × 82800) ≈ 100000 × 0.0996 ≈ 9960`. An item that received 10K events in the last 5 minutes has a score of `10000 × e^(-0.000193 × 300) ≈ 10000 × 0.944 ≈ 9440`. They are comparable in score despite a 10× difference in raw count — the new item is appropriately surfaced. Adjust `λ` to tune how aggressively your platform favors recency over volume.
+The practical effect: an item that received 100K events 3 hours 20 minutes ago has a score of `100000 × e^(-0.000193 × 12000) ≈ 100000 × 0.0987 ≈ 9870`. An item that received 10K events in the last 5 minutes has a score of `10000 × e^(-0.000193 × 300) ≈ 10000 × 0.944 ≈ 9440`. They are comparable in score despite a 10× difference in raw count — the new item is appropriately surfaced. Adjust `λ` to tune how aggressively your platform favors recency over volume.
 
 ### Two-stage aggregation
 
@@ -296,7 +296,7 @@ The pipeline has two distinct aggregation tiers, each serving a different purpos
 
 **Stage 1 — Local aggregation (Kafka Streams, per partition)**
 
-Because Kafka partitions events by `itemId`, all events for a given item land on the same partition. Each Kafka Streams instance maintains its own CMS sketch for that partition's slice of the key space. A 10-second tumbling window closes every 10 seconds; at window close, the Streams instance scans its local sketch to identify the top-1000 candidates by estimated count and emits them to a downstream `candidates` topic.
+Because Kafka partitions events by `itemId`, all events for a given item land on the same partition. Each Kafka Streams instance maintains its own CMS sketch for that partition's slice of the key space. A sketch cannot list the items it has counted, so the instance also keeps a small map of the items with the highest estimates. A 10-second tumbling window closes every 10 seconds; at window close, the Streams instance emits the top-1000 candidates by estimated count to a downstream `candidates` topic and starts an empty sketch.
 
 This stage handles the full 1M events/sec ingest rate. Each Kafka Streams instance sees only its partition's share of traffic (100K events/sec for 10 partitions) and processes it in memory without any network round-trips. The local CMS ensures that even items which appear at high frequency within one partition are captured accurately.
 
@@ -314,7 +314,7 @@ This two-stage design is why Redis never sees the raw 1M events/sec. The Kafka S
 
 Raw frequency counts answer "how many times was this hashtag used?" HyperLogLog answers "how many distinct users used this hashtag?" — a fundamentally different cardinality problem. The naive solution (a Redis Set per item containing all userIds) requires O(n) memory where n is the number of distinct users — potentially millions of entries per item, multiplied across thousands of trending items and multiple windows. That is dozens of GB for a moderately active trending system.
 
-HyperLogLog (HLL) solves this with a probabilistic cardinality estimator that uses O(1.5 KB) per counter regardless of the set size, with a standard error of approximately 0.81%. Redis implements HLL natively.
+HyperLogLog (HLL) solves this with a probabilistic cardinality estimator that uses at most 12 KB per counter regardless of the set size, with a standard error of approximately 0.81%. Redis implements HLL natively.
 
 ```
 PFADD hll:1h:US:#WorldCup user_id_abc123       -> 1 (new element)
@@ -332,23 +332,28 @@ PFCOUNT hll:1h:global:#WorldCup    -> global distinct user count
 
 This is the key property that makes HLL composable for multi-region deployments — you can merge regional counters into a global view without re-processing events.
 
-The practical use case: a video trending on YouTube has 2M views but only 800K distinct viewers (the rest are replays). HLL gives you the 800K distinct viewer count with 0.81% error in 1.5 KB. The exact Set would require 800K × ~50 bytes per UUID = 40 MB per video, multiplied across 10K trending videos = 400 GB. HLL keeps this at 10K × 1.5 KB = 15 MB.
+The practical use case: a video trending on YouTube has 2M views but only 800K distinct viewers (the rest are replays). HLL gives you the 800K distinct viewer count with 0.81% error in 12 KB. The exact Set would require 800K × ~50 bytes per UUID = 40 MB per video, multiplied across 10K trending videos = 400 GB. HLL keeps this at 10K × 12 KB = 120 MB.
 
 ## Java integration
 
 ### Kafka Streams local aggregation
 
-The Kafka Streams application maintains one CMS sketch per partition per window. At window close, it identifies the top-1000 candidates from the local sketch and emits them downstream for global aggregation.
+The Kafka Streams application maintains one CMS sketch per partition per window. Next to the sketch it keeps a map of the items with the highest estimates. At window close, it emits the top-1000 candidates downstream for global aggregation.
 
 ```java
 package dev.pushkar.trending;
 
 import org.apache.kafka.streams.KafkaStreams;
 import org.apache.kafka.streams.StreamsBuilder;
-import org.apache.kafka.streams.kstream.*;
+import org.apache.kafka.streams.kstream.Produced;
+import org.apache.kafka.streams.processor.PunctuationType;
+import org.apache.kafka.streams.processor.api.Processor;
+import org.apache.kafka.streams.processor.api.ProcessorContext;
+import org.apache.kafka.streams.processor.api.Record;
 import com.clearspring.analytics.stream.frequency.CountMinSketch;
 import java.time.Duration;
-import java.time.Instant;
+import java.util.*;
+import java.util.stream.Collectors;
 
 @Component
 public class TrendingAggregator {
@@ -357,38 +362,54 @@ public class TrendingAggregator {
     private static final int D = 5;        // sketch depth (hash functions)
     private static final int TOP_K = 1000; // candidates to emit per window
 
-    @Bean
+    @Bean(initMethod = "start")
     public KafkaStreams buildStreams(Properties config) {
         var builder = new StreamsBuilder();
 
         builder.<String, TrendingEvent>stream("events")
-            .groupBy((k, v) -> v.itemId())
-            .windowedBy(TimeWindows.ofSizeWithNoGrace(Duration.ofSeconds(10)))
-            .aggregate(
-                () -> new CountMinSketch(D, W, 42),
-                (key, event, sketch) -> {
-                    sketch.add(key, 1);
-                    return sketch;
-                },
-                Materialized.with(Serdes.String(), CountMinSketchSerde.INSTANCE)
-            )
-            .toStream()
-            .foreach((windowedKey, sketch) -> {
-                long count = sketch.estimateCount(windowedKey.key());
-                emitCandidate(windowedKey.key(), count, windowedKey.window().startTime());
-            });
+            .process(LocalTopK::new) // one LocalTopK per partition
+            .to("candidates", Produced.with(Serdes.String(), Serdes.Long())); // the global aggregator consumes this
 
         return new KafkaStreams(builder.build(), config);
     }
 
-    private void emitCandidate(String itemId, long count, Instant window) {
-        // Publish to the candidates topic; the global aggregator consumes this
-        // CandidateEvent { itemId, approxCount, windowStartMs }
+    static class LocalTopK implements Processor<String, TrendingEvent, String, Long> {
+        private final Map<String, Long> top = new HashMap<>(); // itemId -> estimated count
+        private CountMinSketch sketch = new CountMinSketch(D, W, 42);
+        private ProcessorContext<String, Long> context;
+
+        @Override
+        public void init(ProcessorContext<String, Long> context) {
+            this.context = context;
+            context.schedule(Duration.ofSeconds(10), PunctuationType.WALL_CLOCK_TIME, this::closeWindow);
+        }
+
+        @Override
+        public void process(Record<String, TrendingEvent> event) {
+            String itemId = event.value().itemId();
+            sketch.add(itemId, 1);
+            top.put(itemId, sketch.estimateCount(itemId));
+            if (top.size() > 2 * TOP_K) keepTopK();
+        }
+
+        private void closeWindow(long now) {
+            keepTopK();
+            top.forEach((itemId, count) -> context.forward(new Record<>(itemId, count, now)));
+            top.clear();
+            sketch = new CountMinSketch(D, W, 42);
+        }
+
+        // A dropped item is still in the sketch: its next event brings it back with its full count
+        private void keepTopK() {
+            top.keySet().retainAll(top.entrySet().stream()
+                .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
+                .limit(TOP_K).map(Map.Entry::getKey).collect(Collectors.toSet()));
+        }
     }
 }
 ```
 
-The `CountMinSketch` from the `com.clearspring.analytics:stream` library implements the exact algorithm described above. Partitioning by `itemId` ensures all events for a given item go to the same sketch instance — no cross-partition merging is needed at this stage. The `Materialized.with(...)` call persists sketch state to RocksDB on disk so the Kafka Streams application can recover after a restart without losing accumulated counts mid-window.
+The `CountMinSketch` from the `com.clearspring.analytics:stream` library implements the exact algorithm described above (with 8-byte counters, so one sketch takes 80 KB here). Partitioning by `itemId` ensures all events for a given item go to the same sketch instance — no cross-partition merging is needed at this stage. The sketch and the map live in memory, so a crash can lose some recent counts or count them twice, which a trending list can tolerate. If yours cannot, keep them in a Kafka Streams state store.
 
 ### Redis global aggregation and decay
 
@@ -400,24 +421,19 @@ public class TrendingService {
 
     private final JedisPool jedis;
     private static final String ZSET_KEY = "trending:1h";
-    private static final int TOP_K = 1000;
+    private static final int MAX_CANDIDATES = 10_000;
     private static final double LAMBDA = 0.000193; // half-life ~1 hour
 
-    @Scheduled(fixedDelay = 10_000)
+    @Scheduled(fixedDelay = 30_000)
     public void decayScores() {
-        // Apply exponential decay: multiply all scores by e^(-λ × 10s)
-        double decayFactor = Math.exp(-LAMBDA * 10);
+        // Apply exponential decay: multiply all scores by e^(-λ × 30s), inside Redis, in one atomic command
+        double decayFactor = Math.exp(-LAMBDA * 30);
         try (Jedis j = jedis.getResource()) {
-            j.zrangeWithScores(ZSET_KEY, 0, -1).forEach(tuple -> {
-                double newScore = tuple.getScore() * decayFactor;
-                if (newScore < 0.01) {
-                    j.zrem(ZSET_KEY, tuple.getElement());
-                } else {
-                    j.zadd(ZSET_KEY, newScore, tuple.getElement());
-                }
-            });
-            // Hard prune: keep only top-K to bound memory
-            j.zremrangeByRank(ZSET_KEY, 0, -(TOP_K + 1));
+            j.zunionstore(ZSET_KEY, new ZParams().weights(decayFactor), ZSET_KEY);
+            j.expire(ZSET_KEY, 2 * 3600); // 2× window: ZUNIONSTORE clears the TTL
+            j.zremrangeByScore(ZSET_KEY, "-inf", "(0.01"); // evict scores below 0.01
+            // Hard prune: keep only the top 10K candidates to bound memory
+            j.zremrangeByRank(ZSET_KEY, 0, -(MAX_CANDIDATES + 1));
         }
     }
 
@@ -439,7 +455,7 @@ public class TrendingService {
 }
 ```
 
-Two important production details in this implementation. First, `decayScores()` fetches all ZSET members with `zrangeWithScores` and re-writes each one — this is an O(n) operation where n is the number of candidates (at most 10K). At 10K entries, this is a sub-millisecond Redis operation even on modest hardware. If the ZSET were unbounded, this approach would not scale, but the `ZREMRANGEBYRANK` prune keeps it bounded. Second, the decay job runs on a 10-second interval but the `@Scheduled` annotation uses `fixedDelay` (not `fixedRate`) to prevent concurrent executions if a decay run takes longer than expected.
+Two important production details in this implementation. First, `decayScores()` multiplies all scores inside Redis with one `ZUNIONSTORE ... WEIGHTS` command. Reading every member and writing it back from Java would need 10K round trips, and would overwrite any `ZINCRBY` that lands in between. The command is O(n log n) where n is the number of candidates (at most 10K), so it takes milliseconds even on modest hardware. If the ZSET were unbounded, this approach would not scale, but the `ZREMRANGEBYRANK` prune keeps it bounded. Second, the decay job runs on a 30-second interval but the `@Scheduled` annotation uses `fixedDelay` (not `fixedRate`), so that a slow decay run is followed by a full pause and not by another run at once.
 
 <TradeoffTable title="Frequency estimation approach comparison">
 
@@ -458,7 +474,7 @@ Two important production details in this implementation. First, `decayScores()` 
 
 Top-K by total cumulative count always returns the same few mega-popular items indefinitely. On Twitter this would be `#football`, `#love`, and `#music` every single day — items that have accumulated billions of mentions over years. This is the "rich get richer" problem with raw counts: once an item has a large head start, nothing can displace it.
 
-Trending requires a decay function. Exponential decay with a 1-hour half-life ensures that a hashtag must continue generating activity to maintain its rank. An item that generated 10M mentions two weeks ago and zero since then will have a decayed score of `10M × e^(-0.000193 × 1209600) ≈ 10M × 7.6×10^{-102} ≈ 0` — effectively zero, evicted from the ZSET. This is the mechanism that allows genuinely fresh content to surface.
+Trending requires a decay function. Exponential decay with a 1-hour half-life ensures that a hashtag must continue generating activity to maintain its rank. An item that generated 10M mentions two weeks ago and zero since then will have a decayed score of `10M × e^(-0.000193 × 1209600) ≈ 10M × 4.1×10^{-102} ≈ 0` — effectively zero, evicted from the ZSET. This is the mechanism that allows genuinely fresh content to surface.
 
 The interview failure mode is implementing a Redis ZSET with `ZINCRBY` and calling it "trending" without ever applying decay. Ask yourself: if an item stops receiving events, does its rank ever decrease? If not, it is not a trending system.
 
@@ -492,7 +508,7 @@ Not necessarily, and the answer depends on traffic distribution. A few design pa
 
 **Partition by country in Kafka, not by item**: Use a composite partition key `{country}:{itemId}` instead of just `{itemId}`. This co-locates all events for a given `(country, item)` pair on the same Kafka Streams instance, which maintains one CMS sketch per country per window. With 10 partitions and 50 countries, each partition handles ~5 countries on average. Kafka Streams memory scales by `50 countries × 3 windows × 40 KB per sketch = 6 MB` — completely negligible.
 
-**Redis ZSETs scale linearly but remain small**: 50 countries × 3 windows × 1 MB per ZSET = 150 MB. Still fits on a single `r7g.large`. If individual countries have very sparse data (a small-market country might have 50 trending items rather than 1000), the actual memory is lower.
+**Redis ZSETs scale linearly but remain small**: 50 countries × 3 windows × 1 MB per ZSET = 150 MB. Still fits on a single `r7g.large`. If individual countries have very sparse data (a small-market country might have 50 trending items rather than 1000), the actual memory is lower. The HLLs are the larger part: up to 50 × 3 × 10,000 × 12 KB = 18 GB, which takes two or three nodes.
 
 **Country roll-up via HLL merge**: Global trending is derived by merging country-level HLLs — `PFMERGE global:hll:1h:#item country1:hll:1h:#item country2:hll:1h:#item ...` — rather than by maintaining a separate global event pipeline. This means you run 51 ZSETs (50 countries + 1 global derived) for the price of 51× the ZSET memory — which, as computed above, is still only 150 MB.
 
@@ -527,7 +543,7 @@ The key architectural implication: the trending pipeline must emit not just `(it
 ## Further reading
 
 - [An Improved Data Stream Summary: The Count-Min Sketch and its Applications](https://dimacs.rutgers.edu/~graham/pubs/papers/cm-full.pdf) — Cormode & Muthukrishnan (2005), the original CMS paper; remarkably readable and contains the full error bound proofs
-- [HyperLogLog: the analysis of a near-optimal cardinality estimation algorithm](http://algo.inria.fr/flajolet/Publications/FlFuGaMe07.pdf) — Flajolet, Fusy, Gandouet & Meunier (2007); explains the probabilistic hashing construction behind HLL and its 0.81% error bound
+- [HyperLogLog: the analysis of a near-optimal cardinality estimation algorithm](http://algo.inria.fr/flajolet/Publications/FlFuGaMe07.pdf) — Flajolet, Fusy, Gandouet & Meunier (2007); explains the probabilistic hashing construction behind HLL and its standard error of 1.04/√m, which is 0.81% for the m = 16,384 registers Redis uses
 - [Heavy Hitters and the Count-Min Sketch](https://web.stanford.edu/class/cs168/l/l2.pdf) — Stanford CS168 lecture notes; excellent pedagogical treatment of the heavy-hitter problem and why approximate solutions are necessary
-- [Kafka Streams DSL documentation](https://kafka.apache.org/documentation/streams/) — Official reference for `KGroupedStream`, windowed aggregations, and state stores; the `Materialized` API for persistent sketches is covered in the developer guide under "Stateful Transformations"
+- [Kafka Streams DSL documentation](https://kafka.apache.org/documentation/streams/) — Official reference for windowed aggregations and state stores; the `Processor` interface and its scheduled `punctuate` calls are covered in the developer guide under "Processor API"
 - [Twitter's approach to trending topics](https://blog.twitter.com/engineering/en_us/a/2015/building-a-more-accurate-and-real-time-trending-topics-system) — Engineering blog post describing how Twitter moved from batch MapReduce to streaming computation for trending; covers the decay function design and the challenge of separating organic trends from coordinated amplification

@@ -9,7 +9,7 @@ companyFlavors: ["Gmail", "Outlook", "Yahoo Mail", "ProtonMail"]
 prerequisites: ["notification-system", "web-crawler", "distributed-unique-id-generator"]
 relatedQuestions: ["notification-system", "slack", "whatsapp-messenger"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design a Gmail-scale email service: SMTP ingestion, anti-spam pipeline, conversation threading, full-text search, and the deliverability engineering that keeps your IP reputation clean at 15 billion emails per day."
 javaPackages:
   - "org.springframework.boot:spring-boot-starter-mail:3.3.0"
@@ -33,15 +33,15 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 - **Inbound path**: MX record routes external MTAs to your SMTP servers (port 25); each message passes an anti-spam pipeline — SPF/DKIM/DMARC cryptographic checks followed by an ML classifier — before the raw RFC 5322 body lands in S3, metadata lands in Cassandra, and a Kafka consumer indexes the body into Elasticsearch for full-text search
 - **Outbound path**: clients call POST /v1/messages/send; after validation and rate limiting the message is published to a Kafka "outbound-smtp" topic; SMTP relay workers dequeue, choose an IP from the appropriate reputation pool, and attempt delivery; soft bounces retry with exponential backoff; hard bounces suppress the address immediately
 - **Conversation threading**: at ingestion, check the In-Reply-To and References headers against a Cassandra message index; if any referenced Message-ID matches, inherit that thread_id; otherwise fall back to a normalized Subject hash combined with the participant set; every message in a thread shares the same thread_id so a single Cassandra partition read returns the entire conversation
-- **Full-text search**: Elasticsearch sharded by user_id modulo 1000 — each user's mail stays within a single shard (privacy boundary); subject is boosted 2× over body; a Kafka consumer indexes messages in near-real-time with a 5-second refresh interval; queries support phrase match, date range, label filter, and has-attachment boolean
+- **Full-text search**: Elasticsearch sharded by user_id modulo 1000 — each user's mail stays within a single shard, and a `user_id` filter on every query is the privacy boundary; subject is boosted 2× over body; a Kafka consumer indexes messages in near-real-time with a 5-second refresh interval; queries support phrase match, date range, label filter, and has-attachment boolean
 - **Deliverability**: new IPs warm up from 1K emails/day doubling weekly; transactional and marketing email run on separate IP pools so a bad bulk campaign cannot poison receipt rates for password reset flows; bounce rate must stay below 2% and complaint rate below 0.08% to maintain reputation with receiving domains
 </Tldr>
 
 ## The scale of the problem
 
-Email is the oldest internet application still running at planetary scale. Gmail alone serves 1.8 billion active users, delivers roughly 15 billion emails per day, and provides each user 15 GB of free storage — a total provisioned quota of 27 petabytes, with active data sitting around 8 petabytes after accounting for typical utilization rates. At 15 billion emails per day the inbound ingestion rate is approximately 173,000 messages per second sustained, with peaks during business hours in each timezone stacking on top of each other. That is an order of magnitude higher throughput than most messaging systems discussed in system design interviews, and the messages are not small: a typical email with an inline image attachment is 100–500 KB, and the 25 MB attachment limit means the tail of the distribution is substantial.
+Email is the oldest internet application still running at planetary scale. This design is for a service on the scale of Gmail. It assumes 1.8 billion active users, 15 billion incoming emails per day, and 15 GB of free storage for each user — a total provisioned quota of 27 exabytes, with active data sitting around 8 exabytes after accounting for typical utilization rates. At 15 billion emails per day the inbound ingestion rate is approximately 173,000 messages per second sustained, with peaks during business hours in each timezone stacking on top of each other. That is an order of magnitude higher throughput than most messaging systems discussed in system design interviews, and the messages are not small: a typical email with an inline image attachment is 100–500 KB, and the 25 MB attachment limit means the tail of the distribution is substantial.
 
-What makes email qualitatively harder than, say, a direct-messaging system like WhatsApp or Slack is the adversarial nature of the medium. Email is an open standard — any server in the world can attempt to deliver a message to your MX record. There is no authentication by default; anyone can forge a From: address claiming to be paypal.com or your-bank.com. Spam, phishing, and malware delivery are not edge cases — at Gmail scale, roughly 99.9% of inbound email traffic is spam or malware, and the spam filter is what keeps inboxes usable. Running a spam pipeline that achieves 99.9% recall (catching spam) with fewer than 0.1% false positives (legitimate mail misclassified) on 173,000 messages per second — and doing it in under 200ms per message — is a genuine distributed ML systems problem, not a toy classifier.
+What makes email qualitatively harder than, say, a direct-messaging system like WhatsApp or Slack is the adversarial nature of the medium. Email is an open standard — any server in the world can attempt to deliver a message to your MX record. There is no authentication by default; anyone can forge a From: address claiming to be paypal.com or your-bank.com. Spam, phishing, and malware delivery are not edge cases — nearly half of the world's email is spam, Gmail says it blocks more than 99.9% of it, and the spam filter is what keeps inboxes usable. Running a spam pipeline that achieves 99.9% recall (catching spam) with fewer than 0.1% false positives (legitimate mail misclassified) on 173,000 messages per second — and doing it in under 200ms per message — is a genuine distributed ML systems problem, not a toy classifier.
 
 The third dimension of difficulty is **deliverability** — the ability of your outbound emails to actually reach recipients' inboxes rather than their spam folders or being rejected at the SMTP level. Receiving domains like Gmail and Outlook maintain reputation scores for every IP address and domain that sends them mail. If your IP sends a bad campaign, you get blocked or throttled for days. Warming up a new IP from zero to full volume requires weeks of careful ramping. Managing this for a platform where thousands of customers send millions of emails means operating dedicated IP pools, feedback loops, bounce processing, and real-time reputation dashboards — a discipline called deliverability engineering that has no parallel in closed messaging systems.
 
@@ -72,11 +72,11 @@ Eight questions you must answer before sketching any architecture. Email has mor
 
 ## Non-functional requirements
 
-- **Scale**: 1.8 billion users; 15 billion emails per day inbound; 15 GB free storage quota per user totaling 27 PB provisioned
+- **Scale**: 1.8 billion users; 15 billion emails per day inbound; 15 GB free storage quota per user totaling 27 EB provisioned
 - **Throughput**: ~173,000 inbound emails per second sustained; peak ~2× sustained at business hour overlap
 - **Send latency**: p99 end-to-end delivery (our SMTP → external recipient's inbox) under 5 seconds for transactional mail
 - **Search latency**: p99 full-text search response under 1 second including result snippets
-- **Spam recall**: 99.9% of spam caught (false negative rate below 0.1%); false positive rate below 0.01% (legitimate mail misclassified)
+- **Spam recall**: 99.9% of spam caught (false negative rate below 0.1%); false positive rate below 0.1% (legitimate mail misclassified)
 - **Availability**: 99.99% for inbound mail acceptance — a lost inbound email is unrecoverable; outbound may retry but must not lose durably queued messages
 - **Durability**: 11-nines durability for message bodies stored in S3; Cassandra metadata replicated across three availability zones
 
@@ -88,9 +88,9 @@ $$\frac{15{,}000{,}000{,}000 \text{ emails/day}}{86{,}400 \text{ s/day}} \approx
 
 **Total storage quota:**
 
-$$1.8 \times 10^9 \text{ users} \times 15 \text{ GB/user} = 27 \text{ PB total quota}$$
+$$1.8 \times 10^9 \text{ users} \times 15 \text{ GB/user} = 27 \text{ EB total quota}$$
 
-At ~30% utilization: $27 \text{ PB} \times 0.30 \approx 8 \text{ PB}$ active body data in S3.
+At ~30% utilization: $27 \text{ EB} \times 0.30 \approx 8 \text{ EB}$ active body data in S3.
 
 **Cassandra metadata storage** (headers, labels, thread_id, ~2 KB per message row):
 
@@ -189,7 +189,7 @@ CREATE TABLE messages (
 
 **threads table (Cassandra)**
 
-Partition key `(user_id, thread_id)` — fetching the full thread is a single partition read. The `latest_message_at` column is denormalized here and updated on every new message insertion so the threads list can sort without touching the messages table.
+Partition key `(user_id, thread_id)` — fetching the full thread is a single partition read. Every new message adds a row with the current `message_count`, participants and `last_message_at`, so the top row sums up the whole thread. This table cannot list all threads of a user, because each thread is its own partition. The threads list starts from the messages table: read the newest messages of the folder, keep one per `thread_id`, and fetch the top row of each of those threads by its partition key.
 
 ```sql
 CREATE TABLE threads (
@@ -199,7 +199,7 @@ CREATE TABLE threads (
     subject_normalized text,
     participant_addrs  set<text>,
     last_message_at    timestamp,
-    message_count      counter,
+    message_count      int,
     label_summary      list<text>,
     PRIMARY KEY ((user_id, thread_id), latest_message_id)
 ) WITH CLUSTERING ORDER BY (latest_message_id DESC);
@@ -211,7 +211,7 @@ Raw RFC 5322 MIME messages stored at `s3://mail-bodies/{user_id}/{message_id}/bo
 
 **search index (Elasticsearch)**
 
-Index name pattern: `mail_{shard_id}` where `shard_id = user_id % 1000`. Each index contains all messages for the users mapped to that shard. This is a privacy boundary — no cross-user queries are possible because users are never mixed in a single shard's query path.
+Index name pattern: `mail_{shard_id}` where `shard_id = user_id % 1000`. The name is an alias for all mail of the users mapped to that shard: the hot index with the last 30 days, plus the older indexes in the warm tier. The index is not a privacy boundary: about 1.8 million users share each `mail_{shard_id}`. What keeps their mail apart is the `user_id` filter, so the search service adds it to every query from the login session and never takes it from the request.
 
 ```json
 {
@@ -223,8 +223,7 @@ Index name pattern: `mail_{shard_id}` where `shard_id = user_id % 1000`. Each in
       "from_addr":     { "type": "text", "analyzer": "email_analyzer",
                          "fields": { "keyword": { "type": "keyword" } } },
       "to_addrs":      { "type": "text", "analyzer": "email_analyzer" },
-      "subject":       { "type": "text", "analyzer": "standard",
-                         "boost": 2.0 },
+      "subject":       { "type": "text", "analyzer": "standard" },
       "body_text":     { "type": "text", "analyzer": "standard",
                          "store": false },
       "labels":        { "type": "keyword" },
@@ -294,7 +293,7 @@ At 173,000 messages per second you need a fleet of SMTP receiver pods behind DNS
 
 ### Anti-spam pipeline
 
-The pipeline is multi-stage and eliminates the vast majority of spam at cheap early stages so the expensive ML classifier only sees a small fraction of traffic.
+The pipeline is multi-stage and eliminates the vast majority of spam at cheap early stages so the expensive ML classifier only scores legitimate mail and the little spam that gets through them.
 
 **Stage 1 — IP reputation blocklists.** Before accepting the DATA phase, query real-time block lists (Spamhaus ZEN, SURBL, Barracuda) against the sender's IP address. These lists are maintained by the anti-spam community and cover known spam-sending IPs, compromised hosts, and open relays. A Bloom filter in local memory (refreshed every 15 minutes from Redis) gives sub-millisecond lookup without a network round trip. Reject at MAIL FROM with a 550 for hard-listed IPs; accept with caution for greylisted IPs and mark for deeper inspection.
 
@@ -314,7 +313,7 @@ Email threading is deceptively complex because it must work across different ema
 
 **Primary algorithm — header-based threading.** The In-Reply-To header contains exactly one Message-ID that this message is replying to. The References header contains an ordered list of all Message-IDs in the chain (the full ancestry). At ingestion: (1) extract all Message-IDs from In-Reply-To and References; (2) query the Cassandra `message_thread_index` table (a secondary lookup table keyed by message_id → thread_id) for any of these Message-IDs; (3) if any match is found, use that thread_id; (4) if multiple distinct thread_ids are found (two threads being merged by a reply that spans both), choose the thread with the older first message and update all messages from the smaller thread to use the merged thread_id via a background reconciliation job.
 
-**Fallback algorithm — subject-based threading.** If no matching Message-IDs are found in the index (the message is a reply to an external email, or the client did not set threading headers), normalize the subject by: stripping Re:, Fwd:, RE:, FW:, AW:, Antwort: prefixes (all common localized variations); trimming leading/trailing whitespace; lower-casing; removing sequential duplicate words. Combine the normalized subject with the sorted set of participant email addresses and hash with SHA-256. If any message in the last 7 days has the same normalized hash, join that thread. Otherwise create a new thread_id using the distributed ID generator (Snowflake format — encodes timestamp, node ID, sequence).
+**Fallback algorithm — subject-based threading.** If no matching Message-IDs are found in the index (the message is a reply to an external email, or the client did not set threading headers), normalize the subject by: stripping Re:, Fwd:, RE:, FW:, AW:, Antwort: prefixes (all common localized variations); trimming leading/trailing whitespace; lower-casing; removing sequential duplicate words. Combine the normalized subject with the sorted set of participant email addresses and hash with SHA-256. If any message in the last 7 days has the same normalized hash, join that thread. Otherwise create a new thread_id using the distributed ID generator (a time-based UUID that, like a Snowflake ID, encodes timestamp, node ID, sequence).
 
 The `message_thread_index` table is a lightweight Cassandra table with partition key `message_id` (the RFC 5322 Message-ID header value) and columns `thread_id`, `user_id`. It is written at ingestion alongside the main messages table. Because RFC 5322 Message-IDs must be globally unique (generated by the sending MTA), collision is negligible in practice.
 
@@ -322,9 +321,9 @@ The `message_thread_index` table is a lightweight Cassandra table with partition
 
 The search subsystem is one of the most expensive components of an email service and the one most likely to require significant upfront capacity planning. At Gmail scale, the search corpus is effectively all email ever received by 1.8 billion users — petabytes of indexed text that must be searchable in under a second.
 
-**Sharding strategy.** Index sharding by `user_id % 1000` gives 1000 logical shards, each backed by a primary Elasticsearch index with 1 physical shard (no intra-index sharding). This is a critical design decision: because email is private, queries never span users. A user's search query is satisfied entirely within their shard's physical node. There are no cross-shard scatter-gather queries to aggregate. This makes search latency nearly independent of cluster size — adding shards does not increase query latency.
+**Sharding strategy.** Index sharding by `user_id % 1000` gives 1000 logical shards, each backed by its own Elasticsearch index. The 30-day hot window is 1.5 PB, or 1.5 TB per index, so each index has 50 primary shards of about 30 GB (Elastic recommends 10 to 50 GB). Every index and search request passes `user_id` as the routing value, so all hot mail of one user sits in one of these 50 shards. This is a critical design decision: because email is private, queries never span users. A user's search query is satisfied entirely within that one physical shard, plus the user's shard in the warm tier when it goes back further than 30 days. There are no cross-shard scatter-gather queries to aggregate. This makes search latency nearly independent of cluster size — adding shards does not increase query latency.
 
-**Index configuration.** Each index uses a custom analyzer for email addresses (the `email_analyzer`): tokenize on @ and . separators, apply lowercase filter, and add an edge n-gram filter for prefix matching (so "al" matches "alice@example.com"). The subject field uses the standard analyzer with a 2× boost. The body_text field sets `store: false` because we never retrieve the full body from Elasticsearch — we only use it for scoring and highlighting, and the full body is fetched from S3 separately. This roughly halves the index size.
+**Index configuration.** Each index uses a custom analyzer for email addresses (the `email_analyzer`): tokenize on @ and . separators, apply lowercase filter, and add an edge n-gram filter for prefix matching (so "al" matches "alice@example.com"). The subject field uses the standard analyzer and gets its 2× boost in the query (`subject^2`). The body_text field keeps `store: false`, the default: the text is already part of `_source`, where the highlighter reads it for the result snippets, so storing the field a second time would only make the index bigger. The full message is fetched from S3 separately.
 
 **Near-real-time indexing.** The Ingest Service publishes a Kafka message to the "email-indexed" topic immediately after writing to S3 and Cassandra. A fleet of Elasticsearch indexing workers consumes this topic, batches documents (500 at a time or 5 seconds, whichever comes first), and calls the Elasticsearch Bulk API. The `index.refresh_interval` is set to 5s — longer than Elasticsearch's default of 1s — to reduce segment flush overhead at high ingest rates. The result is a 5–10 second indexing lag from message receipt to search availability, which is acceptable for an email system (users do not typically search for a message in the first 10 seconds of receiving it).
 
@@ -356,7 +355,7 @@ The search subsystem is one of the most expensive components of an email service
 }
 ```
 
-Filters are pushed into the `filter` context (not `must`) so they benefit from Elasticsearch's filter cache and do not affect scoring. The `user_id` filter is always present and ensures no cross-user data leakage even if a query somehow reaches the wrong shard.
+Filters are pushed into the `filter` context (not `must`) so they benefit from Elasticsearch's filter cache and do not affect scoring. The `user_id` filter is always present, because other users' mail sits in the same shard: without it, a search would return their messages too.
 
 ### IP reputation and deliverability engineering
 
@@ -451,7 +450,7 @@ public class InboundEmailProcessor {
             .filter(opt -> opt.isPresent())
             .map(opt -> opt.get())
             .findFirst()
-            .orElse(UUID.fromString(idGenerator.nextSnowflake()));
+            .orElseGet(idGenerator::nextUUID);
     }
 
     private String resolveUserId(String addr) {
@@ -555,6 +554,7 @@ public class MessageController {
         String userId = securityContext.currentUserId();
         var response = esClient.search(s -> s
             .index("mail_" + (userId.hashCode() & 0x7FFFFFFF) % 1000)
+            .routing(userId) // in each index, asks only the shard that holds this user
             .query(q2 -> q2.bool(b -> {
                 b.must(m -> m.multiMatch(mm -> mm.query(q)
                     .fields("subject^2", "body_text", "from_addr", "to_addrs")));
@@ -594,8 +594,8 @@ public class MessageController {
   rows={[
     ["Single relational DB (PostgreSQL)", "High — TOAST rows for bodies; index bloat at billions of rows", "Poor — LIKE queries do sequential scans; GIN index helps but degrades under write load", "Good — ACID transactions guarantee consistent thread_id assignment", "Poor — vertical scaling ceiling; partitioning complex; VACUUM struggles at high write rates"],
     ["Cassandra (metadata) + S3 (bodies)", "Low — S3 at $0.023/GB; Cassandra compressed 4×; TimeWindow compaction reclaims space", "None native — Cassandra has no full-text search; requires separate search layer", "Good — Cassandra LWT (lightweight transactions) for thread_id assignment races", "Excellent — linear horizontal scaling; no single point of write contention; naturally multi-region"],
-    ["Cassandra + Elasticsearch", "Medium — Elasticsearch adds ~1.5 PB per 30-day window; requires warm/cold tiering to control cost", "Excellent — p99 < 200ms for complex queries; shard-per-user gives privacy isolation", "Good — threading logic in application layer; Cassandra for message index; Elasticsearch for search only", "Excellent — both systems scale horizontally independently; Kafka decouples ingest from indexing"],
-    ["Gmail's actual approach (Bigtable + Colossus + Caffeine cache)", "Optimized — custom columnar storage in Colossus; Bigtable with custom compaction; petabyte-scale", "Excellent — custom inverted index built on Bigtable; search returns in ~50ms p99 for large mailboxes", "Excellent — custom threading engine with full header ancestry tracking across all users' mailboxes", "Excellent — purpose-built for planetary scale; not reproducible with off-the-shelf components"],
+    ["Cassandra + Elasticsearch", "Medium — Elasticsearch adds ~1.5 PB per 30-day window; requires warm/cold tiering to control cost", "Excellent — p99 < 200ms for complex queries; one shard per search, and a user_id filter keeps other users' mail out", "Good — threading logic in application layer; Cassandra for message index; Elasticsearch for search only", "Excellent — both systems scale horizontally independently; Kafka decouples ingest from indexing"],
+    ["Gmail's actual approach (Bigtable + Colossus + Caffeine cache)", "Optimized — custom columnar storage in Colossus; Bigtable with custom compaction; exabyte-scale", "Excellent — custom inverted index built on Bigtable; search returns in ~50ms p99 for large mailboxes", "Excellent — custom threading engine with full header ancestry tracking across all users' mailboxes", "Excellent — purpose-built for planetary scale; not reproducible with off-the-shelf components"],
   ]}
 />
 
@@ -623,7 +623,7 @@ Mid-flight kill: the Kafka "outbound-smtp" topic retains unprocessed messages. A
 Retroactive recall of already-delivered messages: there is no SMTP mechanism to recall a message once accepted by the receiving MTA. What you can do: (1) for messages delivered within your own platform (inbound to your own users), directly update the folder from "inbox" to "spam" and mark them as deleted in Cassandra — this takes effect immediately for users who have not yet opened the message; (2) for messages delivered to external recipients (Gmail, Outlook), contact the receiving domain's abuse desk with the Message-IDs and request retroactive spam classification — Gmail has internal tooling for this; (3) immediately rotate or revoke the DKIM signing key used by the phishing campaign — this causes any message bearing that DKIM signature to fail DKIM validation on future delivery attempts (helps for queued messages at receiving servers, not ones already in inboxes); (4) publish DMARC policy change to "p=reject" for the sending domain to prevent further impersonation. The architectural lesson: campaigns must always carry a traceable batch_id, and the suppression blocklist must be checked before message injection into Kafka, not just before SMTP delivery.
 </Curveball>
 
-<Curveball question="A GDPR erasure request comes in — the user wants all emails they have ever sent or received deleted. How do you delete from S3, Cassandra, and Elasticsearch consistently across petabytes of data?">
+<Curveball question="A GDPR erasure request comes in — the user wants all emails they have ever sent or received deleted. How do you delete from S3, Cassandra, and Elasticsearch consistently across exabytes of data?">
 The core challenge is that there is no atomic delete across three heterogeneous storage systems, and GDPR requires completion within 30 days. Design the erasure as a durable multi-stage pipeline rather than a synchronous operation.
 
 Step 1 — issue an erasure token: write the request to a durable erasure_requests table in PostgreSQL with status "pending", user_id, requested_at, and a deadline of requested_at + 29 days. Respond to the user with a confirmation that erasure will complete within 30 days.
@@ -638,7 +638,7 @@ Step 5 — verify and close: after all three stages complete, update the erasure
 </Curveball>
 
 <Curveball question="Gmail's spam filter is generating 10% false positives (legitimate email classified as spam) after a model update. How do you detect this in production, roll back the model, and reclassify affected emails?">
-Detection: a 10% false positive rate at Gmail scale is immediately visible in multiple signals before most users notice individually. Monitor the ratio of "Not Spam" reports (user clicks "Not spam" button) to total spam folder deliveries — this should be below 0.5% normally; a spike to 10% is a 20× anomaly that triggers automated alerting. Also monitor the spam folder delivery rate as a percentage of total inbound — normally around 99.9% spam catch means 0.1% of mail goes to inbox and perhaps 0.1% of ham goes to spam; if ham-to-spam rate doubles, the aggregate spam folder delivery rate increases visibly. Domain reputation monitoring surfaces another signal: legitimate senders like github.com, amazon.com whose notification emails are now hitting spam folders will show delivery success but inbox placement failure in seed account monitoring.
+Detection: a 10% false positive rate at Gmail scale is immediately visible in multiple signals before most users notice individually. Monitor the ratio of "Not Spam" reports (user clicks "Not spam" button) to total spam folder deliveries — this should be below 0.5% normally; a spike to 10% is a 20× anomaly that triggers automated alerting. Also monitor the spam folder delivery rate as a percentage of total inbound — normally a 99.9% spam catch means 0.1% of spam reaches the inbox and perhaps 0.1% of ham goes to spam; if the ham-to-spam rate jumps to 10%, the aggregate spam folder delivery rate increases visibly. Domain reputation monitoring surfaces another signal: legitimate senders like github.com, amazon.com whose notification emails are now hitting spam folders will show delivery success but inbox placement failure in seed account monitoring.
 
 Roll back the model: the ML serving layer should support blue/green model deployment with a percentage-based traffic split. To roll back: shift 100% of traffic to the previous model version (a single configuration update to the model serving service). This takes effect within seconds for new inbound messages. The previous model artifact must be retained in your model registry with its serving configuration — never overwrite the production model; always deploy a new version alongside.
 

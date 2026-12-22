@@ -9,7 +9,7 @@ companyFlavors: ["Spotify", "Apple Music", "Amazon Music", "Tidal"]
 prerequisites: ["cdn-design", "design-a-cache", "distributed-unique-id-generator"]
 relatedQuestions: ["youtube-design", "netflix", "tiktok-reels"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design Spotify's audio streaming platform: track storage and CDN delivery, playlist management at scale, the Discover Weekly recommendation pipeline (collaborative filtering + NLP on playlist co-occurrence), and offline playback with license management."
 javaPackages:
   - "org.springframework.boot:spring-boot-starter-web:3.3.0"
@@ -30,7 +30,7 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 <Bookmark slug="spotify" title="Design Spotify" />
 
 <Tldr>
-- **Track storage**: Ogg Vorbis (free codec, default on Android/desktop/web) plus AAC (required for Apple devices) encoded at three quality tiers (96 / 160 / 320 kbps); files stored in GCS or S3 and served through Akamai CDN edge nodes; an average track at 320 kbps weighs roughly 8 MB.
+- **Track storage**: Ogg Vorbis (free codec, default on Android/desktop/web) encoded at three quality tiers (96 / 160 / 320 kbps) plus one 256 kbps AAC file (required for Apple devices); files stored in GCS or S3 and served through Akamai CDN edge nodes; an average track at 320 kbps weighs roughly 8 MB.
 - **Gapless playback**: the client pre-fetches and pre-decodes the next track when 30 seconds remain on the current one; at the boundary the audio pipeline switches output buffers without re-initializing the decoder, eliminating the flush-and-reinit gap; optional crossfade mixes tail and head amplitudes client-side over a configurable window (typically 5 s).
 - **Playlists**: tracks stored in Cassandra with `playlist_id` as partition key and a float `position` as clustering key (fractional indexing); collaborative playlists use server-side last-write-wins conflict resolution with client notification of canonical state; playlists exceeding 10 K tracks are paginated with keyset cursors.
 - **Discover Weekly**: collaborative filtering via ALS matrix factorization on approximately 4 billion user-playlist co-occurrences, combined with NLP on playlist names and track metadata; runs as a weekly Hadoop batch job on Saturday night; results written to Cassandra and pushed to clients Monday morning at 6 AM local time.
@@ -96,13 +96,13 @@ With GCS/S3 multi-region replication (×3): $3.2 \times 3 \approx 9.6 \text{ PB}
 
 Popularity follows a power law: the top 10 million tracks (10% of catalog) account for roughly 90% of all stream requests. At 4 files × 8 MB per track:
 
-$$10 \times 10^6 \times 4 \times 8 \text{ MB} = 320 \text{ GB}$$
+$$10 \times 10^6 \times 4 \times 8 \text{ MB} = 320 \text{ TB}$$
 
-320 GB fits comfortably in a single regional CDN PoP's SSD cache. CDN cache hit rate ≈ 90%, so the origin object storage sees only 10% of stream traffic, or approximately 240 Gbps of origin pull.
+320 TB is far more than the SSD cache of one CDN PoP, so it is spread over two levels: each PoP keeps what its own listeners play most, and a larger regional cache behind the PoPs holds the whole hot catalog. The hit rate of both levels together is ≈ 90%, so the origin object storage sees only 10% of stream traffic, or approximately 240 Gbps of origin pull.
 
 **Playlist metadata storage**
 
-Average 5,000 playlists per user × 602 million users × 50 bytes per playlist row ≈ 150 TB in Cassandra, well within a moderately-sized Cassandra cluster with replication factor 3.
+Average 5,000 playlist tracks per user (all playlists together) × 602 million users × 50 bytes per track row ≈ 150 TB in Cassandra, well within a moderately-sized Cassandra cluster with replication factor 3.
 
 **Discover Weekly batch job sizing**
 
@@ -224,11 +224,16 @@ CREATE TABLE playlists (
     description     text,
     is_public       boolean DEFAULT true,
     is_collaborative boolean DEFAULT false,
-    follower_count  counter,
     image_key       text,
     snapshot_id     text,
     created_at      timestamp,
     updated_at      timestamp
+);
+
+-- Cassandra allows a counter only in a table where all non-key columns are counters
+CREATE TABLE playlist_stats (
+    playlist_id     uuid PRIMARY KEY,
+    follower_count  counter
 );
 ```
 
@@ -320,7 +325,7 @@ CREATE TABLE offline_licenses (
   end
 
   subgraph CDN["CDN (Akamai)"]
-    EDGE["Edge PoP\n(regional SSD cache)"]
+    EDGE["Edge PoP\n(+ regional cache)"]
     ORIG["Origin\n(GCS / S3)"]
   end
 
@@ -372,7 +377,7 @@ Audio files are encoded offline during track ingestion, stored in GCS or S3 unde
 
 Files are structured to support byte-range seeks: the audio container (Ogg or M4A) begins with a minimal header, and the rest is sequential audio pages. A client seeking to the 2-minute mark of a 4-minute track issues `Range: bytes=4194304-` and the CDN edge serves the tail half without reading the full file from origin. The Spotify desktop and mobile clients do not pre-buffer the entire track — they maintain a rolling buffer of approximately 30 seconds of decoded audio, streaming additional chunks as the buffer drains.
 
-The CDN caching story is the economic core of the architecture. The top 10 million tracks by play count account for approximately 90% of all stream events — a textbook Zipf distribution. These 10 million tracks at 4 files × 8 MB each occupy 320 GB. A modern CDN PoP with a 1 TB SSD cache tier can absorb the entire hot catalog with room to spare, achieving a cache hit rate north of 90%. The remaining 90 million long-tail tracks (classic recordings, regional artists, niche genres) are served on cache miss from GCS/S3, incurring origin egress costs but at manageable volume.
+The CDN caching story is the economic core of the architecture. The top 10 million tracks by play count account for approximately 90% of all stream events — a textbook Zipf distribution. These 10 million tracks at 4 files × 8 MB each occupy 320 TB. A CDN PoP with a 1 TB SSD cache tier has room for only about 31,000 of them, so the cache has two levels: each PoP keeps the tracks its own listeners play most, and a larger regional cache shared by many PoPs holds the whole hot catalog. Together they achieve a cache hit rate of about 90%. The remaining 90 million long-tail tracks (classic recordings, regional artists, niche genres) are served on cache miss from GCS/S3, incurring origin egress costs but at manageable volume.
 
 ### Gapless playback implementation
 
@@ -503,12 +508,13 @@ public class PlaybackUrlService {
     public PlaybackUrl resolveUrl(String trackId, String userId, DeviceType device) {
         SubscriptionTier tier = userService.getSubscriptionTier(userId);
 
-        int qualityKbps = switch (tier) {
+        boolean useAac = (device == DeviceType.IOS || device == DeviceType.MACOS);
+        // Apple devices have a single file, 256 kbps AAC; Ogg depends on the plan
+        int qualityKbps = useAac ? 256 : switch (tier) {
             case FREE    -> 160;
             case PREMIUM -> 320;
         };
 
-        boolean useAac = (device == DeviceType.IOS || device == DeviceType.MACOS);
         String codec = useAac ? "aac" : "ogg";
         String ext   = useAac ? "m4a" : "ogg";
 

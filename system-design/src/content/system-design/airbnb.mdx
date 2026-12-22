@@ -9,7 +9,7 @@ companyFlavors: ["Airbnb", "Vrbo", "Booking.com", "Hotels.com"]
 prerequisites: ["google-search", "stripe-payment-gateway", "design-a-cache"]
 relatedQuestions: ["uber-ride-matching", "ticketmaster", "stripe-payment-gateway"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design Airbnb's two-sided marketplace: geo-spatial listing search with availability filtering, calendar-based booking with double-booking prevention, dynamic pricing, and the data model that handles 7 million listings across 220 countries."
 javaPackages:
   - "org.springframework.boot:spring-boot-starter-data-jpa:3.3.0"
@@ -32,7 +32,7 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 <Tldr>
 - **Listing search**: geo-spatial query (Elasticsearch `geo_distance`) combined with date-range availability filter and amenity/price filters; returns ranked listing cards scored on search relevance × host quality × price competitiveness — Elasticsearch handles the geo and filter work, a second pass through PostgreSQL's calendar table handles the hard availability check.
 - **Availability model**: `listing_calendar` table with one row per `(listing_id, date)` — simple to reason about, scales to billions of rows with partition pruning, and supports complex block patterns like minimum-stay rules, gap rules, and custom per-night pricing that a range-based model cannot express cleanly.
-- **Double-booking prevention**: booking creates one calendar row per night using a conditional insert inside a serializable transaction — `INSERT INTO listing_calendar WHERE NOT EXISTS (SELECT 1 WHERE status != 'available')`; exactly one concurrent booking attempt wins, the rest receive a 409 with "dates no longer available."
+- **Double-booking prevention**: every night already has a calendar row, and a booking claims its nights with a conditional update inside a serializable transaction — `UPDATE listing_calendar SET status = 'pending' WHERE ... AND status = 'available'`; exactly one concurrent booking attempt wins, the rest receive a 409 with "dates no longer available."
 - **Dynamic pricing**: Airbnb Smart Pricing suggests nightly prices to hosts based on comparable listings in the area, demand forecasting, day-of-week patterns, and lead time; hosts can accept, override, or decline the suggestion; the final price in search results is either Smart Pricing or the host's manually set base price.
 - **Two-sided trust**: both guest and host rate each other only after a stay completes; reviews are verified against actual booking records to prevent manipulation; the Superhost badge requires sustained high ratings plus acceptance rate thresholds over a rolling 12-month window.
 </Tldr>
@@ -51,7 +51,7 @@ The key architectural insight is that **search and booking are separate systems 
 |---|---|---|
 | What listing types need to be supported? | Entire home, private room, and shared room — each has different availability semantics (an entire home books all rooms; private rooms can be booked independently in the same property) | Determines whether availability is at the property level or room level; for this design we treat each listing as an independently bookable unit regardless of type |
 | What search filters must be supported at launch? | Location (lat/lng or city), check-in/check-out dates, guest count, price range, amenities (pool, WiFi, kitchen, pet-friendly), listing type, instant book toggle | Drives the Elasticsearch field mapping and query DSL structure; amenities are a multi-value field that requires a `terms` query |
-| Do we support Instant Book and Request to Book? | Both — Instant Book (host pre-approves all guests meeting criteria, booking is confirmed immediately) and Request to Book (host reviews and approves within 24 hours) | Instant Book and Request to Book have different calendar locking semantics: Instant Book locks dates immediately at payment capture; Request to Book creates a soft hold during the approval window |
+| Do we support Instant Book and Request to Book? | Both — Instant Book (host pre-approves all guests meeting criteria, booking is confirmed immediately) and Request to Book (host reviews and approves within 24 hours) | Instant Book and Request to Book have different calendar locking semantics: Instant Book holds the dates only for the seconds the payment takes; Request to Book creates a soft hold during the approval window |
 | How is cancellation handled? | Hosts define their own cancellation policy (Flexible, Moderate, Strict, Super Strict); the policy determines refund amounts; cancellation releases the calendar dates | Cancellation must atomically release calendar rows and trigger a refund via the payment service; the cancellation policy table drives the refund calculation |
 | Are reviews bidirectional? | Yes — after a stay completes, both guest and host have 14 days to leave a review; reviews are only revealed to both parties simultaneously after both submit or the window closes | Simultaneous reveal prevents the second reviewer from being influenced by the first; requires a reveal-after-deadline job |
 | Is in-app messaging in scope? | In-app messaging between hosts and guests exists but is out of scope for the booking design — treat it as an independent service | Clarifies boundaries; messaging is eventually consistent and does not participate in the booking transaction |
@@ -290,7 +290,7 @@ CREATE TABLE listing_calendar_p1 PARTITION OF listing_calendar
   FOR VALUES WITH (MODULUS 16, REMAINDER 1);
 ```
 
-The `PRIMARY KEY (listing_id, date)` composite primary key is the linchpin of double-booking prevention — the database itself enforces uniqueness of the `(listing_id, date)` pair. No two rows can exist for the same listing and date, which means the conditional insert either succeeds or fails with a unique constraint violation, giving us conflict detection for free at the storage layer.
+The `PRIMARY KEY (listing_id, date)` composite primary key is the linchpin of double-booking prevention — the database itself enforces uniqueness of the `(listing_id, date)` pair. No two rows can exist for the same listing and date, so two guests who want the same night compete for the same row. The conditional update (`WHERE status = 'available'`) changes that row for the first guest and nothing for the second, giving us conflict detection for free at the storage layer.
 
 **bookings (PostgreSQL)**
 
@@ -355,7 +355,7 @@ Note that `listing_calendar` data is deliberately **not** in Elasticsearch. The 
   B --> C[Elasticsearch geo_distance + filters]
   C --> D[Top 50 listing_ids ranked by score]
   D --> E[Availability Service]
-  E --> F[PostgreSQL: listing_calendar batch query\\nWHERE listing_id IN ... AND date BETWEEN check_in AND check_out\\nAND status != 'available']
+  E --> F[PostgreSQL: listing_calendar batch query\\nWHERE listing_id IN ... AND date BETWEEN check_in AND check_out - 1\\nAND status != 'available']
   F --> G{Filter unavailable listings}
   G --> H[Return ranked listing cards to guest]
 
@@ -363,12 +363,14 @@ Note that `listing_calendar` data is deliberately **not** in Elasticsearch. The 
   J --> K{Validate: dates, guests, listing active}
   K --> L[BookingService.createBooking]
   L --> M[BEGIN SERIALIZABLE transaction]
-  M --> N[INSERT calendar rows per night\\nON CONFLICT DO NOTHING]
-  N --> O{All nights inserted?}
-  O -- No conflicts --> P[INSERT bookings record]
-  P --> Q[Stripe charge payment]
-  Q --> R[COMMIT transaction]
-  R --> S[Publish booking-confirmed to Kafka]
+  M --> N[UPDATE calendar rows per night to pending\\nWHERE status = 'available']
+  N --> O{All nights updated?}
+  O -- No conflicts --> P[INSERT pending bookings record]
+  P --> Q[COMMIT transaction]
+  Q --> R[Stripe charge payment\\nidempotency key = booking_id]
+  R -- Paid --> X[Second transaction\\nnights booked, booking confirmed]
+  R -- Card declined --> Y[Second transaction\\nnights available again]
+  X --> S[Publish booking-confirmed to Kafka]
   S --> T[Elasticsearch index update async]
   S --> U[Notify host via push/email]
   O -- Conflict detected --> V[ROLLBACK]
@@ -376,7 +378,7 @@ Note that `listing_calendar` data is deliberately **not** in Elasticsearch. The 
 
 **Search flow (top half):** The guest's search request hits the Search API, which fires a single Elasticsearch query combining `geo_distance` filter (listing location within radius or viewport bounding box), `range` filter on `base_price_cents`, `terms` filter on `amenities`, `range` filter on `max_guests`, and `term` filter on `is_active=true`. Elasticsearch returns the top 50 `listing_id` values ranked by a combination of BM25 text score, `host_quality_score`, and price competitiveness. The Availability Service then batch-queries `listing_calendar` for all 50 listing IDs across the requested date range, filters out any listing with at least one night in a non-available status, and returns the surviving listings as the final result page. This two-pass approach means the guest sees at most 20 listings on the page (after filtering), but the Elasticsearch query always fetches 50 to ensure enough candidates survive the availability filter.
 
-**Booking flow (bottom half):** The guest submits `POST /api/v2/bookings`. The Booking API validates the request synchronously (listing exists and is active, check-in is today or future, check-out > check-in, guest count ≤ max_guests, minimum stay rule satisfied). Then `BookingService.createBooking` opens a serializable transaction, attempts to insert one `listing_calendar` row per night using `ON CONFLICT DO NOTHING`, counts how many rows were actually inserted, and compares against the expected night count. If any night was already occupied (the INSERT was silently skipped by conflict), the transaction rolls back and the guest receives a 409. If all nights inserted successfully, the booking record is created, Stripe captures payment, the transaction commits, and a Kafka event triggers async propagation to Elasticsearch and host notifications.
+**Booking flow (bottom half):** The guest submits `POST /api/v2/bookings`. The Booking API validates the request synchronously (listing exists and is active, check-in is today or future, check-out > check-in, guest count ≤ max_guests, minimum stay rule satisfied). Then `BookingService.createBooking` opens a short serializable transaction, sets the `listing_calendar` row of each night from `available` to `pending`, counts how many rows were actually updated, and compares against the expected night count. If any night was already occupied (the UPDATE silently skipped its row), the transaction rolls back and the guest receives a 409. If all nights were updated, the booking record is created as `pending` and the transaction commits. Only then does Stripe capture payment, outside any transaction and with the booking ID as idempotency key. A second short transaction marks the nights `booked` and the booking `confirmed`, or sets the nights back to `available` if the card fails. After a confirmed booking, a Kafka event triggers async propagation to Elasticsearch and host notifications.
 
 ## Deep dives
 
@@ -424,7 +426,7 @@ The `filter` context is cached by Elasticsearch and does not contribute to relev
 
 **Availability freshness in the search index:** The Elasticsearch document does not carry day-level availability, so there is no staleness risk for the core question of "is this listing booked on July 15?" However, if a host deactivates a listing (`is_active = false`), that change must propagate to Elasticsearch within 30 seconds to prevent it from appearing in search. The `listing_calendar` Kafka consumer also updates the Elasticsearch `updated_at` field when a listing's availability changes significantly (e.g., all remaining July dates become booked), which can optionally trigger a de-prioritization signal.
 
-**Redis bitfield availability cache (optimization for hot listings):** For high-demand listings — those in the top 1% by booking frequency — the Availability Service maintains a Redis bitfield with one bit per day for the next 365 days. Bit 0 = unavailable, bit 1 = available. A date-range availability check becomes a bitfield range operation: `BITCOUNT key start_offset end_offset` or a Lua script that ANDs the range bits against an all-ones mask. This brings popular listing availability checks down from a PostgreSQL query to a sub-millisecond Redis read. Cache is updated synchronously on every calendar change for hot listings, and on a TTL-based refresh (30s) for warm listings.
+**Redis bitfield availability cache (optimization for hot listings):** For high-demand listings — those in the top 1% by booking frequency — the Availability Service maintains a Redis bitfield with one bit per day for the next 365 days. Bit 0 = unavailable, bit 1 = available. A date-range availability check becomes a bitfield range operation: `BITCOUNT key first_night last_night BIT`, which must equal the number of nights (without `BIT`, which needs Redis 7.0, the offsets count bytes), or a Lua script that ANDs the range bits against an all-ones mask. This brings popular listing availability checks down from a PostgreSQL query to a sub-millisecond Redis read. Cache is updated synchronously on every calendar change for hot listings, and on a TTL-based refresh (30s) for warm listings.
 
 ### Calendar model and double-booking prevention
 
@@ -454,7 +456,7 @@ WHERE listing_id = ?
 
 This is an overlap query on intervals. It works, but it has serious problems: (1) it requires a `SELECT FOR UPDATE` to prevent TOCTOU races under concurrent load; (2) it cannot easily express non-contiguous patterns like "blocked every weekend but available weekdays" without creating many rows; (3) computing the price for a stay requires joining against potentially many rate rule rows; (4) minimum-stay rules per date are hard to represent.
 
-The per-night model eliminates all of these problems. Conflict detection is a simple `COUNT(*)` with equality predicates on `(listing_id, date, status)` — no interval arithmetic. The `PRIMARY KEY (listing_id, date)` constraint makes the database itself the conflict detector: a duplicate insert fails immediately. Custom pricing per night is a single column on the row. Minimum-stay overrides per night are a single column. Gap rules ("no 1-night gaps between bookings") are detectable by scanning adjacent calendar rows.
+The per-night model eliminates all of these problems. Conflict detection is a simple `COUNT(*)` with equality predicates on `(listing_id, date, status)` — no interval arithmetic. The `PRIMARY KEY (listing_id, date)` constraint makes the database itself the conflict detector: two bookings of the same night need the same row, and only one can change it from `available`. Custom pricing per night is a single column on the row. Minimum-stay overrides per night are a single column. Gap rules ("no 1-night gaps between bookings") are detectable by scanning adjacent calendar rows.
 
 **Double-booking prevention in detail.** The booking transaction works as follows:
 
@@ -469,24 +471,33 @@ WHERE listing_id = 'abc123'
 
 -- Application logic: if conflicts > 0, ROLLBACK and return 409.
 
-INSERT INTO listing_calendar (listing_id, date, status, price_cents, booking_id)
-VALUES
-  ('abc123', '2025-07-15', 'booked', 15000, 'bk_789'),
-  ('abc123', '2025-07-16', 'booked', 15000, 'bk_789'),
-  ('abc123', '2025-07-17', 'booked', 15000, 'bk_789')
-ON CONFLICT (listing_id, date) DO NOTHING;
+UPDATE listing_calendar
+SET status = 'pending', booking_id = 'bk_789'
+WHERE listing_id = 'abc123'
+  AND date BETWEEN '2025-07-15' AND '2025-07-17'
+  AND status = 'available';
 
--- Application logic: verify 3 rows were actually inserted.
--- If rows_inserted < 3: ROLLBACK and return 409.
+-- Application logic: verify 3 rows were actually updated.
+-- If rows_updated < 3: ROLLBACK and return 409.
 
-INSERT INTO bookings (booking_id, listing_id, ...) VALUES ('bk_789', 'abc123', ...);
+INSERT INTO bookings (booking_id, listing_id, status, ...) VALUES ('bk_789', 'abc123', 'pending', ...);
 
+COMMIT;
+
+-- Application logic: charge the card, with 'bk_789' as idempotency key.
+-- If it is declined: set the nights back to 'available' and return an error.
+
+BEGIN;
+UPDATE listing_calendar SET status = 'booked' WHERE listing_id = 'abc123' AND booking_id = 'bk_789';
+UPDATE bookings SET status = 'confirmed' WHERE booking_id = 'bk_789';
 COMMIT;
 ```
 
-Why `SERIALIZABLE` isolation? Under `READ COMMITTED` (PostgreSQL's default), two concurrent transactions can both read "0 conflicts" before either writes, then both proceed to insert — creating a double-booking. `REPEATABLE READ` prevents some anomalies but allows phantom reads, which is exactly the scenario here (a new row inserted by another transaction between the `SELECT COUNT` and the `INSERT`). `SERIALIZABLE` ensures that the execution is equivalent to some serial order, which guarantees exactly one transaction wins.
+Why `SERIALIZABLE` isolation? Under `READ COMMITTED` (PostgreSQL's default), two concurrent transactions can both read "0 conflicts" before either writes, so the check alone proves nothing: with a plain `UPDATE` the second would overwrite the first, creating a double-booking. PostgreSQL's `REPEATABLE READ` stops two transactions from changing the same row, but not a rule that depends on other rows, such as "no 1-night gaps", when each transaction changes a different night. `SERIALIZABLE` covers both: it ensures that the execution is equivalent to some serial order, which guarantees exactly one transaction wins.
 
-In practice, the `ON CONFLICT DO NOTHING` clause with the `PRIMARY KEY` constraint provides an additional safety net. Even if the isolation level is weaker than desired, a duplicate `(listing_id, date)` insert silently does nothing, and the row count check catches the conflict. The combination of `SERIALIZABLE` + `ON CONFLICT DO NOTHING` + row count verification provides triple-layered protection.
+In practice, the `status = 'available'` condition in the `UPDATE` provides an additional safety net. Even if the isolation level is weaker than desired, the second transaction waits for the first, finds the night no longer `available` and silently updates nothing, and the row count check catches the conflict. The combination of `SERIALIZABLE` + conditional `UPDATE` + row count verification provides triple-layered protection.
+
+**Why the card is charged between two transactions.** Stripe cannot be rolled back. If the charge ran inside the transaction and the commit then failed, the booking would be gone but the guest would still have paid. So the nights are held first, and the hold is safe on disk before any money moves.
 
 **Checkout night convention:** Following the hotel industry standard, the check-out night is never booked. A guest checking out July 18 means the listing_id rows for July 15, 16, 17 are marked `booked`; July 18 remains `available`. This allows a new guest to check in on July 18 without any gap, matching host and guest expectations.
 
@@ -550,7 +561,7 @@ The service fee (~14%) is non-negotiable and goes to Airbnb. The host receives t
 
 ### Instant Book vs. Request to Book
 
-**Instant Book** (approximately 60% of active listings) is the simpler flow: the guest submits the booking request, the system immediately runs the calendar conflict check and payment capture in a single transaction, and the booking is confirmed. The host is notified after the fact. Airbnb strongly incentivizes Instant Book because it eliminates friction in the booking funnel and reduces the "browsing paralysis" that comes from waiting for host approval.
+**Instant Book** (approximately 60% of active listings) is the simpler flow: the guest submits the booking request, the system immediately runs the calendar conflict check, holds the nights, captures the payment, and confirms the booking. The host is notified after the fact. Airbnb strongly incentivizes Instant Book because it eliminates friction in the booking funnel and reduces the "browsing paralysis" that comes from waiting for host approval.
 
 **Request to Book** introduces a 24-hour approval window. During this window:
 
@@ -588,34 +599,71 @@ The sync job uses a `calendar_sync_sources` table to track the last-synced etag/
 @RequiredArgsConstructor
 public class BookingService {
 
-    private final ListingCalendarRepository calendarRepo;
-    private final BookingRepository         bookingRepo;
-    private final PaymentService            paymentService;
+    private final BookingTransactions tx; // its own bean, or @Transactional would not apply
+    private final PaymentService      paymentService;
     private final KafkaTemplate<String, BookingEvent> kafka;
 
-    @Transactional(isolation = Isolation.SERIALIZABLE)
+    // Not @Transactional: the card is charged between two short transactions.
     public BookingResult createBooking(BookingRequest req) {
-        List<LocalDate> nights = datesInRange(req.checkIn(), req.checkOut());
+        Optional<Booking> held = tx.holdNights(req);
+        if (held.isEmpty()) {
+            return BookingResult.unavailable("Dates already taken.");
+        }
+        UUID bookingId = held.get().getBookingId();
+
+        // The booking ID is the idempotency key: a repeated call never charges twice.
+        PaymentResult payment = paymentService.capture(
+            req.paymentMethodId(), req.totalCents(), bookingId.toString()
+        );
+        if (!payment.isSuccess()) {
+            tx.release(req.listingId(), bookingId);
+            throw new PaymentFailedException(payment.errorCode());
+        }
+        Booking booking = tx.confirm(req.listingId(), bookingId, payment.intentId());
+
+        kafka.send("booking-events", bookingId.toString(),
+            new BookingEvent(bookingId, req.listingId(), BookingEventType.CONFIRMED));
+
+        return BookingResult.success(booking);
+    }
+
+    public sealed interface BookingResult permits BookingResult.Success, BookingResult.Unavailable {
+        record Success(Booking booking) implements BookingResult {}
+        record Unavailable(String reason) implements BookingResult {}
+
+        static BookingResult success(Booking b) { return new Success(b); }
+        static BookingResult unavailable(String r) { return new Unavailable(r); }
+    }
+}
+
+@Service
+@RequiredArgsConstructor
+class BookingTransactions {
+
+    private final ListingCalendarRepository calendarRepo;
+    private final BookingRepository         bookingRepo;
+
+    @Transactional(isolation = Isolation.SERIALIZABLE)
+    public Optional<Booking> holdNights(BookingRequest req) {
+        List<LocalDate> nights = req.checkIn().datesUntil(req.checkOut()).toList();
 
         long conflicts = calendarRepo.countConflicts(
             req.listingId(), req.checkIn(), req.checkOut()
         );
         if (conflicts > 0) {
-            return BookingResult.unavailable("Dates already taken.");
+            return Optional.empty();
         }
 
         UUID bookingId = UUID.randomUUID();
-        int  rowsInserted = 0;
+        int  rowsHeld = 0;
         for (LocalDate night : nights) {
-            rowsInserted += calendarRepo.insertIfAvailable(
-                req.listingId(), night, bookingId, req.pricePerNightCents()
-            );
+            rowsHeld += calendarRepo.holdIfAvailable(req.listingId(), night, bookingId);
         }
-        if (rowsInserted < nights.size()) {
+        if (rowsHeld < nights.size()) {
             throw new OptimisticLockException("Concurrent booking conflict detected.");
         }
 
-        Booking booking = bookingRepo.save(Booking.builder()
+        return Optional.of(bookingRepo.save(Booking.builder()
             .bookingId(bookingId)
             .listingId(req.listingId())
             .guestId(req.guestId())
@@ -629,35 +677,24 @@ public class BookingService {
             .totalCents(req.totalCents())
             .status(BookingStatus.PENDING)
             .cancellationPolicy(req.cancellationPolicy())
-            .build());
+            .build()));
+    }
 
-        PaymentResult payment = paymentService.capture(
-            req.paymentMethodId(), booking.getTotalCents(), bookingId.toString()
-        );
-        if (!payment.isSuccess()) {
-            throw new PaymentFailedException(payment.errorCode());
-        }
-
+    @Transactional
+    public Booking confirm(UUID listingId, UUID bookingId, String paymentIntentId) {
+        calendarRepo.markBooked(listingId, bookingId);
+        Booking booking = bookingRepo.findById(bookingId).orElseThrow();
         booking.setStatus(BookingStatus.CONFIRMED);
-        booking.setPaymentIntentId(payment.intentId());
+        booking.setPaymentIntentId(paymentIntentId);
+        return bookingRepo.save(booking);
+    }
+
+    @Transactional
+    public void release(UUID listingId, UUID bookingId) {
+        calendarRepo.markAvailable(listingId, bookingId); // also sets booking_id to NULL
+        Booking booking = bookingRepo.findById(bookingId).orElseThrow();
+        booking.setStatus(BookingStatus.CANCELLED);
         bookingRepo.save(booking);
-
-        kafka.send("booking-events", bookingId.toString(),
-            new BookingEvent(bookingId, req.listingId(), BookingEventType.CONFIRMED));
-
-        return BookingResult.success(booking);
-    }
-
-    private List<LocalDate> datesInRange(LocalDate checkIn, LocalDate checkOut) {
-        return checkIn.datesUntil(checkOut).collect(Collectors.toList());
-    }
-
-    public sealed interface BookingResult permits BookingResult.Success, BookingResult.Unavailable {
-        record Success(Booking booking) implements BookingResult {}
-        record Unavailable(String reason) implements BookingResult {}
-
-        static BookingResult success(Booking b) { return new Success(b); }
-        static BookingResult unavailable(String r) { return new Unavailable(r); }
     }
 }
 ```
@@ -724,18 +761,18 @@ public class BookingController {
 
 **Key design notes for the Java implementation:**
 
-The `@Transactional(isolation = Isolation.SERIALIZABLE)` annotation on `createBooking` is non-negotiable. PostgreSQL's default `READ COMMITTED` allows two concurrent transactions to both pass the `countConflicts` check before either writes, creating a double-booking. `SERIALIZABLE` ensures the execution is equivalent to running the two transactions sequentially — one will succeed, one will get a serialization failure exception (SQLSTATE 40001), which Spring retranslates to a `CannotAcquireLockException`. The controller should catch this and retry with exponential backoff or return a 409.
+The `@Transactional(isolation = Isolation.SERIALIZABLE)` annotation on `holdNights` is non-negotiable. PostgreSQL's default `READ COMMITTED` allows two concurrent transactions to both pass the `countConflicts` check before either writes. `SERIALIZABLE` ensures the execution is equivalent to running the two transactions sequentially — one will succeed, one will get a serialization failure exception (SQLSTATE 40001), which Spring retranslates to a `CannotAcquireLockException`. The controller should catch this and retry with exponential backoff or return a 409. That retry is safe because no money has moved yet: only the hold is repeated, never the charge.
 
-The `calendarRepo.insertIfAvailable` method maps to a native query using `INSERT ... ON CONFLICT (listing_id, date) DO NOTHING` and returns the number of rows actually inserted. This provides the secondary conflict check: even if `SERIALIZABLE` is somehow bypassed (e.g., due to connection pool misconfiguration), the unique constraint violation catches the duplicate and `rowsInserted < nights.size()` triggers a rollback.
+The `calendarRepo.holdIfAvailable` method maps to a native query using `UPDATE ... SET status = 'pending' WHERE ... AND status = 'available'` and returns the number of rows actually updated. This provides the secondary conflict check: even if `SERIALIZABLE` is somehow bypassed (e.g., due to connection pool misconfiguration), the second booking updates no row and `rowsHeld < nights.size()` triggers a rollback.
 
-The `PaymentFailedException` causes Spring to roll back the transaction, which cascade-deletes the calendar rows that were inserted in the same transaction. This is critical: if payment fails, the calendar must be restored to `available` — we cannot leave the dates marked `booked` with no associated payment. The transactional guarantee handles this automatically.
+If payment fails, `release` restores the calendar to `available` before the `PaymentFailedException` is thrown. This is critical: we cannot leave the dates held with no associated payment. If the server dies between the charge and `confirm`, the booking stays `pending`. For Instant Book, a background job picks it up after a few minutes and repeats the charge with the same booking ID: Stripe returns the first result instead of charging again, and the job confirms or releases the booking.
 
 <TradeoffTable
   columns={["Approach", "Double-Booking Risk", "Search + Availability Integration", "Write Load", "Consistency"]}
   rows={[
     ["Single table (bookings only, no calendar)", "HIGH — interval overlap queries have TOCTOU races without aggressive locking", "Complex — must join bookings table for every search availability check; slow at scale", "Low write load (one row per booking)", "Weak — race conditions under concurrent bookings for the same listing"],
     ["Relational DB row lock (SELECT FOR UPDATE on booking ranges)", "MEDIUM — SELECT FOR UPDATE serializes access but requires full table scan for overlap detection; deadlock risk with multiple listings", "Hard — no per-night index; availability check is an interval query across potentially many overlapping rows", "Low — one range row per booking; many fewer rows than per-night model", "Strong if implemented correctly, but complex to get right; deadlock recovery adds latency"],
-    ["Calendar table with conditional insert (per-night rows)", "LOW — PRIMARY KEY constraint + SERIALIZABLE transaction provides database-enforced uniqueness per (listing_id, date)", "Clean — availability check is a point lookup on the primary key; O(listing_count × nights) batch query is fast", "Higher — one row per night × per listing; 5.1B rows for 7M listings × 730 days", "Strong — unique constraint is enforced at the storage layer, not the application layer"],
+    ["Calendar table with conditional update (per-night rows)", "LOW — PRIMARY KEY gives one row per (listing_id, date), and the conditional UPDATE in a SERIALIZABLE transaction lets only one booking take it", "Clean — availability check is a point lookup on the primary key; O(listing_count × nights) batch query is fast", "Higher — one row per night × per listing; 5.1B rows for 7M listings × 730 days", "Strong — the conflict check is enforced at the storage layer, not the application layer"],
     ["Calendar table + Redis bitfield availability cache (Airbnb approach)", "LOW — same as above; Redis is only for read acceleration, PostgreSQL is still the write source of truth", "Best — hot listing availability is sub-millisecond via Redis bitfield; cold listing fallback to PostgreSQL; Elasticsearch handles geo+filter independently", "Same as calendar table + Redis write-through on every calendar change for hot listings", "Strong — two layers of consistency: PostgreSQL for writes, Redis as accelerated read cache updated synchronously"]
   ]}
 />
@@ -745,7 +782,7 @@ The `PaymentFailedException` causes Spring to roll back the transaction, which c
 </Pitfall>
 
 <Pitfall>
-**Storing availability as date ranges instead of per-night rows.** A `(start_date, end_date)` range model for calendar blocks seems natural — it maps directly to how bookings are described. But it turns conflict detection into an interval overlap problem: `WHERE start_date < checkout AND end_date > checkin`. This query has no clean primary key to enforce uniqueness, requiring application-level locking via `SELECT FOR UPDATE`. Minimum-stay rules per date, custom nightly pricing, and gap rules (no single-night gaps between bookings) become painful to represent. Under concurrent load, the `SELECT FOR UPDATE` on range rows creates lock contention and deadlock risk. The per-night row model — one row per `(listing_id, date)` — makes conflict detection a trivial `COUNT(*)` on equality predicates, makes per-night pricing a single column, and lets the `PRIMARY KEY` constraint be the conflict enforcer. The cost is a larger table (5.1 billion rows), which is manageable with PostgreSQL hash partitioning by `listing_id`.
+**Storing availability as date ranges instead of per-night rows.** A `(start_date, end_date)` range model for calendar blocks seems natural — it maps directly to how bookings are described. But it turns conflict detection into an interval overlap problem: `WHERE start_date < checkout AND end_date > checkin`. This query has no clean primary key to enforce uniqueness, requiring application-level locking via `SELECT FOR UPDATE`. Minimum-stay rules per date, custom nightly pricing, and gap rules (no single-night gaps between bookings) become painful to represent. Under concurrent load, the `SELECT FOR UPDATE` on range rows creates lock contention and deadlock risk. The per-night row model — one row per `(listing_id, date)` — makes conflict detection a trivial `COUNT(*)` on equality predicates, makes per-night pricing a single column, and lets the database enforce conflicts, because two bookings of the same night compete for one row. The cost is a larger table (5.1 billion rows), which is manageable with PostgreSQL hash partitioning by `listing_id`.
 </Pitfall>
 
 <Curveball>

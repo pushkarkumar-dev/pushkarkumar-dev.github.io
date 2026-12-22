@@ -8,7 +8,7 @@ tags: ["websocket", "redis", "kafka", "fan-out", "pub-sub", "SSE"]
 companyFlavors: ["ESPN", "Bleacher Report", "Google Sports", "Yahoo Sports"]
 relatedQuestions: ["stock-trading-exchange", "collaborative-editor", "online-auction"]
 publishedAt: "2025-01-07"
-updatedAt: "2025-01-07"
+updatedAt: "2026-12-22"
 summary: "Ingest score events from sports data feeds, fan-out updates to millions of concurrent WebSocket and SSE connections, and maintain a globally consistent live scoreboard with sub-second latency."
 ---
 
@@ -64,7 +64,7 @@ The challenge is not ingestion. Sports data providers like Sportradar and Stats 
 - **Scale**: 50M concurrent connections globally during peak events (e.g. World Cup final); 500 active games simultaneously at peak.
 - **Delivery latency**: p99 < 500ms from event ingestion at the data provider boundary to delivery at the connected client.
 - **Availability**: 99.99% uptime for the connection and ingestion paths; planned outages no longer than 52 minutes per year.
-- **Delivery guarantee**: at-least-once delivery with monotonically increasing event IDs; clients handle deduplication.
+- **Delivery guarantee**: at-least-once delivery; every event carries a unique ID and a timestamp, so clients can drop repeats and apply the rest in order.
 - **Horizontal scalability**: connection servers must scale out without coordination; adding a new node should require only registration with the load balancer.
 - **Fault isolation**: a crash of one connection server must not affect clients connected to other servers; state must never be stored exclusively in connection-server memory.
 
@@ -120,13 +120,13 @@ WebSocket: wss://live.sports.com/ws?games=game-123,game-456
   → Server pushes ScoreEvent JSON on score changes:
     { "eventId": "uuid", "gameId": "game-123", "eventType": "GOAL",
       "homeScore": 2, "awayScore": 1, "minute": 87, "timestamp": 1704067200000 }
-  → Client sends: { "type": "RECONNECT", "gameId": "game-123", "lastEventId": "uuid" }
+  → Client sends: { "type": "RECONNECT", "gameId": "game-123", "lastEventTimestamp": 1704067100000 }
   → Server replays missed events in order
 
 SSE: GET /stream/game/{gameId}
   Headers: Accept: text/event-stream
-           Last-Event-ID: {lastEventId}  (on reconnect)
-  → Streams: id: {eventId}
+           Last-Event-ID: {timestamp}-{eventId}  (on reconnect)
+  → Streams: id: {timestamp}-{eventId}
              data: {JSON payload}
              \n\n
 
@@ -163,7 +163,7 @@ POST /api/v1/games/{gameId}/subscribe
 }
 ```
 
-**Redis game state hash** — mutable, updated on every event, TTL 48h after game end:
+**Redis game state hash** — mutable, updated on every event, TTL 7 days after game end:
 
 ```text
 HASH game:{gameId}:state
@@ -191,7 +191,7 @@ ZSET game:{gameId}:events
 ```text
 STRING event:dedup:{eventId}  →  "1"
 TTL: 24 hours
-SET NX (only set if not exists)
+Written last, once Redis and Kafka both have the event
 ```
 
 **Push notification subscription store (PostgreSQL)**
@@ -214,9 +214,10 @@ CREATE INDEX idx_push_subscriptions_game_id ON push_subscriptions(game_id);
 
 <Mermaid diagram={`flowchart TD
     DP[Data Provider\\nSportradar / Opta] -->|Webhook POST\\nor streaming API| IS[Ingest Service]
-    IS -->|1. Dedup check SETNX| RC[Redis Cluster]
+    IS -->|1. Dedup check EXISTS| RC[Redis Cluster]
     IS -->|2. HSET + ZADD Lua script| RC
     IS -->|3. Produce gameId key| KF[Kafka\\nscore-events topic]
+    IS -->|4. SET dedup key| RC
     KF -->|Consume by gameId partition| FW[Fan-out Workers]
     FW -->|PUBLISH game:gameId| RC
     RC -->|Pub/Sub deliver| CS1[Connection Server 1]
@@ -228,8 +229,7 @@ CREATE INDEX idx_push_subscriptions_game_id ON push_subscriptions(game_id);
     CSN -->|Push ScoreEvent| WS3[WebSocket Clients]
     KF -->|Consume| PN[Push Notification\\nService]
     PN -->|FCM / APNs| MOB[Mobile Clients]
-    RESTAPI[REST API Service] -->|HGETALL game:gameId:state| RC
-    RESTAPI -->|ZRANGEBYSCORE missed events| RC
+    RESTAPI[REST API Service] -->|HGETALL state, ZRANGEBYSCORE missed events| RC
     CLIENT[Client Browser] -->|GET /api/v1/games/id/score| RESTAPI
     CLIENT -->|WebSocket upgrade| CS1`} />
 
@@ -243,11 +243,11 @@ The ingestion steps for each event:
 
 **Step 1 — Schema validation and normalization.** Each provider uses a proprietary event schema. The Ingest Service maps provider-specific fields to the canonical `ScoreEvent` format using a per-provider transformer. Unknown `eventType` values are logged and dropped; schema violations trigger an alert but are not propagated downstream.
 
-**Step 2 — Idempotency check.** Providers guarantee at-least-once delivery — the same event may arrive multiple times (retries after network errors, provider restarts). A `SETNX event:dedup:{eventId} "1"` with a 24-hour TTL gates further processing. If `SETNX` returns 0 (key already exists), the event is a duplicate and is discarded immediately. This prevents duplicate score updates from being applied.
+**Step 2 — Idempotency check.** Providers guarantee at-least-once delivery — the same event may arrive multiple times (retries after network errors, provider restarts). The key `event:dedup:{eventId}` gates further processing: if it exists, the event is a duplicate and is discarded immediately. The key is written only after step 4, with a 24-hour TTL. If it were written here, a crash before step 4 would lose the goal, because the provider's retry would count as a duplicate. Written last, the retry simply runs steps 3 and 4 again, which does no harm: the log and the score come out the same, and clients drop an `eventId` they already have.
 
-**Step 3 — Atomic state update.** A Lua script executes atomically on Redis: `HSET game:{gameId}:state` updates the score, minute, and `lastEventId` fields; `ZADD game:{gameId}:events {timestamp} {payload}` appends the event to the sorted replay log. Using a Lua script ensures that the state hash and the event log are always consistent — no client can read a state hash that references an `lastEventId` not yet present in the sorted set.
+**Step 3 — Atomic state update.** A Lua script executes atomically on Redis: `HSET game:{gameId}:state` updates the score, minute, and `lastEventId` fields; `ZADD game:{gameId}:events {timestamp} {payload}` appends the event to the sorted replay log. The hash changes only if the log holds no newer event, so a late retry cannot bring back an old score. Using a Lua script ensures that the state hash and the event log are always consistent — no client can read a state hash that references an `lastEventId` not yet present in the sorted set.
 
-**Step 4 — Kafka publish.** The event is published to the `score-events` Kafka topic with key `gameId`. Kafka's default partitioner routes all events for the same game to the same partition, guaranteeing ordering within a game. Consumers on the same consumer group receive events in order per partition.
+**Step 4 — Kafka publish.** The event is published to the `score-events` Kafka topic with key `gameId`. Kafka's default partitioner routes all events for the same game to the same partition, guaranteeing ordering within a game. The Ingest Service waits until Kafka confirms the event, and then writes the dedup key. Consumers on the same consumer group receive events in order per partition.
 
 **Step 5 — Fan-out Worker relay.** Fan-out Workers consume from Kafka and call `PUBLISH game:{gameId} {payload}` on Redis. Redis Pub/Sub delivers the message to all connection servers that have active subscribers for this game's channel. The Fan-out Worker does not know which connection servers are subscribed — Redis handles the delivery list.
 
@@ -279,15 +279,15 @@ WebSocket connections drop — mobile clients switch between Wi-Fi and cellular,
 { "type": "RECONNECT", "gameId": "game-123", "lastEventTimestamp": 1704067100000 }
 ```
 
-The connection server executes:
+The connection server first adds the client to its in-memory subscription map (and subscribes to the game's Redis channel if it has not yet). Only then does it read the log:
 
 ```text
-ZRANGEBYSCORE game:{gameId}:events (1704067100000 +inf
+ZRANGEBYSCORE game:{gameId}:events 1704067100000 +inf
 ```
 
-The open-bracket prefix makes the range exclusive of the last-seen timestamp, preventing replay of the already-processed event. The server returns all missed events in ascending timestamp order, and the client applies them sequentially. After replay completes, the connection server adds the client to its in-memory subscription map for ongoing delivery.
+The range includes the last-seen timestamp, because two events of a game can share one. The server returns all missed events in ascending timestamp order. The order of the two steps matters: an event published between a replay and a later subscription would be in neither, and Redis Pub/Sub keeps nothing. Subscribing first closes that gap, but an event can now arrive twice, or a live event before an older replayed one. The client drops every `eventId` it already has and applies the rest by `timestamp`.
 
-**SSE native reconnect.** SSE handles this natively per the W3C specification. When the browser detects a dropped SSE connection, it automatically reconnects and includes the `Last-Event-ID` header set to the `id:` field of the last received event. The SSE endpoint extracts this header and runs the same `ZRANGEBYSCORE` query, replaying missed events before switching to live delivery. No client-side reconnect logic is required beyond standard browser behavior.
+**SSE native reconnect.** SSE handles this natively per the W3C specification. When the browser detects a dropped SSE connection, it automatically reconnects and includes the `Last-Event-ID` header set to the `id:` field of the last received event. The `id:` is `{timestamp}-{eventId}`, so the SSE endpoint can take the timestamp from this header. It subscribes the client first and then runs the same `ZRANGEBYSCORE` query. No client-side reconnect logic is required beyond standard browser behavior; the page only ignores an `eventId` it has already seen.
 
 **Sorted set TTL management.** The event replay sorted set `game:{gameId}:events` is retained for 24 hours after the game ends (game `status` field transitions to `FINAL`). A background job (scheduled Lambda or Kubernetes CronJob) scans for games that ended more than 24 hours ago and runs `DEL game:{gameId}:events`. The game state hash is retained longer (7 days) to serve the historical score REST API without hitting a database.
 
@@ -302,9 +302,22 @@ public class ScoreFanoutService {
     private final KafkaTemplate<String, ScoreEvent> kafka;
     private final ObjectMapper mapper;
 
-    private static final String STATE_KEY = "game:%s:state";
-    private static final String EVENTS_KEY = "game:%s:events";
+    // The braces are part of the key: both keys of a game land in one Redis Cluster slot
+    private static final String STATE_KEY = "game:{%s}:state";
+    private static final String EVENTS_KEY = "game:{%s}:events";
     private static final String PUBSUB_CHANNEL = "game:%s";
+
+    // One script, so nobody sees a lastEventId that is not in the event log yet
+    private static final RedisScript<Long> APPLY_EVENT = RedisScript.of("""
+        redis.call('ZADD', KEYS[2], ARGV[1], ARGV[2])
+        redis.call('EXPIRE', KEYS[2], 86400)
+        local newest = redis.call('ZREVRANGE', KEYS[2], 0, 0, 'WITHSCORES')[2]
+        if tonumber(ARGV[1]) >= tonumber(newest) then -- a late retry must not undo the score
+            redis.call('HSET', KEYS[1], 'homeScore', ARGV[3], 'awayScore', ARGV[4],
+                'minute', ARGV[5], 'lastEventId', ARGV[6])
+        end
+        return redis.call('EXPIRE', KEYS[1], 604800)
+        """, Long.class);
 
     public void ingestEvent(ScoreEvent event) {
         String gameId = event.getGameId();
@@ -315,28 +328,17 @@ public class ScoreFanoutService {
             String payload = mapper.writeValueAsString(event);
             String dedupKey = "event:dedup:" + event.getEventId();
 
-            Boolean isNew = redis.opsForValue().setIfAbsent(dedupKey, "1",
-                Duration.ofHours(24));
-            if (Boolean.FALSE.equals(isNew)) return;
+            if (Boolean.TRUE.equals(redis.hasKey(dedupKey))) return;
 
-            redis.executePipelined((RedisCallback<Object>) conn -> {
-                byte[] key = stateKey.getBytes();
-                conn.hSet(key, "homeScore".getBytes(),
-                    String.valueOf(event.getHomeScore()).getBytes());
-                conn.hSet(key, "awayScore".getBytes(),
-                    String.valueOf(event.getAwayScore()).getBytes());
-                conn.hSet(key, "lastEventId".getBytes(),
-                    event.getEventId().getBytes());
-                conn.zAdd(eventsKey.getBytes(),
-                    event.getTimestamp(), payload.getBytes());
-                conn.expire(eventsKey.getBytes(), 86400);
-                return null;
-            });
+            redis.execute(APPLY_EVENT, List.of(stateKey, eventsKey),
+                String.valueOf(event.getTimestamp()), payload,
+                String.valueOf(event.getHomeScore()), String.valueOf(event.getAwayScore()),
+                String.valueOf(event.getMinute()), event.getEventId());
 
-            kafka.send("score-events", gameId, event);
+            kafka.send("score-events", gameId, event).join(); // throws if Kafka did not take it
 
-            String channel = PUBSUB_CHANNEL.formatted(gameId);
-            redis.convertAndSend(channel, payload);
+            // Last: after a crash or an error above, the provider's retry must still get through
+            redis.opsForValue().set(dedupKey, "1", Duration.ofHours(24));
 
         } catch (JsonProcessingException e) {
             throw new ScoreIngestionException(
@@ -344,10 +346,17 @@ public class ScoreFanoutService {
         }
     }
 
+    // Runs in the fan-out workers, the only place that publishes to Pub/Sub
+    @KafkaListener(topics = "score-events", groupId = "score-fanout")
+    public void relay(ScoreEvent event) throws JsonProcessingException {
+        redis.convertAndSend(PUBSUB_CHANNEL.formatted(event.getGameId()),
+            mapper.writeValueAsString(event));
+    }
+
     public List<ScoreEvent> getMissedEvents(String gameId, long sinceTimestamp) {
         String eventsKey = EVENTS_KEY.formatted(gameId);
         Set<String> raw = redis.opsForZSet()
-            .rangeByScore(eventsKey, sinceTimestamp + 1, Double.MAX_VALUE);
+            .rangeByScore(eventsKey, sinceTimestamp, Double.MAX_VALUE);
         return raw.stream()
             .map(json -> {
                 try { return mapper.readValue(json, ScoreEvent.class); }
@@ -361,6 +370,7 @@ public class ScoreFanoutService {
 ## Java integration — Part B: LiveScoreWebSocketHandler
 
 ```java
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class LiveScoreWebSocketHandler extends TextWebSocketHandler
@@ -374,14 +384,19 @@ public class LiveScoreWebSocketHandler extends TextWebSocketHandler
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
-        String gameId = extractGameId(session.getUri().getQuery());
-        gameSessions.computeIfAbsent(gameId, k -> ConcurrentHashMap.newKeySet())
-            .add(session);
+        // Replay and live push may send at the same time, which a plain session does not allow
+        WebSocketSession safe = new ConcurrentWebSocketSessionDecorator(session, 5_000, 65_536);
+        session.getAttributes().put("safe", safe);
+        for (String gameId : extractGameIds(session.getUri().getQuery())) {
+            gameSessions.computeIfAbsent(gameId, k -> ConcurrentHashMap.newKeySet())
+                .add(safe);
+        }
     }
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
-        gameSessions.values().forEach(sessions -> sessions.remove(session));
+        Object safe = session.getAttributes().get("safe");
+        gameSessions.values().forEach(sessions -> sessions.remove(safe));
     }
 
     @Override
@@ -391,34 +406,39 @@ public class LiveScoreWebSocketHandler extends TextWebSocketHandler
         if ("RECONNECT".equals(req.type())) {
             List<ScoreEvent> missed = fanoutService.getMissedEvents(
                 req.gameId(), req.lastEventTimestamp());
+            WebSocketSession safe = (WebSocketSession) session.getAttributes().get("safe");
             for (ScoreEvent e : missed) {
-                session.sendMessage(new TextMessage(mapper.writeValueAsString(e)));
+                send(safe, mapper.writeValueAsString(e));
             }
         }
     }
 
     @Override
-    public void onMessage(Message<byte[]> message) {
+    public void onMessage(Message message, byte[] pattern) {
         try {
             ScoreEvent event = mapper.readValue(message.getBody(), ScoreEvent.class);
-            Set<WebSocketSession> sessions = gameSessions.getOrDefault(
-                event.getGameId(), Set.of());
-            TextMessage wsMessage = new TextMessage(new String(message.getBody()));
-            for (WebSocketSession session : sessions) {
-                if (session.isOpen()) {
-                    session.sendMessage(wsMessage);
-                }
-            }
-        } catch (Exception e) {
+            String payload = new String(message.getBody(), StandardCharsets.UTF_8);
+            gameSessions.getOrDefault(event.getGameId(), Set.of())
+                .forEach(session -> send(session, payload));
+        } catch (IOException e) {
             log.error("Fan-out failed", e);
         }
     }
 
-    private String extractGameId(String query) {
+    // One broken connection must not stop the loop for everybody else
+    private void send(WebSocketSession session, String json) {
+        try {
+            if (session.isOpen()) session.sendMessage(new TextMessage(json));
+        } catch (Exception e) {
+            log.warn("Could not send to session {}", session.getId(), e);
+        }
+    }
+
+    private List<String> extractGameIds(String query) { // games=game-123,game-456
         return Arrays.stream(query.split("&"))
-            .filter(p -> p.startsWith("gameId="))
-            .map(p -> p.substring(7))
-            .findFirst().orElseThrow();
+            .filter(p -> p.startsWith("games="))
+            .flatMap(p -> Arrays.stream(p.substring(6).split(",")))
+            .toList();
     }
 }
 ```

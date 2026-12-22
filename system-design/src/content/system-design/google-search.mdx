@@ -9,7 +9,7 @@ companyFlavors: ["Google", "Bing", "Elasticsearch", "Solr", "Meilisearch"]
 prerequisites: ["web-crawler", "consistent-hashing"]
 relatedQuestions: ["typeahead-autocomplete", "google-maps", "web-crawler"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design a web-scale search engine covering the full pipeline: crawling and indexing billions of documents with an inverted index, scoring with BM25 + PageRank, distributed query execution across thousands of index servers, and real-time index updates for freshness."
 javaPackages: ["org.apache.lucene:lucene-core:9.10.0", "org.springframework.boot:spring-boot-starter:3.3.0", "redis.clients:jedis:5.1.3"]
 ---
@@ -35,7 +35,7 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 
 ## The scale of the problem
 
-Google indexes approximately 130 billion web pages and serves 8.5 billion search queries per day — roughly 98,000 queries per second at peak, with a hard user-facing latency target of under 200 milliseconds end to end. These two numbers, taken together, define a design constraint that does not exist anywhere else in software engineering. You must search a petabyte-scale inverted index and return ranked results, globally, in under the time it takes a human to blink.
+Design for Google's scale: 100 billion indexed web pages and 8.5 billion search queries per day — roughly 98,000 queries per second on average, with a hard user-facing latency target of under 200 milliseconds end to end. These two numbers, taken together, define a design constraint that does not exist anywhere else in software engineering. You must search a petabyte-scale inverted index and return ranked results, globally, in under the time it takes a human to blink.
 
 A relational database query compares: given a table of 100 billion rows, a `SELECT` with a full-table scan would take hours even on the fastest hardware. An indexed lookup using a B-tree works for point queries and range queries on ordered keys, but text search — finding all documents containing the word "distributed" AND the word "systems" — does not map to B-tree semantics. The number of potential matching documents for a single common word can be billions. The query planner cannot skip to a pre-sorted answer; it must read posting lists, intersect them, and score survivors. This is fundamentally a different computational shape than the queries databases are optimized for.
 
@@ -240,6 +240,7 @@ graph TB
   Parser --> Indexer[Indexer\nTokenize · stem · build posting lists]
   Indexer --> IndexShards[Index Shards\nDocument-partitioned · 200GB each]
   Indexer --> FreshIndex[Fresh Index\nRebuilt every 4 hours]
+  Scatter --> FreshIndex
   FreshIndex --> Gather
 
   PRJob[PageRank Job\nWeekly MapReduce] --> PRStore[PageRank Scores\nDistributed to all shards at startup]
@@ -257,7 +258,7 @@ The two independent paths — the query-serving path (top half) and the indexing
 
 Building an inverted index for 100 billion documents is a multi-stage offline pipeline, not a single pass. The stages are:
 
-**Tokenization and normalization.** The raw HTML body is stripped of markup, then split into tokens on whitespace and punctuation boundaries. Case folding converts everything to lowercase. Stop words ("the", "a", "of") are removed — they appear in virtually every document, their posting lists would be enormous, and they carry no discriminative signal. Stemming reduces morphological variants to a common root: Porter algorithm maps "running", "runs", "ran" → "run". Stemming is a tradeoff — it improves recall (a search for "running" finds documents containing "ran") at the cost of precision (a search for "running" now also matches a document only about "run" as a verb in a different sense).
+**Tokenization and normalization.** The raw HTML body is stripped of markup, then split into tokens on whitespace and punctuation boundaries. Case folding converts everything to lowercase. Stop words ("the", "a", "of") are removed — they appear in virtually every document, their posting lists would be enormous, and they carry no discriminative signal. Stemming reduces morphological variants to a common root: Porter algorithm maps "running" and "runs" → "run". It only strips endings, so "ran" stays "ran"; mapping that to "run" takes a lemmatizer with a dictionary. Stemming is a tradeoff — it improves recall (a search for "running" finds documents containing "runs") at the cost of precision (a search for "running" now also matches a document only about "run" as a verb in a different sense).
 
 **In-memory segment construction.** Each indexer worker builds an in-memory hash map: `term → [(docId, termFreq, positions[])]`. When the segment reaches a memory threshold (e.g., 512 MB), it is sorted by term and flushed to a sorted segment file on disk. This is identical to the memtable-to-SSTable flush in an LSM tree.
 
@@ -443,13 +444,14 @@ public class DistributedQueryService {
                 virtualThreadPool))
             .toList();
 
-        // Gather: collect results with per-shard timeout for tail latency control
+        // Gather: all shards share one deadline, so many slow shards cost no more than one
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100);
         var allResults = new ArrayList<SearchResult>();
         for (var future : futures) {
             try {
-                allResults.addAll(future.get(100, TimeUnit.MILLISECONDS));
+                allResults.addAll(future.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS));
             } catch (TimeoutException e) {
-                // Hedged request: shard timed out; a replica will cover this shard's docs.
+                // This shard missed the deadline, so its docs are missing from the answer.
                 // Accepting partial coverage is better than waiting and blowing the p99 budget.
                 log.warn("Shard timeout during scatter — partial results for this query");
             } catch (ExecutionException e) {
@@ -471,7 +473,7 @@ public class DistributedQueryService {
 }
 ```
 
-The virtual thread pool is the correct executor choice here: scatter-gather involves thousands of concurrent blocking I/O waits (shard RPCs), and virtual threads eliminate the platform thread overhead that would otherwise require careful thread pool sizing. The 100ms shard timeout is conservative relative to a 200ms end-to-end budget — it leaves 100ms for gathering, snippet generation, and network round-trip from user to load balancer.
+The virtual thread pool is the correct executor choice here: scatter-gather involves thousands of concurrent blocking I/O waits (shard RPCs), and virtual threads eliminate the platform thread overhead that would otherwise require careful thread pool sizing. The 100ms deadline is shared: waiting 100ms for each future in turn would add up to seconds when many shards are slow. It is conservative relative to a 200ms end-to-end budget — it leaves 100ms for gathering, snippet generation, and network round-trip from user to load balancer.
 
 <TradeoffTable
   caption="Search architecture options at increasing scale"
@@ -485,7 +487,7 @@ The virtual thread pool is the correct executor choice here: scatter-gather invo
     {
       option: "Elasticsearch cluster",
       pros: "Horizontal scale via shards and replicas, managed refresh cycle, rich query DSL",
-      cons: "Minutes-scale refresh latency, fan-out overhead at high shard counts, JVM GC pauses at scale",
+      cons: "New documents wait for the next refresh (every second by default), fan-out overhead at high shard counts, JVM GC pauses at scale",
       bestFor: "Enterprise search, log analytics, e-commerce product search up to billions of docs"
     },
     {

@@ -9,7 +9,7 @@ companyFlavors: ["Redis Labs", "AWS ElastiCache", "Facebook Memcached", "Twitter
 prerequisites: ["consistent-hashing"]
 relatedQuestions: ["distributed-rate-limiter", "consistent-hashing", "distributed-kv-store"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design a distributed in-memory cache supporting sub-millisecond reads, multiple eviction policies, and horizontal sharding — covering write strategies, hot-key mitigation, and cache invalidation, which is famously one of the two hard problems in CS."
 javaPackages: ["redis.clients:jedis:5.1.3", "com.github.ben-manes.caffeine:caffeine:3.1.8", "org.springframework.boot:spring-boot-starter-cache:3.3.0"]
 ---
@@ -30,13 +30,13 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 - **Eviction**: LRU is the default (O(1) with a doubly-linked list + hash map), but LFU beats it for skewed access patterns like social media feeds where cold content otherwise gets a free ride
 - **Write-through** (synchronous write to DB + cache) is safe at the cost of higher write latency; **write-back** (async flush) is fast but risks data loss on crash — pick based on your durability SLA
 - **Hot keys**: layer a local in-process Caffeine cache (30 s TTL) in front of Redis to absorb celebrity-account reads without touching the network at all
-- **Consistent hashing** for sharding — virtual nodes make rebalancing cost O(k/n) instead of O(n), meaning adding a node only moves a fraction of keys
+- **Hash slots** for sharding — Redis Cluster splits all keys over 16,384 fixed slots, so adding a node only moves the keys in the slots it takes over; consistent hashing with virtual nodes reaches the same goal with a ring
 - **Cache stampede**: probabilistic early expiry (XFetch algorithm) or a Redis `SET NX` lock prevents thundering herds when a popular key expires simultaneously for thousands of callers
 </Tldr>
 
 ## Why a distributed cache?
 
-Every system has a storage hierarchy, and the economics are brutally simple: DRAM costs roughly $5 per GB and delivers microsecond access latency, while an SSD costs $0.10 per GB with millisecond latency, and a cloud-managed relational database adds network round-trips, lock contention, and connection pool overhead on top of that. A cache exploits the observation that a tiny fraction of your data absorbs a disproportionate fraction of your reads — the 80/20 rule is usually closer to 95/5 in production traffic. If you can keep that hot 5% in memory, you eliminate the vast majority of database load without any application logic changes beyond a `get(key)` call.
+Every system has a storage hierarchy, and the economics are brutally simple: DRAM costs roughly \$5 per GB and delivers microsecond access latency, while an SSD costs \$0.10 per GB with millisecond latency, and a cloud-managed relational database adds network round-trips, lock contention, and connection pool overhead on top of that. A cache exploits the observation that a tiny fraction of your data absorbs a disproportionate fraction of your reads — the 80/20 rule is usually closer to 95/5 in production traffic. If you can keep that hot 5% in memory, you eliminate the vast majority of database load without any application logic changes beyond a `get(key)` call.
 
 Distributed caches take this further by spreading the in-memory dataset across a cluster of nodes, providing a pool of memory that scales horizontally and tolerates individual node failures. This is the engineering abstraction that allows a single user-profile lookup to complete in under a millisecond even at tens of millions of daily active users — the profile is fetched from RAM on a nearby Redis node rather than joining three normalized tables under lock. Facebook's Memcached deployment, documented in their 2013 NSDI paper, was serving over a billion requests per second across thousands of nodes by the time it was published. The fundamental insight — that read amplification can be absorbed by memory before it ever reaches the database — remains as relevant today as it was then.
 
@@ -52,7 +52,7 @@ Before drawing any boxes, get these answers. The responses dramatically change t
 | Read:write ratio? | 100:1 is typical; if it's 1:1 you may not need a cache at all | Determines whether write amplification from write-through is acceptable |
 | What consistency model? | Strong (cache always reflects DB), eventual (TTL-based expiry), or read-your-own-writes | Drives write strategy selection; strong consistency requires synchronous invalidation |
 | Key-value only, or richer structures? | Sorted sets (leaderboards), streams (event log), pub/sub (chat), bitmaps (feature flags) | Redis supports all of these; Memcached is pure KV — structure requirements force the technology choice |
-| Persistence required? | RDB snapshots (point-in-time), AOF log (near-zero RPO), or none (ephemeral) | Persistence trades throughput for durability — AOF with `fsync=always` cuts write throughput by ~3x |
+| Persistence required? | RDB snapshots (point-in-time), AOF log (near-zero RPO), or none (ephemeral) | Persistence trades throughput for durability — AOF with `fsync=always` cuts write throughput by 20x or more, to a few thousand ops/sec |
 | Maximum memory budget? | E.g., 128 GB per node, 10 nodes = 1.28 TB cache pool | Determines shard count and eviction aggressiveness |
 | Multi-region? | Active-active across US, EU, APAC | Adds replication lag as a consistency dimension; cross-region write-through is latency-prohibitive |
 | Eviction policy preference? | LRU for general workloads, LFU for frequency-skewed feeds, no-eviction for session stores | Mismatched eviction policy is one of the top causes of cache thrash in production |
@@ -77,7 +77,7 @@ The answers to these questions collapse a large design space. A session store wi
 - **Availability**: > 99.99% (< 52 min/year), requiring HA replica failover in under 30 s
 - **Throughput**: support 1 M ops/sec per cluster; each Redis node can handle 100 K–500 K ops/sec depending on value size and pipeline depth
 - **Durability**: configurable — default is best-effort (no persistence), optional RDB snapshots every 60 s, optional AOF with `fsync=everysec` (< 1 s RPO)
-- **Scalability**: horizontal sharding must support adding or removing nodes with < 5% key movement and zero downtime
+- **Scalability**: horizontal sharding must support adding or removing nodes with zero downtime, moving only the share of keys that changes owner (about 1/6 of them when a cluster grows from 5 to 6 shards)
 - **Memory efficiency**: overhead per key should be < 100 bytes for small string values (Redis achieves ~64 bytes overhead per key in practice)
 - **Observability**: keyspace hit rate, evicted keys/sec, memory fragmentation ratio, and connected clients must be available in real time
 
@@ -378,12 +378,45 @@ public class CacheConfig {
         // L2: Redis for distributed
         RedisCacheManager redisMgr = RedisCacheManager.builder(cf)
             .cacheDefaults(RedisCacheConfiguration.defaultCacheConfig()
-                .entryTtl(Duration.ofMinutes(10))
+                .entryTtl(Duration.ofMinutes(10))   // values must be Serializable
                 .disableCachingNullValues())
             .build();
 
-        return new CompositeCacheManager(caffeineMgr, redisMgr);
+        Map<String, Cache> caches = new ConcurrentHashMap<>();
+        return new CacheManager() {
+            public Cache getCache(String name) {
+                return caches.computeIfAbsent(name, n ->
+                    new TwoLevelCache(caffeineMgr.getCache(n), redisMgr.getCache(n)));
+            }
+            public Collection<String> getCacheNames() { return caches.keySet(); }
+        };
     }
+}
+
+// Reads L1, then L2. Writes and evictions go to both, L2 first.
+record TwoLevelCache(Cache l1, Cache l2) implements Cache {
+    public String getName() { return l2.getName(); }
+    public Object getNativeCache() { return l2.getNativeCache(); }
+
+    public ValueWrapper get(Object key) {
+        ValueWrapper v = l1.get(key);
+        if (v == null && (v = l2.get(key)) != null) l1.put(key, v.get());
+        return v;
+    }
+    public <T> T get(Object key, Class<T> type) {
+        ValueWrapper v = get(key);
+        return v == null ? null : type.cast(v.get());
+    }
+    public <T> T get(Object key, Callable<T> loader) {   // for @Cacheable(sync = true)
+        ValueWrapper v = get(key);
+        if (v != null) return (T) v.get();
+        T value = l2.get(key, loader);
+        l1.put(key, value);
+        return value;
+    }
+    public void put(Object key, Object value) { l2.put(key, value); l1.put(key, value); }
+    public void evict(Object key) { l2.evict(key); l1.evict(key); }
+    public void clear() { l2.clear(); l1.clear(); }
 }
 
 @Service
@@ -401,7 +434,7 @@ public class UserProfileService {
 }
 ```
 
-`CompositeCacheManager` checks L1 (Caffeine) first; on miss it falls through to L2 (Redis). `@CacheEvict` on `updateProfile` invalidates both layers because Spring walks through all registered cache managers in order. One subtlety: in a multi-instance deployment, `@CacheEvict` only invalidates the L1 cache on the instance that executed the method. Other instances' L1 caches remain stale until their 30-second TTL expires. This is the fundamental tradeoff of local caching: zero-latency reads against eventual L1 consistency. Explicitly document this in your team's cache contract.
+Spring has no two-level cache of its own. `CompositeCacheManager` looks like one, but it only returns the first manager that knows the cache name, so with Caffeine in front Redis would never be asked. `TwoLevelCache` checks L1 (Caffeine) first; on a miss it falls through to L2 (Redis) and copies the value into L1. `@CacheEvict` on `updateProfile` removes the key from both layers. One subtlety: in a multi-instance deployment, `@CacheEvict` only invalidates the L1 cache on the instance that executed the method. Other instances' L1 caches remain stale until their 30-second TTL expires. This is the fundamental tradeoff of local caching: zero-latency reads against eventual L1 consistency. Explicitly document this in your team's cache contract.
 
 <TradeoffTable
   rows={[
@@ -436,7 +469,7 @@ Three mitigations, in increasing sophistication:
 
 1. **Redis lock (`SET NX EX`)**: the first thread to acquire the lock recomputes and writes the value; other threads wait or return a stale value. Simple, but adds lock acquisition latency to every miss.
 
-2. **Probabilistic early expiry (XFetch)**: recompute the value slightly before it actually expires, with probability increasing as the expiry approaches. No locks needed. Implemented as: `if (now - beta * log(random())) > expiry_time { recompute() }`. The `beta` parameter (typically 1.0) tunes aggressiveness.
+2. **Probabilistic early expiry (XFetch)**: recompute the value slightly before it actually expires, with probability increasing as the expiry approaches. No locks needed. Implemented as: `if (now - delta * beta * log(random()) >= expiry_time) { recompute() }`. `delta` is how long the last recompute took (store it next to the value), so slow values are refreshed earlier. The `beta` parameter (typically 1.0) tunes aggressiveness.
 
 3. **Background refresh**: a scheduled job refreshes popular keys before they expire based on access frequency. Zero miss latency, but requires a separate refresh daemon and knowledge of which keys are popular.
 
@@ -461,14 +494,14 @@ The answer depends entirely on the `appendfsync` configuration:
 At the architecture level, the correct answer is often: use `everysec` persistence AND a replica. The replica provides HA failover (RTO), while AOF provides point-in-time recovery (RPO). A primary crash with AOF `everysec` + a sync'd replica means at most 1 second of writes are unrecoverable — the replica has everything else.
 </Curveball>
 
-<Curveball question="Your top 10 keys account for 60% of traffic. The Redis node holding them is saturated. What do you do without changing the consistent hashing ring?">
-Changing the consistent hashing ring (i.e., adding shards) would redistribute only some keys — the hot keys stay on their original shard unless you move them explicitly. So the real answer is to reduce load on that node without resharding.
+<Curveball question="Your top 10 keys account for 60% of traffic. The Redis node holding them is saturated. What do you do without adding shards?">
+Adding shards would move only some of the hash slots — the hot keys stay on their original shard unless you move their slots explicitly. So the real answer is to reduce load on that node without resharding.
 
 Tactics in order of implementation effort:
 
 1. **L1 local cache (Caffeine, 30 s TTL)**: deploy this first. If each of your 50 application instances caches the hot key locally, the Redis node goes from 1 M req/min to at most 50 × (60 / 30) = 100 req/min. This is often sufficient.
 
-2. **Key replication with suffix hashing**: for each hot key `k`, write to `k:0`, `k:1`, ..., `k:N-1` across different nodes (bypassing consistent hashing by explicit routing). Reads pick a random suffix. Requires N-way fan-out on writes and careful invalidation. Works for read-dominated hot keys; impractical for write-heavy ones.
+2. **Key replication with suffix hashing**: for each hot key `k`, write to `k:0`, `k:1`, ..., `k:N-1` across different nodes (each name hashes to its own slot). Reads pick a random suffix. Requires N-way fan-out on writes and careful invalidation. Works for read-dominated hot keys; impractical for write-heavy ones.
 
 3. **Read replicas**: add read replicas to the saturated shard and route GET commands to replicas. Redis Cluster supports read-from-replica with `READONLY`. Replication lag (typically < 10 ms) is the tradeoff.
 
@@ -504,4 +537,4 @@ The failure mode to call out: during a Kafka consumer lag event, invalidations q
 - **Redis Cluster Specification** — the authoritative reference on slot assignment, gossip protocol, and failover mechanics: [redis.io/docs/reference/cluster-spec](https://redis.io/docs/reference/cluster-spec/).
 - **A Hitchhiker's Guide to Caching Patterns** (Martin Fowler's Patterns of Enterprise Application Architecture) — covers cache-aside, read-through, write-through, and write-behind with language-agnostic diagrams.
 - **Caffeine Cache documentation** — [github.com/ben-manes/caffeine](https://github.com/ben-manes/caffeine/wiki) — specifically the W-TinyLFU admission policy, which outperforms pure LRU and LFU for most real-world access traces.
-- **XFetch probabilistic cache stampede prevention** — Vattani, Chierichetti, Lowenstein (2015): the original paper proposing the optimal early recomputation algorithm. Available on arXiv.
+- **Optimal Probabilistic Cache Stampede Prevention** (Vattani, Chierichetti, Lowenstein, VLDB 2015) — the original paper behind XFetch, with the proof that its early recomputation is optimal. Available at [vldb.org](https://www.vldb.org/pvldb/vol8/p886-vattani.pdf).

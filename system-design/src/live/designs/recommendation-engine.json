@@ -8,10 +8,10 @@
     "trend": { "t": "Trending list", "sub": "what everyone watches", "k": "cache", "at": [1, 0], "what": "The most watched videos of the last 24 hours. The safe choice when nothing personal is available." },
     "rank": { "t": "Ranking model", "sub": "scores about 1K videos", "k": "brain", "at": [2, 0], "what": "The careful second step. It predicts how likely this viewer is to watch each candidate." },
     "vs": { "t": "Vector index", "sub": "Faiss, 10M videos", "k": "db", "at": [3, 0], "what": "The quick first step. Every video is a point, and similar videos are close together." },
-    "emb": { "t": "Taste vectors", "sub": "Redis, one per viewer", "k": "cache", "at": [3, 1], "what": "Each viewer's taste as 256 numbers, on the same map as the videos." },
+    "emb": { "t": "Taste vectors", "sub": "Redis, for every viewer", "k": "cache", "at": [3, 1], "what": "Each viewer's taste as 256 numbers, on the same map as the videos. A second vector follows the current session." },
     "feat": { "t": "Feature store", "sub": "fresh facts and counts", "k": "cache", "at": [2, 2], "what": "Details for ranking, such as views today and what this viewer usually finishes. Training uses the same ones." },
     "kafka": { "t": "Kafka", "sub": "clicks, watches, skips", "k": "queue", "at": [1, 2], "what": "Collects what viewers do, without slowing them down." },
-    "work": { "t": "Refresh worker", "sub": "update within 30 seconds", "k": "worker", "at": [3, 2], "what": "Turns each click into fresh counts and a fresh taste vector." },
+    "work": { "t": "Refresh worker", "sub": "update within 30 seconds", "k": "worker", "at": [3, 2], "what": "Turns each click into fresh counts and a fresh vector for the session." },
     "logs": { "t": "Interaction logs", "sub": "S3, kept 90 days", "k": "files", "at": [4, 2], "what": "The full history of what people watched and skipped, for training." },
     "train": { "t": "Two-tower training", "sub": "every day, offline", "k": "brain", "at": [4, 1], "cap": 14, "what": "Learns one vector per viewer and one per video, so that people land close to what they like." }
   },
@@ -28,7 +28,7 @@
     { "name": "Learn from a click", "share": 29, "steps": [
       ["user", "kafka", "The viewer watches one video and skips another. Both say something about their taste."],
       ["kafka", "work", "A worker reads the events as they come in."],
-      ["work", "emb", "The taste vector moves a little. Within 30 seconds, the next list already shows it.", { "skip": true }],
+      ["work", "emb", "The vector of this session changes. Within 30 seconds, the next list already shows it.", { "skip": true }],
       ["work", "feat", "Counts such as clicks per category go up.", { "skip": true }],
       ["work", "logs", "The event is also kept for the next training."]
     ] },

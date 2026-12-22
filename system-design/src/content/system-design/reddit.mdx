@@ -9,7 +9,7 @@ companyFlavors: ["Reddit", "Hacker News", "Digg", "ProductHunt"]
 prerequisites: ["twitter-timeline", "design-a-cache", "distributed-unique-id-generator"]
 relatedQuestions: ["twitter-timeline", "facebook-news-feed", "linkedin-connections"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design Reddit: the voting system, hot/top/new feed ranking, nested comment trees at depth, subreddit fan-out, and the caching strategy that keeps 1.5 B monthly visitors from melting the database."
 javaPackages:
   - "io.lettuce:lettuce-core:6.3.2.RELEASE"
@@ -30,18 +30,18 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 <Bookmark slug="reddit" title="Design Reddit" />
 
 <Tldr>
-- **Posts and votes** stored in PostgreSQL sharded by `subreddit_id`; vote counts are denormalized into the `posts` table and mirrored as atomic Redis counters so hot-ranking never requires a `COUNT(*)` query against the votes table.
-- **Hot ranking formula** is Reddit's open-sourced time-decay algorithm: `score = log10(|ups - downs| + 1) + sign(ups - downs) × (created_at − epoch) / 45000` — every 45,000 seconds (12.5 hours) a post ages one log-unit, so viral volume and recency are traded off on the same curve.
-- **Comment trees** are stored as a flat table with `parent_comment_id` and a materialized path string; a recursive CTE retrieves the full tree from PostgreSQL, sorted by score within each parent; render depth is capped at 8 in the API layer.
-- **Feed generation** reads a Redis ZSET per subreddit per sort mode — post IDs sorted by hot score, created_at, or aggregate score — rebuilt every 5 minutes for hot/rising, appended in real-time for new; the front page merges top-N posts from each subscribed subreddit in the application layer.
+- **Posts and votes** stored in PostgreSQL, posts sharded by `subreddit_id` and votes by `user_id`; vote counts are denormalized into the `posts` table and mirrored as atomic Redis counters so hot-ranking never requires a `COUNT(*)` query against the votes table.
+- **Hot ranking formula** is Reddit's open-sourced algorithm: `score = sign(ups - downs) × log10(max(|ups - downs|, 1)) + (created_at − epoch) / 45000` — a post submitted 45,000 seconds (12.5 hours) later starts one log-unit higher, so viral volume and recency are traded off on the same curve.
+- **Comment trees** are stored as a flat table with `parent_comment_id` and a materialized path string; a recursive CTE retrieves the full tree from PostgreSQL; the API layer sorts the children of each parent by score and caps the render depth at 8.
+- **Feed generation** reads a Redis ZSET per subreddit per sort mode — post IDs sorted by hot score, created_at, or aggregate score — updated on each vote and rebuilt every 5 minutes for hot, rebuilt every 2 minutes for rising, appended in real-time for new; the front page merges top-N posts from each subscribed subreddit in the application layer.
 - **CDN and caching**: logged-out subreddit pages are served from CDN edge with a 5-minute TTL; post objects are cached in Redis Hashes with a 30-minute TTL shared across all users; per-user vote state is fetched separately in a batch query on feed load rather than invalidating the shared cache.
 </Tldr>
 
 ## The scale of the problem
 
-Reddit describes itself as "the front page of the internet," and the numbers behind that claim make it one of the more instructive systems to design. The platform serves roughly 1.5 billion monthly visitors across more than 100,000 active subreddits, each with its own community, moderation rules, and content velocity. On any given weekday the platform ingests around 10 million new posts and an estimated 500 million individual vote events. That vote volume is not spread evenly: a breaking-news post on r/worldnews or a meme that catches on r/funny can accumulate 50,000 upvotes in the first hour alone. The central systems challenge is not storing those votes — they fit comfortably in a few hundred gigabytes of PostgreSQL — it is reflecting them in the ranked feed quickly enough that the front page feels alive without hammering the database with aggregation queries on every page load.
+Reddit describes itself as "the front page of the internet," and the numbers behind that claim make it one of the more instructive systems to design. The platform serves roughly 1.5 billion monthly visitors across more than 100,000 active subreddits, each with its own community, moderation rules, and content velocity. On any given weekday the platform ingests around 10 million new posts and an estimated 500 million individual vote events. That vote volume is not spread evenly: a breaking-news post on r/worldnews or a meme that catches on r/funny can accumulate 50,000 upvotes in the first hour alone. The central systems challenge is not storing those votes — at roughly 100 bytes each, index included, they add about 50 GB a day, which sharded PostgreSQL can hold — it is reflecting them in the ranked feed quickly enough that the front page feels alive without hammering the database with aggregation queries on every page load.
 
-The voting system is deceptively hard to get right. An upvote or downvote is a single-bit signal per user per post, but the derived quantity — the ranking score — must be computed from the full vote distribution and a time component that changes even if no new votes arrive. This means the "score" of a post is never truly at rest: a post submitted 48 hours ago is measurably less hot than the same post submitted 2 hours ago, even with identical vote counts. If you recompute scores on read, you pay an aggregation cost on every feed request. If you cache scores, you need a strategy to invalidate or refresh them as both votes and wall-clock time evolve. Reddit's real-world solution — denormalized counters in the database, atomic Redis counters for hot posts, and periodic ZSET rebuilds — is the reference architecture this article explains in detail.
+The voting system is deceptively hard to get right. An upvote or downvote is a single-bit signal per user per post, but the derived quantity — the ranking score — must be computed from the full vote distribution and a time component that is fixed when the post is created. Newer posts start higher: a post submitted 48 hours ago ranks below the same post submitted 2 hours ago, even with identical vote counts. If you recompute scores on read, you pay an aggregation cost on every feed request. If you cache scores, you need a strategy to refresh them as votes arrive. The answer in this design — denormalized counters in the database, atomic Redis counters for hot posts, and periodic ZSET rebuilds — is what this article explains in detail.
 
 The third dimension of complexity is the comment tree. Reddit's nested comment system allows unlimited theoretical depth, but the data volume in popular threads is staggering: r/AMA threads routinely accumulate 30,000 comments, and the sorting requirement (top-scored comments at every level, not just top-level) means a naive ORDER BY on a flat table produces the wrong result. The storage and retrieval design for comment trees is its own interview deep dive, and the choices — flat table with recursive CTE, nested sets, adjacency list with materialized path — have meaningfully different performance profiles at Reddit's scale.
 
@@ -51,7 +51,7 @@ Lock down these eight questions before drawing any boxes. Each answer closes off
 
 | Question | Ideal Answer | Why It Matters |
 |---|---|---|
-| What sort modes must be supported? | Hot, New, Top (all-time / year / month / week / day), Rising, Controversial | Each sort mode needs a different scoring strategy and a different caching approach; "Top" requires scanning historical votes, "Hot" needs time-decay, "Rising" needs velocity |
+| What sort modes must be supported? | Hot, New, Top (all-time / year / month / week / day), Rising, Controversial | Each sort mode needs a different scoring strategy and a different caching approach; "Top" requires scanning historical votes, "Hot" weighs votes against submission time, "Rising" needs velocity |
 | What is the maximum comment nesting depth? | Unlimited in storage, capped at depth 8 in the render/API layer | Unlimited storage rules out nested-set encoding (expensive inserts); depth cap avoids recursive CTE runaway on deeply-nested threads |
 | Is the vote system upvote-only or upvote + downvote? | Both — users can upvote, downvote, or retract a vote | Means every vote event might be an insert, an update (direction flip), or a delete (retraction); idempotency and atomicity are harder than upvote-only |
 | Are awards / Reddit coins in scope? | Out of scope — treat as a separate premium feature | Awards have their own transaction ledger and don't affect ranking; excluding them simplifies the vote and post data models significantly |
@@ -66,7 +66,7 @@ Lock down these eight questions before drawing any boxes. Each answer closes off
 - Logged-in users can upvote or downvote any post or comment exactly once; they can retract or flip their vote at any time; the net vote count updates within 5 minutes on the hot feed.
 - Users can comment on posts or reply to existing comments at arbitrary nesting depth; top-level comments and nested replies are independently sorted by score within their parent.
 - Users can subscribe and unsubscribe from subreddits; the front page shows a merged, ranked feed from all subscribed subreddits.
-- Subreddit feeds are available in at minimum four sort modes: Hot (time-decay score), New (chronological), Top (all-time or scoped to a time window), and Rising (vote velocity).
+- Subreddit feeds are available in at minimum four sort modes: Hot (votes weighed against submission time), New (chronological), Top (all-time or scoped to a time window), and Rising (vote velocity).
 - Logged-out users can browse all public subreddits and post pages without authentication, with slightly stale data acceptable (5-minute cache TTL).
 
 ## Non-functional requirements
@@ -90,7 +90,7 @@ With a 10× peak spike factor, the submission path must handle $\approx 1{,}160$
 
 $$\frac{500{,}000{,}000 \text{ votes/day}}{86{,}400 \text{ s/day}} \approx 5{,}787 \text{ votes/s sustained}$$
 
-Peak vote rate on viral posts reaches $\approx 17{,}000$ votes/s. Each vote is a Redis `INCR`/`DECR` (sub-millisecond) followed by an async DB upsert — the Redis layer absorbs the spike.
+Peak vote rate on viral posts reaches $\approx 17{,}000$ votes/s. Each vote is a Redis `INCR`/`DECR` (sub-millisecond) followed by an upsert of the voter's own row in PostgreSQL. The totals on the `posts` row are written in batches — the Redis layer absorbs the spike.
 
 **Comment read throughput:**
 
@@ -102,15 +102,17 @@ Comment threads for popular posts are cached in Redis as serialized JSON with a 
 
 **Vote counter cache size:**
 
-$$10{,}000{,}000 \text{ active posts} \times 3 \text{ counters (up, down, score)} \times 8 \text{ B} = 240 \text{ MB}$$
+$$10{,}000{,}000 \text{ active posts} \times 2 \text{ counters (up, down)} \times 100 \text{ B} = 2 \text{ GB}$$
 
-This is trivial — a single Redis node with 4 GB RAM holds all active vote counters with $16\times$ headroom.
+The number itself is only 8 B, but Redis stores each counter under its own key, and the key name and bookkeeping bring it to about 100 B. This is still small: a single Redis node with 4 GB RAM holds all active vote counters with $2\times$ headroom.
 
 **Subreddit feed cache size:**
 
-$$100{,}000 \text{ subreddits} \times 3 \text{ sort modes} \times 100 \text{ post IDs} \times 8 \text{ B} = 240 \text{ MB}$$
+The longest lists per subreddit are new (up to 10,000 posts) and hot (up to 1,000). Each entry is a post ID and a score, 16 B:
 
-Again trivial. Feed ZSETs for all subreddits fit on a single Redis node; in practice, a Redis cluster is used for availability, not capacity.
+$$100{,}000 \text{ subreddits} \times 11{,}000 \text{ entries} \times 16 \text{ B} = 17.6 \text{ GB}$$
+
+With Redis's own overhead an entry takes closer to 100 B, so plan for up to 110 GB. That is too much for one small node: the feed ZSETs are spread over a Redis Cluster, one key per subreddit and sort mode.
 </Capacity>
 
 ## API design
@@ -209,9 +211,9 @@ CREATE INDEX idx_comments_post_path
     ON comments (post_id, path);
 ```
 
-The `path` column stores a materialized path like `"00001/00003/00009"` — each segment is the comment_id zero-padded to 5 characters. An ORDER BY path groups all comments by tree structure; prefix-search (`path LIKE '00001/%'`) fetches an entire subtree without recursion.
+The `path` column stores a materialized path like `"0000000000000000001/0000000000000000003"` — each segment is the comment_id zero-padded to 19 characters, the length of the largest BIGINT. An ORDER BY path groups all comments by tree structure; prefix-search (`path LIKE '0000000000000000001/%'`) fetches an entire subtree without recursion.
 
-**PostgreSQL — votes table (unsharded, hot shard by user_id):**
+**PostgreSQL — votes table (sharded by user_id):**
 
 ```sql
 CREATE TABLE votes (
@@ -263,9 +265,9 @@ TTL: 30 minutes. Shared across all users — vote state is not included here.
 <Mermaid diagram={`flowchart TD
     subgraph VoteFlow["Vote Processing Flow"]
         U1[User] -->|POST /posts/:id/vote| VS[Vote Service]
-        VS -->|1 upsert direction| VDB[(votes table\nPostgreSQL)]
-        VS -->|2 INCR/DECR atomic| RC[(Redis\nCounters)]
-        RC -->|pipeline: votes:up / votes:down| RC
+        VS -->|1 INCR/DECR atomic| RC[(Redis\nCounters)]
+        RC -->|Lua script: votes:up / votes:down| RC
+        VS -->|2 upsert direction| VDB[(votes table\nPostgreSQL)]
         VS -->|3 publish| KF[Kafka\nvote-submitted]
         KF -->|consume| HRW[HotRankWorker]
         HRW -->|recompute hot_score| HRW
@@ -303,16 +305,16 @@ def hot(ups: int, downs: int, created_at_unix: float) -> float:
     return round(sign * order + seconds / 45000, 7)
 ```
 
-The epoch `1134028003` is December 8, 2005 — the day Reddit launched voting. Every post score is measured relative to that anchor.
+The epoch `1134028003` is December 8, 2005, a fixed starting point in Reddit's code. Every post score is measured relative to that anchor.
 
 The key insight is in the relationship between the logarithmic vote term and the linear time term. Each 45,000-second window (12.5 hours) the time term increases by 1.0. The logarithmic vote term increases by 1.0 for every order-of-magnitude increase in net votes. This means:
 
 - A post with **10 net votes** submitted **now** has: `log10(10) + seconds_now / 45000 = 1.0 + T`
 - A post with **100 net votes** submitted **12.5 hours ago** has: `log10(100) + (seconds_now - 45000) / 45000 = 2.0 + T - 1.0 = 1.0 + T`
 
-They rank identically. To outrank a post that is 12.5 hours older, you need 10× more net votes. To outrank one that is 25 hours older, you need 100× more votes. This curve naturally surfaces fresh content while still letting genuinely viral posts stay visible for longer.
+They rank identically. To outrank a post that is 12.5 hours newer, you need more than 10× its net votes. To outrank one that is 25 hours newer, you need more than 100× its votes. This curve naturally surfaces fresh content while still letting genuinely viral posts stay visible for longer.
 
-The `sign` component handles negative net scores (more downvotes than upvotes). A post with -100 net votes gets `sign = -1`, making its hot score negative regardless of age. Controversial posts — high upvotes and high downvotes — are handled by a separate "controversial" ranking, which uses the Wilson score lower bound.
+The `sign` component handles negative net scores (more downvotes than upvotes). A post with -100 net votes gets `sign = -1`, which takes 2.0 off its hot score: it ranks as if it were 25 hours older than a post with no votes. Controversial posts — high upvotes and high downvotes — are handled by a separate "controversial" ranking, which uses `(ups + downs)` raised to the ratio of the smaller count to the larger one, so posts with many votes on both sides come first.
 
 **The Wilson score for comment ranking** is the lower bound of the 95% confidence interval for the true upvote rate, given the observed votes:
 
@@ -329,11 +331,11 @@ def wilson_lower_bound(ups: int, downs: int, z: float = 1.96) -> float:
     ) / (1 + z*z/n)
 ```
 
-The Wilson score handles the low-vote problem that naive upvote-rate ranking fails: a comment with 1 up and 0 down has a 100% upvote rate, but the Wilson lower bound at 95% confidence is only 0.205 — rightly below a comment with 100 up and 10 down (Wilson lower bound ≈ 0.836). Comments within the same parent are ranked by Wilson score, not by raw upvotes.
+The Wilson score handles the low-vote problem that naive upvote-rate ranking fails: a comment with 1 up and 0 down has a 100% upvote rate, but the Wilson lower bound at 95% confidence is only 0.207 — rightly below a comment with 100 up and 10 down (Wilson lower bound ≈ 0.841). Reddit's "best" comment order ranks the children of a parent by Wilson score; the "top" order in this design uses the net score.
 
 **Hot score recomputation strategy:** HotRankWorker consumes from the `vote-submitted` Kafka topic. For each vote event it fetches the current Redis counters for that post, computes the new hot score, and issues a `ZADD feed:{subreddit_id}:hot {new_score} {post_id}`. It also issues a low-priority asynchronous `UPDATE posts SET hot_score = ?, upvotes = ?, downvotes = ? WHERE post_id = ?` to PostgreSQL so that the database remains consistent if Redis is flushed or rebuilt. The ZSET is the source of truth for the read path; PostgreSQL is the source of truth for recovery.
 
-A separate `HotScoreDecayJob` runs every 15 minutes and recomputes the hot scores for all posts in the ZSET that were submitted in the last 48 hours, using only wall-clock time (no new votes). This ensures that posts age correctly even during low-traffic periods when no vote events are flowing through Kafka. Posts older than 48 hours are evicted from the hot ZSET — they are effectively dead to the hot algorithm.
+No job has to age the posts. The score uses the creation time, not the current time, so it changes only when votes arrive. Old posts sink because newer posts start higher. A separate `HotFeedRebuildJob` runs every 5 minutes as a cleanup: it recomputes the hot scores in the ZSET from the current vote counters (or from the saved totals, when a post has no counters in Redis), which repairs any update that a crashed worker missed. Posts older than 48 hours are evicted from the hot ZSET — they are effectively dead to the hot algorithm.
 
 ## Deep dive: voting with race condition prevention
 
@@ -341,24 +343,28 @@ The naive `UPDATE posts SET upvotes = upvotes + 1 WHERE post_id = ?` approach wo
 
 The solution is a two-layer architecture:
 
-**Layer 1 — Redis atomic counters (synchronous):** Every vote immediately calls `INCR votes:up:{post_id}` or `INCR votes:down:{post_id}` via a Redis pipeline. Redis single-threaded command processing makes these atomic without locking. At 17,000 votes/second for a hot post, Redis handles this in under 5 ms latency.
+**Layer 1 — Redis atomic counters (synchronous):** Every vote immediately changes `votes:up:{post_id}` or `votes:down:{post_id}` in one short Lua script (below). Redis single-threaded command processing makes these atomic without locking. At 17,000 votes/second for a hot post, Redis handles this in under 5 ms latency.
 
 **Layer 2 — PostgreSQL batch write (asynchronous):** A background worker reads the Redis counters every 10 seconds and issues a single `UPDATE posts SET upvotes = ?, downvotes = ? WHERE post_id = ?` per dirty post. This collapses 100,000 vote events into a single DB write per 10-second window per post.
 
 **Handling vote direction changes atomically:** When a user changes from upvote to downvote, two counters must move atomically: `upvotes - 1` and `downvotes + 1`. In Redis, a Lua script ensures atomicity:
 
 ```lua
-local prev = redis.call('GET', KEYS[1])
-if prev == ARGV[1] then
-  return 0
-end
-redis.call('INCRBY', KEYS[2], -1)
-redis.call('INCRBY', KEYS[3], 1)
-redis.call('SET', KEYS[1], ARGV[2])
-return 1
+if redis.call('EXISTS', KEYS[2], KEYS[3]) < 2 then return {} end
+local prev = tonumber(redis.call('GET', KEYS[1]) or ARGV[1])
+local new = tonumber(ARGV[2])
+local function is(a, b) return a == b and 1 or 0 end
+local up = redis.call('INCRBY', KEYS[2], is(new, 1) - is(prev, 1))
+local down = redis.call('INCRBY', KEYS[3], is(new, -1) - is(prev, -1))
+redis.call('SET', KEYS[1], ARGV[2], 'EX', 3600)
+return {up, down}
 ```
 
-Where KEYS[1] is the user's current vote direction cache, KEYS[2] is `votes:up:{post_id}`, KEYS[3] is `votes:down:{post_id}`, ARGV[1] is the expected old direction, ARGV[2] is the new direction. The Lua script executes atomically on the Redis server — no MULTI/EXEC overhead, no optimistic retry loop.
+Where KEYS[1] is the user's current vote direction, cached for an hour, KEYS[2] is `votes:up:{post_id}`, KEYS[3] is `votes:down:{post_id}`, ARGV[1] is the direction saved in PostgreSQL (used only when KEYS[1] is missing), ARGV[2] is the new direction. A repeated request finds its direction already stored and adds 0 to both counters, so nobody counts twice. The Lua script executes atomically on the Redis server — no MULTI/EXEC overhead, no optimistic retry loop.
+
+If the two counters are not in Redis (an old post, or after a restart), the script changes nothing and returns an empty list. The service then loads the saved totals from PostgreSQL, at most 10 seconds old, and runs the script again. Without this step `INCRBY` would start at 0, and the next batch write would replace the right total with a wrong one.
+
+On a Redis Cluster all keys of a script must be in the same hash slot, or Redis refuses it with a `CROSSSLOT` error. So the braces are part of the real key names: for post 42 and user 7 they are `vote:{42}:7`, `votes:up:{42}` and `votes:down:{42}`. Redis hashes only the `42` between the braces, which keeps the three together.
 
 **Idempotency:** The votes table primary key `(user_id, target_id, target_type)` ensures database-level idempotency. The application additionally stores a `voted_at` timestamp so that duplicate Kafka retries can be detected and discarded: if a VoteEvent arrives with `voted_at < current voted_at` for the same `(user_id, target_id)`, it is a stale retry and is dropped.
 
@@ -386,17 +392,17 @@ SELECT * FROM comment_tree ORDER BY path;
 
 PostgreSQL handles this well for threads under ~5,000 comments. Above that, the recursive scan becomes expensive.
 
-**Option 2 — Materialized path (Reddit's actual approach):** Store a `path` column like `"00001/00003/00009"`. Retrieval is a simple range scan:
+**Option 2 — Materialized path (used in this design):** Store a `path` column like `"0000000000000000001/0000000000000000003"`. Retrieval is a simple range scan:
 
 ```sql
 SELECT * FROM comments
 WHERE post_id = :post_id
   AND path LIKE :parent_path || '/%'
   AND depth <= 8
-ORDER BY path, score DESC;
+ORDER BY path;
 ```
 
-The `ORDER BY path` groups comments into tree order. The `score DESC` within each path prefix sorts siblings. This is O(N log N) with a B-tree index on `(post_id, path)` and requires no recursion. Inserting a new comment requires computing its path as `parent.path + '/' + zero_padded(comment_id)` — a single read of the parent row followed by an insert.
+The `ORDER BY path` groups comments into tree order. The API layer then sorts the children of each parent by score, because a path says nothing about votes. This is O(N log N) with a B-tree index on `(post_id, path)` and requires no recursion in the database. Inserting a new comment requires computing its path as `parent.path + '/' + zero_padded(comment_id)` — a single read of the parent row followed by an insert.
 
 **Option 3 — Nested sets (left/right values):** Enables O(1) subtree queries but O(N) inserts (every sibling's right value must be updated). Completely impractical for active comment threads.
 
@@ -408,7 +414,7 @@ The `ORDER BY path` groups comments into tree order. The `score DESC` within eac
 
 Each subreddit feed is a Redis ZSET maintained per sort mode:
 
-**Hot feed ZSET:** Maintained by HotRankWorker in near-real-time for vote events, and refreshed in bulk every 5 minutes by HotScoreDecayJob. The ZSET holds at most 1,000 post IDs — the API only ever needs the top-N for any reasonable pagination depth. Posts that age out of the top 1,000 are evicted via `ZREMRANGEBYRANK feed:{id}:hot 0 -1001` after each bulk rebuild.
+**Hot feed ZSET:** Maintained by HotRankWorker in near-real-time for vote events, and rebuilt in bulk every 5 minutes by HotFeedRebuildJob. The ZSET holds at most 1,000 post IDs — the API only ever needs the top-N for any reasonable pagination depth. Posts that age out of the top 1,000 are evicted via `ZREMRANGEBYRANK feed:{id}:hot 0 -1001` after each bulk rebuild.
 
 **New feed ZSET:** Appended in real-time on post submission. `ZADD feed:{subreddit_id}:new {created_at_unix} {post_id}`. No periodic rebuild needed. Trimmed to 10,000 entries to bound memory: `ZREMRANGEBYRANK feed:{id}:new 0 -10001` after each append.
 
@@ -427,11 +433,18 @@ Each subreddit feed is a Redis ZSET maintained per sort mode:
 ```java
 package com.reddit.vote;
 
+import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.api.sync.RedisCommands;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 @Service
 public class VoteService {
@@ -439,36 +452,45 @@ public class VoteService {
     private final RedisCommands<String, String> redis;
     private final VoteRepository voteRepository;
     private final KafkaProducer<String, VoteEvent> producer;
+    private final String moveVoteLua;
 
     public VoteService(RedisCommands<String, String> redis,
                        VoteRepository voteRepository,
-                       KafkaProducer<String, VoteEvent> producer) {
+                       KafkaProducer<String, VoteEvent> producer,
+                       @Value("classpath:move-vote.lua") Resource moveVoteLua) throws IOException {
         this.redis = redis;
         this.voteRepository = voteRepository;
         this.producer = producer;
+        this.moveVoteLua = moveVoteLua.getContentAsString(StandardCharsets.UTF_8); // the Lua script above
     }
 
     @Transactional
     public VoteResult castVote(long userId, long targetId, String targetType, int newDirection) {
+        voteRepository.lockVote(userId, targetId); // pg_advisory_xact_lock: one person's clicks on a post run in turn
         Vote existing = voteRepository
             .findById(new VoteId(userId, targetId, targetType))
             .orElse(new Vote(userId, targetId, targetType, 0));
         int prevDirection = existing.getDirection();
 
-        int upDelta   = directionDelta(prevDirection, newDirection, 1);
-        int downDelta = directionDelta(prevDirection, newDirection, -1);
+        String tag = "{" + targetId + "}"; // hash tag: one Redis Cluster node holds all three keys
+        String[] keys = {"vote:" + tag + ":" + userId, "votes:up:" + tag, "votes:down:" + tag};
+        List<Long> totals = moveVote(keys, prevDirection, newDirection);
+        if (totals.isEmpty()) { // counters not in Redis: start from the saved totals, not from 0
+            SavedTotals saved = voteRepository.findTotals(targetId, targetType); // the posts or comments row
+            redis.setnx(keys[1], String.valueOf(saved.upvotes()));
+            redis.setnx(keys[2], String.valueOf(saved.downvotes()));
+            totals = moveVote(keys, prevDirection, newDirection);
+        }
+        try {
+            existing.setDirection(newDirection);
+            voteRepository.saveAndFlush(existing);
+        } catch (RuntimeException e) {
+            moveVote(keys, newDirection, prevDirection); // the row was not saved, so take the count back
+            throw e;
+        }
 
-        String upKey   = "votes:up:"   + targetId;
-        String downKey = "votes:down:" + targetId;
-
-        redis.incrby(upKey,   upDelta);
-        redis.incrby(downKey, downDelta);
-
-        existing.setDirection(newDirection);
-        voteRepository.save(existing);
-
-        long newUpvotes   = Long.parseLong(redis.get(upKey));
-        long newDownvotes = Long.parseLong(redis.get(downKey));
+        long newUpvotes   = totals.get(0);
+        long newDownvotes = totals.get(1);
 
         VoteEvent event = new VoteEvent(targetId, targetType, newUpvotes, newDownvotes, System.currentTimeMillis());
         producer.send(new ProducerRecord<>("vote-submitted", String.valueOf(targetId), event));
@@ -476,10 +498,8 @@ public class VoteService {
         return new VoteResult(newUpvotes, newDownvotes, newDirection);
     }
 
-    private int directionDelta(int prev, int next, int side) {
-        int prevContrib = (prev == side) ? 1 : 0;
-        int nextContrib = (next == side) ? 1 : 0;
-        return nextContrib - prevContrib;
+    private List<Long> moveVote(String[] keys, int from, int to) {
+        return redis.eval(moveVoteLua, ScriptOutputType.MULTI, keys, String.valueOf(from), String.valueOf(to));
     }
 
     public record VoteResult(long upvotes, long downvotes, int userVoteDirection) {}
@@ -492,12 +512,13 @@ public class VoteService {
 ```java
 package com.reddit.post;
 
+import com.reddit.vote.VoteService;
 import io.lettuce.core.api.sync.RedisCommands;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.List;
-import java.util.Map;
+import java.util.*;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/v1")
@@ -562,8 +583,19 @@ public class PostController {
             @RequestParam(defaultValue = "top") String sort,
             @RequestParam(defaultValue = "8") int depth) {
         List<Comment> flat = commentRepository.findByPostIdAndDepthLessThanEqual(postId, Math.min(depth, 8));
-        flat.sort((a, b) -> a.getPath().compareTo(b.getPath()));
-        return ResponseEntity.ok(flat);
+        Map<Long, List<Comment>> children = flat.stream()
+            .sorted(Comparator.comparingInt(Comment::getScore).reversed())
+            .collect(Collectors.groupingBy(c -> c.getParentCommentId() == null ? 0L : c.getParentCommentId()));
+        List<Comment> ordered = new ArrayList<>();
+        addReplies(0L, children, ordered);
+        return ResponseEntity.ok(ordered);
+    }
+
+    private void addReplies(long parentId, Map<Long, List<Comment>> children, List<Comment> ordered) {
+        for (Comment c : children.getOrDefault(parentId, List.of())) {
+            ordered.add(c);
+            addReplies(c.getCommentId(), children, ordered);
+        }
     }
 
     record SubmitRequest(String title, String url, String text) {}
@@ -577,7 +609,7 @@ public class PostController {
     ["Synchronous DB vote + COUNT(*) for rank", "Strong — DB is always accurate", "Stale on heavy read — aggregation is slow", "Critical — COUNT(*) at query time with no index kills the DB above 1M votes", "Low — simple SELECT/UPDATE, no external dependencies"],
     ["Redis-only vote counter + periodic DB sync", "Eventual — DB lags by up to 10s", "Near-real-time — Redis counters reflect within milliseconds", "Low — only one batch write per dirty post per 10s window, regardless of vote rate", "Medium — requires Redis persistence strategy and a sync worker; Redis is not the source of truth"],
     ["Event-driven (Kafka vote events + stream processor)", "Eventual — stream lag adds seconds to minutes", "Depends on stream lag — low under normal load, degrades under backpressure", "Low — stream processor batches DB writes; DB is only updated on batch commit", "High — Kafka cluster, stream processing job (Flink/Spark), exactly-once semantics, consumer group management"],
-    ["Reddit's actual approach (Redis atomic counters + async DB + ZSET feed)", "Eventual for counters (10s sync), strong for vote deduplication (DB primary key check)", "Near-real-time — hot ZSET updated by HotRankWorker on each vote event; decay job runs every 15 min", "Low for votes (batch sync), medium for decay job (scheduled bulk UPDATE)", "High — multiple moving parts: Redis counters, Kafka, HotRankWorker, HotScoreDecayJob, ZSET maintenance"],
+    ["This design (Redis atomic counters + async DB + ZSET feed)", "Eventual for counters (10s sync), strong for vote deduplication (Lua script and DB primary key)", "Near-real-time — hot ZSET updated by HotRankWorker on each vote event; rebuild job runs every 5 min", "Low for votes (batch sync), medium for rebuild job (scheduled bulk UPDATE)", "High — multiple moving parts: Redis counters, Kafka, HotRankWorker, HotFeedRebuildJob, ZSET maintenance"],
   ]}
 />
 
@@ -598,20 +630,20 @@ The Redis atomic counter layer absorbs the spike. Each of the 50,000 votes issue
 <Curveball>
 **"A coordinated vote-manipulation campaign upvotes a post 100,000 times from bot accounts. Your trust and safety team flags it after 2 hours. How do you retroactively remove those votes and recalculate the ranking without re-scanning the full votes table?"**
 
-The bot `user_id` list is known after the trust and safety investigation. The retroactive removal process is: (1) Mark flagged accounts as `is_bot = true` in the users table — this is a metadata-only update, no vote data changes yet. (2) Issue a `DELETE FROM votes WHERE user_id IN (:bot_ids) AND target_id = :post_id` — the votes table has an index on `(target_id, user_id)` so this is a bounded index scan, not a full table scan. (3) Count removed votes: `SELECT COUNT(*) FROM votes WHERE user_id IN (:bot_ids) AND target_id = :post_id AND direction = 1` (you can also derive this from the deleted row count). (4) Atomically `DECRBY votes:up:{post_id} {removed_count}` in Redis. (5) Publish a `vote-recount` Kafka event for the post, triggering HotRankWorker to recompute the hot score and update the ZSET. The key insight is that because vote counts are denormalized and the votes table has a unique primary key per `(user_id, target_id)`, the retroactive removal is a targeted delete — not a full re-aggregation. The Redis counter adjustment is a single atomic `DECRBY` and the ZSET update follows automatically from HotRankWorker. For future prevention, a shadow-score system can track the "raw score" (all votes) versus the "trust-adjusted score" (only non-flagged votes), so the trust-adjusted score can be computed without deleting rows from the votes table at all.
+The bot `user_id` list is known after the trust and safety investigation. The retroactive removal process is: (1) Mark flagged accounts as `is_bot = true` in the users table — this is a metadata-only update, no vote data changes yet. (2) Issue a `DELETE FROM votes WHERE user_id IN (:bot_ids) AND target_id = :post_id AND target_type = 'post' RETURNING direction` — the primary key starts with `(user_id, target_id)`, so this is one index lookup per bot, not a full table scan. (3) Count the returned rows with `direction = 1`. A separate `SELECT COUNT(*)` after the delete would find nothing, because the rows are already gone. (4) Atomically `DECRBY votes:up:{post_id} {removed_count}` in Redis, loading the counters first if they are missing. (5) Publish a `vote-recount` Kafka event for the post, triggering HotRankWorker to recompute the hot score and update the ZSET. The key insight is that because vote counts are denormalized and the votes table has a unique primary key per `(user_id, target_id)`, the retroactive removal is a targeted delete — not a full re-aggregation. The Redis counter adjustment is a single atomic `DECRBY` and the ZSET update follows automatically from HotRankWorker. For future prevention, a shadow-score system can track the "raw score" (all votes) versus the "trust-adjusted score" (only non-flagged votes), so the trust-adjusted score can be computed without deleting rows from the votes table at all.
 </Curveball>
 
 <Curveball>
 **"Reddit wants to add Karma Decay — posts older than 6 months can no longer receive upvotes, but historical counts are preserved. How does this change your vote schema and ranking pipeline?"**
 
-Schema change: Add a `voting_closed_at TIMESTAMPTZ` column to the `posts` table, populated as `created_at + INTERVAL '6 months'` at insert time (or via a backfill migration for existing posts). The vote API endpoint checks `SELECT voting_closed_at FROM posts WHERE post_id = ?` and returns HTTP 409 Conflict if `NOW() > voting_closed_at`. This check can be cached in the post detail Redis Hash (the `voting_closed_at` field) to avoid a DB hit on every vote attempt — the vast majority of posts over 6 months old will have `voting_closed_at` in the past, so the cache hit rate is high and the value is immutable once in the past. Ranking pipeline: Karma Decay does not change the hot ranking algorithm — posts older than 48 hours are already evicted from the hot ZSET regardless. The `top:all` ZSET is affected: historical scores are frozen at the point `voting_closed_at` is reached. The HotScoreDecayJob already skips posts older than 48 hours, so no change there. The main work is the vote gate at the API layer and a one-time backfill to set `voting_closed_at` on all existing posts. For the backfill: run `UPDATE posts SET voting_closed_at = created_at + INTERVAL '6 months' WHERE voting_closed_at IS NULL` in batches of 10,000 rows during off-peak hours to avoid table lock contention.
+Schema change: Add a `voting_closed_at TIMESTAMPTZ` column to the `posts` table, populated as `created_at + INTERVAL '6 months'` at insert time (or via a backfill migration for existing posts). The vote API endpoint checks `SELECT voting_closed_at FROM posts WHERE post_id = ?` and returns HTTP 409 Conflict if `NOW() > voting_closed_at`. This check can be cached in the post detail Redis Hash (the `voting_closed_at` field) to avoid a DB hit on every vote attempt — the vast majority of posts over 6 months old will have `voting_closed_at` in the past, so the cache hit rate is high and the value is immutable once in the past. Ranking pipeline: Karma Decay does not change the hot ranking algorithm — posts older than 48 hours are already evicted from the hot ZSET regardless. The `top:all` ZSET is affected: historical scores are frozen at the point `voting_closed_at` is reached. The HotFeedRebuildJob already skips posts older than 48 hours, so no change there. The main work is the vote gate at the API layer and a one-time backfill to set `voting_closed_at` on all existing posts. For the backfill: run `UPDATE posts SET voting_closed_at = created_at + INTERVAL '6 months' WHERE voting_closed_at IS NULL` in batches of 10,000 rows during off-peak hours to avoid table lock contention.
 </Curveball>
 
 ## Further reading
 
 - **Reddit source code (Python)**: github.com/reddit-archive/reddit — the original Python monolith where the hot ranking and Wilson score implementations live; the `r2/lib/db/tdb_cassandra.py` and `r2/models/vote.py` files are particularly illuminating.
-- **Wilson, E.B. (1927)**: "Probable Inference, the Law of Succession, and Statistical Inference" — Journal of the American Statistical Association, Vol. 22, No. 158, pp. 209–212. The mathematical foundation for comment ranking; the key result is Equation 5, the lower bound of the Bayesian credible interval for a Bernoulli proportion.
-- **"How Reddit Ranking Algorithms Work"** — Official Reddit Engineering blog, 2009. Explains the motivation for the time-decay formula, the choice of the 45,000-second half-life, and why log10 was chosen over natural log (the original Reddit vote scale made log10 more intuitive for the human-readable score values).
+- **Wilson, E.B. (1927)**: "Probable Inference, the Law of Succession, and Statistical Inference" — Journal of the American Statistical Association, Vol. 22, No. 158, pp. 209–212. The mathematical foundation for comment ranking; the key result is what is now called the Wilson score interval, a confidence interval for a true proportion. Comments are ranked by its lower end.
+- **"How Reddit Ranking Algorithms Work"** — Amir Salihefendic, on Medium (Hacking and Gonzo). Walks through the hot formula and the Wilson score: 45,000 seconds is 12.5 hours, and because of log10, going from 10 to 100 votes adds as much as going from 1 to 10.
 - **"Lessons Learned from Reddit's Architecture"** — High Scalability, 2013. Documents Reddit's migration from a PostgreSQL monolith to a service-oriented architecture and the role of Cassandra for vote storage at scale.
 
 <RelatedQuestions items={[

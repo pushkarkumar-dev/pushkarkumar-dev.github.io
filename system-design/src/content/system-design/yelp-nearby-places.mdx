@@ -9,7 +9,7 @@ companyFlavors: ["Yelp", "Google Places", "Foursquare", "TripAdvisor", "OpenTabl
 prerequisites: []
 relatedQuestions: ["google-maps", "typeahead-autocomplete", "google-search"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design a proximity search service that finds businesses near a given location — covering geohash indexing, ranking by distance and rating, review aggregation at scale, and the write path for new businesses and reviews."
 javaPackages: ["org.elasticsearch.client:elasticsearch-rest-high-level-client:7.17.0", "org.springframework.boot:spring-boot-starter:3.3.0", "redis.clients:jedis:5.1.3"]
 ---
@@ -26,8 +26,8 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 <Bookmark slug="yelp-nearby-places" title="Design Yelp / Nearby Places" />
 
 <Tldr>
-- Geohash encodes lat/lng into a string prefix: nearby locations share a common prefix. "Restaurants within 1km" = query the current cell plus 8 neighboring cells to prevent boundary edge cases where a business 50 meters away sits in an adjacent cell.
-- Geohash precision is tunable: level 6 (6 characters) gives roughly a 1.2km × 0.6km cell, level 7 gives roughly 153m × 153m. Choose the precision level based on your required search radius — smaller radius, finer precision, fewer false-positive candidates to filter.
+- Geohash encodes lat/lng into a string prefix: nearby locations usually share a common prefix. "Restaurants within 1km" = query the current cell plus 8 neighboring cells to prevent boundary edge cases where a business 50 meters away sits in an adjacent cell.
+- Geohash precision is tunable: level 5 (5 characters) gives roughly a 4.9km × 4.9km cell, level 6 gives roughly 1.2km × 0.6km, level 7 roughly 153m × 153m. Both sides of the cell must be at least as long as your search radius, so 1km needs level 5 — smaller radius, finer precision, fewer false-positive candidates to filter.
 - Keep the location index separate from business metadata: a geospatial index (Elasticsearch `geo_point` or a custom geohash tree) handles fast proximity lookup; Postgres holds the authoritative business metadata — name, hours, address, photos — fetched by ID after the location index returns candidate IDs.
 - Review aggregation: do not recalculate the average rating on every read. Maintain a running `rating_sum` and `review_count` in Postgres; `avg_rating = rating_sum / review_count`. Update both columns atomically in a single `UPDATE` on every new review submission.
 - Elasticsearch `geo_distance` query is the pragmatic production choice: it handles geohash indexing, neighboring-cell search, and radius filtering internally via a BKD tree, and composes cleanly with full-text search for queries like "vegan restaurant near me."
@@ -117,10 +117,10 @@ S3 with lifecycle policies to move infrequently-accessed photos to Glacier.
 
 **Geohash index memory footprint**
 
-The geohash index stores a geohash string (12 bytes at level 6) plus a `businessId` (8 bytes) per business:
+The geohash index stores a geohash string (6 bytes at level 6) plus a `businessId` (8 bytes) per business:
 
 $$
-\text{geohash index} = 100 \times 10^6 \times 20\ \text{bytes} = 2\ \text{GB}
+\text{geohash index} = 100 \times 10^6 \times 14\ \text{bytes} = 1.4\ \text{GB}
 $$
 
 Tiny — fits entirely in a Redis sorted set or as a secondary index in Postgres without impacting memory pressure.
@@ -189,7 +189,7 @@ CREATE TABLE businesses (
   created_at    TIMESTAMPTZ  DEFAULT now()
 );
 
-CREATE INDEX idx_businesses_geohash ON businesses (geohash);
+CREATE INDEX idx_businesses_geohash ON businesses (geohash varchar_pattern_ops);  -- for LIKE '9q8yy%'
 CREATE INDEX idx_businesses_category ON businesses (category);
 ```
 
@@ -259,24 +259,24 @@ The Elasticsearch document is intentionally minimal — it contains only the fie
   participant PG as Postgres
 
   C->>API: GET /search?lat=37.77&lng=-122.41&radius=1000&category=restaurant
-  API->>R: GET places:9q8yy:restaurant:1000
+  API->>R: GET places:9q8yy7z:restaurant:1000
   R-->>API: MISS
-  API->>ES: geo_distance query (center + 9 cells, category=restaurant)
+  API->>ES: geo_distance query (radius=1000, category=restaurant)
   ES-->>API: [businessId: 101, 205, 88, ...]  (top 20 by distance+rating)
   API->>PG: SELECT * FROM businesses WHERE business_id IN (101, 205, 88, ...)
   PG-->>API: full business records
-  API->>R: SETEX places:9q8yy:restaurant:1000 300 [...]
+  API->>R: SETEX places:9q8yy7z:restaurant:1000 300 [...]
   API-->>C: 200 OK paginated business list`} />
 
 ## Deep dives
 
 ### Geohash indexing
 
-Geohash works by interleaving the bits of latitude and longitude into a single bit string, then encoding it in base32. The Earth's surface is recursively bisected: the first bit splits the world into two east/west halves, the second into north/south, the third into east/west again, and so on, alternating axes. After 30 bits (15 lat + 15 lng), you have divided the globe into cells roughly 1m × 1m. Base32 encoding packs 5 bits per character, so a 6-character geohash represents 30 bits — a cell approximately 1.2km wide × 0.6km tall at mid-latitudes.
+Geohash works by interleaving the bits of latitude and longitude into a single bit string, then encoding it in base32. The Earth's surface is recursively bisected: the first bit splits the world into two east/west halves, the second into north/south, the third into east/west again, and so on, alternating axes. After 30 bits (15 lat + 15 lng), you have divided the globe into cells roughly 1.2km × 0.6km. Base32 encoding packs 5 bits per character, so a 6-character geohash represents 30 bits — a level-6 cell, 0.6km tall and 1.2km wide at the equator, and narrower towards the poles.
 
-The critical property is prefix sharing: two locations in the same geohash cell share the same 6-character string, and two locations in neighboring cells share the first 5 characters. "Restaurants within 1km" can therefore be expressed as a query against the current geohash cell plus the 8 adjacent cells. This 9-cell search guarantees that no business within the search radius is missed: even a business sitting 1 meter across the cell boundary in an adjacent cell is captured. Without the 9-cell search, a business 50 meters from the user but in an adjacent cell would be invisible.
+The critical property is prefix sharing: two locations in the same level-6 cell share the same 6-character string, and two locations in neighboring cells usually share the first 5 characters. Not always: two points a meter apart on either side of a major cell border, such as the Greenwich meridian, can have no prefix in common, so the neighbors must be computed. "Restaurants within 1km" can therefore be expressed as a query against the current geohash cell plus the 8 adjacent cells. This 9-cell search guarantees that no business within the search radius is missed, as long as both sides of a cell are at least as long as the radius: even a business sitting 1 meter across the cell boundary in an adjacent cell is captured. Without the 9-cell search, a business 50 meters from the user but in an adjacent cell would be invisible.
 
-Geohash precision must be tuned to the search radius. A level-6 cell (1.2km) is appropriate for a 1km search radius — the 9-cell envelope covers a 3.6km × 1.8km area, which is a reasonable candidate set to then filter by exact haversine distance. For a 50km search, you would drop to level-4 cells (~39km wide) so that the 9-cell search does not need to enumerate hundreds of level-6 cells. The candidate set grows with the cell size, but the haversine post-filter eliminates false positives before the results reach the client.
+Geohash precision must be tuned to the search radius. A level-5 cell (4.9km × 4.9km) is appropriate for a 1km search radius — the 9-cell envelope covers a 14.7km × 14.7km area, and the candidates are then filtered by exact haversine distance. Level 6 is too fine here: its cells are only 0.6km tall, so 9 of them can miss a business 0.7km to the north. For a 50km search, you would drop to level-3 cells (~156km × 156km) so that 9 cells are still enough and the search does not need to enumerate hundreds of level-5 cells. The candidate set grows with the cell size, but the haversine post-filter eliminates false positives before the results reach the client.
 
 ### Elasticsearch geo_distance query
 
@@ -323,15 +323,15 @@ WHERE business_id = :businessId;
 
 This is a single row write with no aggregate scan. The `avg_rating` column is always current to the last committed review. Profile reads return this pre-computed value directly — no join to the reviews table required.
 
-The risk of floating-point drift over millions of reviews is real but manageable. Schedule a daily reconciliation job that recomputes `rating_sum`, `review_count`, and `avg_rating` from the `reviews` table for all businesses and patches any rows that have drifted. This catches any inconsistencies introduced by application bugs or failed transactions without requiring the hot path to be slower.
+Rounding errors cannot build up: the sum and the count are integers, and `avg_rating` is calculated fresh from them each time. The counters can still drift away from the reviews themselves, for example when a review is removed, or its rating edited, without an update of the counters. Schedule a daily reconciliation job that recomputes `rating_sum`, `review_count`, and `avg_rating` from the `reviews` table for all businesses and patches any rows that have drifted. This catches such mistakes without requiring the hot path to be slower.
 
 ### Caching popular areas
 
-"Restaurants near Times Square NYC" is issued by millions of users per hour. The Elasticsearch result set for this query is identical for any user searching within the same geohash cell with the same category and radius. Caching at the geohash + category + radius level covers a disproportionate share of total query volume because popular areas (city centers, tourist destinations, transit hubs) dominate the query distribution.
+"Restaurants near Times Square NYC" is issued by millions of users per hour. The Elasticsearch result set for this query is nearly the same for any user searching within the same small geohash cell (level 7, about 150m wide) with the same category and radius. Caching at the geohash + category + radius level covers a disproportionate share of total query volume because popular areas (city centers, tourist destinations, transit hubs) dominate the query distribution.
 
-Cache key structure: `places:{geohash6}:{category}:{radiusMeters}`. Value: serialized list of the top-50 business IDs and their pre-computed distance from the cell center. TTL: 5 minutes — short enough that a new five-star restaurant appearing in a popular area becomes visible within 5 minutes; long enough to absorb millions of identical queries without hitting Elasticsearch.
+Cache key structure: `places:{geohash7}:{category}:{radiusMeters}`. Value: serialized list of the top-50 business IDs and their pre-computed distance from the cell center. TTL: 5 minutes — short enough that a new five-star restaurant appearing in a popular area becomes visible within 5 minutes; long enough to absorb millions of identical queries without hitting Elasticsearch.
 
-Cache invalidation on business updates: when a business is created, updated, or its rating changes, the application computes the business's geohash and deletes all cache keys matching `places:{geohash6}:*`. Redis's `SCAN` + `DEL` pattern handles this without a `KEYS` command. For a rating update (the most frequent write), only the rating-ranked cache entries are stale — category-filtered caches for the same geohash may still be valid if the business's rank within its category has not changed enough to shift the top-20 result set. A pragmatic simplification is to always invalidate all cache entries for the affected geohash on any write — the false-positive invalidation rate is acceptable given that writes are rare relative to reads.
+Cache invalidation on business updates: when a business is created, updated, or its rating changes, the application computes the business's geohash and deletes all cache keys matching `places:{geohash6}*`, which covers every level-7 cell inside it. Lists cached further away run out with the 5-minute TTL. Redis's `SCAN` + `DEL` pattern handles this without a `KEYS` command. For a rating update (the most frequent write), only the rating-ranked cache entries are stale — category-filtered caches for the same geohash may still be valid if the business's rank within its category has not changed enough to shift the top-20 result set. A pragmatic simplification is to always invalidate all cache entries for the affected geohash on any write — the false-positive invalidation rate is acceptable given that writes are rare relative to reads.
 
 ## Java integration
 
@@ -358,8 +358,8 @@ public class ProximitySearchService {
 
     public List<Business> searchNearby(double lat, double lng,
                                         int radiusMeters, String category) {
-        String geohash = Geohash.encode(lat, lng, 6); // 1.2km precision
-        String cacheKey = "places:" + geohash + ":" + category + ":" + radiusMeters;
+        // Cache per ~150m cell: users that close together get nearly the same list
+        String cacheKey = "places:" + Geohash.encode(lat, lng, 7) + ":" + category + ":" + radiusMeters;
 
         try (Jedis j = jedis.getResource()) {
             String cached = j.get(cacheKey);
@@ -367,10 +367,12 @@ public class ProximitySearchService {
         }
 
         // Search center cell + 8 neighbors to avoid boundary misses
+        String geohash = Geohash.encode(lat, lng, precisionFor(lat, radiusMeters));
         List<String> geohashCells = new ArrayList<>(Geohash.neighbors(geohash));
         geohashCells.add(geohash);
 
-        List<Business> results = repo.findByGeohashInAndCategory(geohashCells, category)
+        // WHERE (geohash LIKE '9q8yy%' OR ... one per cell) AND category = ?
+        List<Business> results = repo.findByGeohashPrefixesAndCategory(geohashCells, category)
             .stream()
             .filter(b -> haversineDistance(lat, lng, b.lat(), b.lng()) <= radiusMeters)
             .sorted(Comparator.comparingDouble(b -> haversineDistance(lat, lng, b.lat(), b.lng())))
@@ -381,6 +383,16 @@ public class ProximitySearchService {
             j.setex(cacheKey, 300, serialize(results)); // 5-minute TTL
         }
         return results;
+    }
+
+    // Finest level whose cells are at least radiusMeters tall and wide: 5 for 1km, 3 for 50km
+    static int precisionFor(double lat, int radiusMeters) {
+        for (int p = 6; p > 1; p--) {
+            double height = 110_000 * 180 / Math.pow(2, 5 * p / 2); // 110km per degree
+            double width = 110_000 * 360 / Math.pow(2, (5 * p + 1) / 2) * Math.cos(Math.toRadians(lat));
+            if (Math.min(height, width) >= radiusMeters) return p;
+        }
+        return 1;
     }
 
     private double haversineDistance(double lat1, double lng1, double lat2, double lng2) {
@@ -442,7 +454,7 @@ public class ReviewService {
 
     private void invalidateGeohashCache(long businessId) {
         businessRepo.findById(businessId).ifPresent(business -> {
-            String pattern = "places:" + business.getGeohash() + ":*";
+            String pattern = "places:" + business.getGeohash() + "*";
             try (Jedis j = jedis.getResource()) {
                 // Scan-based deletion — never use KEYS in production
                 String cursor = "0";
@@ -488,7 +500,7 @@ The `@Modifying` annotation signals to Spring Data JPA that this query mutates s
 
 <Pitfall title="Searching only the geohash cell the user is in">
 
-A business 50 meters from the user — clearly within any reasonable search radius — may sit in an adjacent geohash cell. If you query only the cell that contains the user's coordinates, that business is invisible in the result set. This is not a rare edge case: geohash cell boundaries are lines on a map, and a dense city block will have businesses on both sides of a boundary constantly. The fix is mandatory: always query the center cell plus all 8 neighboring cells. This 9-cell search eliminates all false negatives at cell boundaries. The tradeoff is a slightly larger candidate set (up to 9× the single-cell size) that must be filtered by exact haversine distance before returning results — but at geohash level 6 (1.2km cells), 9 cells cover a ~3.6km × 3.6km area, which produces a manageable candidate set even in dense cities.
+A business 50 meters from the user — clearly within any reasonable search radius — may sit in an adjacent geohash cell. If you query only the cell that contains the user's coordinates, that business is invisible in the result set. This is not a rare edge case: geohash cell boundaries are lines on a map, and a dense city block will have businesses on both sides of a boundary constantly. The fix is mandatory: always query the center cell plus all 8 neighboring cells. This 9-cell search eliminates all false negatives at cell boundaries, as long as both sides of a cell are at least as long as the search radius. The tradeoff is a slightly larger candidate set (up to 9× the single-cell size) that must be filtered by exact haversine distance before returning results — but at geohash level 5 (4.9km cells), 9 cells cover a ~14.7km × 14.7km area, which is still a tiny part of the 100M businesses.
 
 </Pitfall>
 
@@ -506,7 +518,7 @@ This requires a composite ranking function combining three signals: distance, ra
 
 <Curveball question="A business moves to a new location. How do you update the geohash index atomically so that the business appears in searches for the new location and stops appearing in searches for the old location?">
 
-Postgres is the source of truth, so the coordinate and geohash update is a standard row update wrapped in a transaction — atomicity is guaranteed by Postgres. The Elasticsearch index update is the challenge: Elasticsearch is updated asynchronously via a CDC (change data capture) consumer reading the Postgres outbox. During the lag between the Postgres commit and the Elasticsearch index refresh (typically 1–5 seconds), the business appears in searches for the old location and does not appear in searches for the new location. This is the acceptable eventual-consistency window for a business move — users will not notice a 5-second delay. The Elasticsearch update is an upsert by `businessId` with the new `location` field; once indexed, the BKD tree rebuild happens during the next segment merge and the `geo_distance` query will return the updated location. Simultaneously, the Redis cache for the old geohash cell must be invalidated (delete `places:{old_geohash}:*`) and the cache for the new geohash cell must also be invalidated (`places:{new_geohash}:*`) to prevent both stale appearances and missing appearances in the cached result sets. The invalidation is idempotent — a cache miss on the next query simply re-queries Elasticsearch, which by then reflects the updated coordinates.
+Postgres is the source of truth, so the coordinate and geohash update is a standard row update wrapped in a transaction — atomicity is guaranteed by Postgres. The Elasticsearch index update is the challenge: Elasticsearch is updated asynchronously via a CDC (change data capture) consumer reading the Postgres outbox. During the lag between the Postgres commit and the Elasticsearch index refresh (typically 1–5 seconds), the business appears in searches for the old location and does not appear in searches for the new location. This is the acceptable eventual-consistency window for a business move — users will not notice a 5-second delay. The Elasticsearch update is an upsert by `businessId` with the new `location` field; once indexed, the BKD tree rebuild happens during the next segment merge and the `geo_distance` query will return the updated location. Simultaneously, the Redis cache for the old geohash cell must be invalidated (delete `places:{old_geohash}*`) and the cache for the new geohash cell must also be invalidated (`places:{new_geohash}*`) to prevent both stale appearances and missing appearances in the cached result sets. The invalidation is idempotent — a cache miss on the next query simply re-queries Elasticsearch, which by then reflects the updated coordinates.
 
 </Curveball>
 

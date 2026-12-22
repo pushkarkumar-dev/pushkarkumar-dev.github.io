@@ -52,7 +52,7 @@
   ],
   "breaks": {
     "kafka": "Without separate queues, one stuck email provider would also delay password resets.",
-    "redis": "After a timeout nobody knows whether the message went out. Trying again without an ID check sends the same push three times.",
+    "redis": "When a worker restarts, Kafka hands over some messages again. Without the ID check, a push that already went out is sent once more.",
     "users": "A campaign can queue 50M messages before someone opts out. Only a check at the last moment catches that.",
     "dlq": "Errors that a retry cannot fix, such as a deleted app, are not repeated. The rest get five tries."
   }

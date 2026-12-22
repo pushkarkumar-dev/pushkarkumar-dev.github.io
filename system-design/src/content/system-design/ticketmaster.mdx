@@ -9,7 +9,7 @@ companyFlavors: ["Ticketmaster", "StubHub", "Eventbrite", "SeatGeek"]
 prerequisites: ["distributed-locking-service", "distributed-unique-id-generator", "stripe-payment-gateway"]
 relatedQuestions: ["stripe-payment-gateway", "amazon-product-catalog", "uber-ride-matching"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design Ticketmaster: seat reservation with atomic hold-and-pay, virtual waiting queues for Taylor Swift on-sale moments (1M users hitting simultaneously), seat map rendering, and the consistency requirements that make ticket booking harder than e-commerce."
 javaPackages:
   - "org.springframework.boot:spring-boot-starter-data-jpa:3.3.0"
@@ -31,7 +31,7 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 
 <Tldr>
 - **Seats are a scarce, non-fungible resource**: unlike products with an inventory count, each seat is unique (Row 5, Seat 12 vs Row 5, Seat 13); reservation must target a specific `seat_id` or trigger a "best available" selection algorithm that assigns a concrete seat before the hold is placed.
-- **Reservation hold via atomic Redis SETNX**: seat selected → 10-minute hold in Redis (`SET seat:{event_id}:{seat_id} user_id NX EX 600`) → user pays → hold converted to a permanent confirmed booking; concurrent hold attempts on the same seat fail deterministically with no race conditions.
+- **Reservation hold via atomic Redis SETNX**: seat selected → 10-minute hold in Redis (`SET seat:{event_id}:{seat_id} user_id:hold_id NX EX 600`) → user pays → hold converted to a permanent confirmed booking; concurrent hold attempts on the same seat fail deterministically with no race conditions.
 - **Virtual waiting queue for on-sale events**: 1M users hit "on sale" simultaneously → redirect to queue service → assign position via Redis sorted set → drain N users into the booking flow per second based on server capacity; prevents thundering herd and delivers FIFO fairness.
 - **Seat map rendered from venue layout JSON**: event venue layout stored as a JSON blob (section → row → seat array) in the database; real-time availability overlaid from Redis on every request; rendered client-side as an interactive SVG or Canvas element.
 - **Payment idempotency through the hold ID**: after a hold is confirmed, the charge API is called with `idempotency_key = hold_id`; if payment fails the hold expires naturally; if the network errors mid-flight, retrying with the same `idempotency_key` guarantees no double charge.
@@ -81,7 +81,7 @@ The "sold out in 2 minutes" phenomenon is not primarily a UX failure — it is a
 
 Average: $\frac{500{,}000{,}000}{365 \times 86{,}400} \approx 15.9$ tickets/second.
 
-Taylor Swift on-sale peak: 2.4B requests in the first 24 hours $\Rightarrow \frac{2{,}400{,}000{,}000}{86{,}400} \approx 27{,}778$ requests/second sustained average; observed peak minute $\approx 200{,}000$ requests/second.
+Taylor Swift on-sale peak: 3.5B requests in the first 24 hours $\Rightarrow \frac{3{,}500{,}000{,}000}{86{,}400} \approx 40{,}509$ requests/second sustained average; observed peak minute $\approx 200{,}000$ requests/second.
 
 **Seat hold state in Redis**
 
@@ -99,11 +99,11 @@ Drain rate of 1,000 users/second: the queue clears in $\frac{1{,}000{,}000}{1{,}
 
 **Seat map read throughput**
 
-1M concurrent users, each polling availability every 5 seconds: $\frac{1{,}000{,}000}{5} = 200{,}000$ reads/second. Each read fetches a compressed availability bitmap (12.5 KB for a 100K-seat venue). At 200K reads/second with CDN caching and a 5-second TTL, the origin (Redis) sees at most $\frac{200{,}000}{\text{CDN hit rate}} \approx 2{,}000$ cache misses/second — well within Redis read throughput.
+1M concurrent users, each polling availability every 5 seconds: $\frac{1{,}000{,}000}{5} = 200{,}000$ reads/second. Each read fetches a compressed availability bitmap (12.5 KB for a 100K-seat venue). At 200K reads/second with CDN caching, a 5-second TTL and a 99% hit rate, the origin (Redis) sees only $200{,}000 \times (1 - 0.99) = 2{,}000$ cache misses/second — well within Redis read throughput.
 
 **Database write throughput**
 
-Each ticket sale writes 1 booking row + N booking_seat rows (N ≤ 10). At average throughput of 16 tickets/second: ~32 DB writes/second (trivial). At peak: 200K requests/second, but with queue gating, actual confirmed purchases are bounded by drain rate — only 1,000 users/second pass through to payment, generating ~2,000 DB writes/second (comfortable for a sharded MySQL cluster).
+Each ticket sale writes 1 hold row, 1 booking row + N booking_seat rows (N ≤ 10), and marks the hold as purchased: 4 writes for one ticket. At average throughput of 16 tickets/second: ~64 DB writes/second (trivial). At peak: 200K requests/second, but with queue gating, actual confirmed purchases are bounded by drain rate — only 1,000 users/second pass through to payment, generating ~4,000 DB writes/second (comfortable for a sharded MySQL cluster).
 </Capacity>
 
 ## API design
@@ -325,6 +325,7 @@ CREATE TABLE holds (
     user_id     CHAR(26) NOT NULL,
     event_id    CHAR(26) NOT NULL,
     seat_ids    JSON NOT NULL,
+    price_cents JSON NOT NULL,   -- one locked price per seat, in the order of seat_ids
     status      ENUM('active','purchased','expired','released') NOT NULL,
     expires_at  DATETIME NOT NULL,
     created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -347,7 +348,7 @@ This table is the durable record of an active hold. The system uses it to enforc
   E --> F{Existing active\\nhold for user?}
   F -->|Yes| Z2[409 - One hold per event]
   F -->|No| G[Best-available\\nalgorithm if needed]
-  G --> H[Redis pipeline:\\nSET seat:ev:s1 userId NX EX 600\\nSET seat:ev:s2 userId NX EX 600]
+  G --> H[Redis Lua script:\\nSET seat:ev:s1 userId:holdId NX EX 600\\nSET seat:ev:s2 userId:holdId NX EX 600]
   H --> I{All SETNX\\nreturned OK?}
   I -->|No - conflict| J[Rollback: DEL\\nsuccessful keys via Lua]
   J --> Z3[409 Conflict - seat taken]
@@ -355,9 +356,9 @@ This table is the durable record of an active hold. The system uses it to enforc
   K --> L[Return HoldResponse\\nwith hold_id + expires_at]
   L --> M([User enters payment])
   M --> N[POST /holds/holdId/purchase]
-  N --> O[Verify Redis key exists\\n- hold still active?]
-  O -->|Key gone - expired| Z4[410 Gone - hold expired]
-  O -->|Key exists| P[Call PaymentService.charge\\nidempotency_key = hold_id]
+  N --> O[All seat keys still\\nhold userId:holdId?]
+  O -->|No - expired or taken| Z4[410 Gone - hold expired]
+  O -->|Yes| P[Call PaymentService.charge\\nidempotency_key = hold_id]
   P --> Q{Charge\\nresult?}
   Q -->|Success| R[Write booking to MySQL\\nbooking_seats rows]
   R --> S[SET seat:ev:s1 SOLD no TTL\\nSET seat:ev:s2 SOLD no TTL]
@@ -373,7 +374,7 @@ This table is the durable record of an active hold. The system uses it to enforc
   C --> D[Return queue_position\\n+ estimated_wait_seconds]
   D --> E([User sees waiting room UI\\npolls GET /queue/status every 5s])
   E --> F[Drain Worker\\nruns every 1 second]
-  F --> G[ZPOPMIN queue:event_id\\nbatch=500 users]
+  F --> G[ZPOPMIN queue:event_id\\nbatch=1000 users]
   G --> H[For each dequeued user:\\nissue booking_token JWT\\nevent_id + user_id + exp=now+5min]
   H --> I[Publish token to user\\nvia WebSocket or SSE push]
   I --> J([User receives token\\nredirected to seat selection])
@@ -415,7 +416,7 @@ for i = 1, #results do
         redis.call('DEL', KEYS[j])
       end
     end
-    return {err = 'CONFLICT:' .. tostring(i)}
+    return 'CONFLICT:' .. i -- a plain string, not an error reply
   end
 end
 return 'OK'
@@ -431,13 +432,13 @@ This Lua script runs atomically on the Redis server — no other client command 
 
 The on-sale moment for a major event is a deliberate, announced flash sale. Unlike a flash sale for a product (where you add inventory), a concert has a fixed number of seats that cannot be increased. The demand-to-supply ratio is inherently extreme. The key insight is: **you cannot serve 1 million simultaneous users with 20,000 seats; you can only control how fairly and efficiently you reduce 1 million users to 20,000 winners.**
 
-Without a queue, the naive architecture sends all 1M users directly to seat selection. They all hit the hold endpoint simultaneously, generating 1M Redis SETNX attempts. The first 20,000 succeed; the remaining 980,000 get 409 Conflicts. This seems to work, but the load spike is enormous — 1M Redis writes in a tight window, plus 1M DB writes for hold records (most of which immediately fail). More importantly, it is unfair: faster networks, better hardware, and bots with persistent connections win. Users on mobile networks or older phones lose not because of demand but because of latency.
+Without a queue, the naive architecture sends all 1M users directly to seat selection. They all hit the hold endpoint simultaneously, generating 1M Redis SETNX attempts. The first 20,000 succeed; the remaining 980,000 get 409 Conflicts. This seems to work, but the load spike is enormous — 1M Redis writes in a tight window, plus 1M DB reads to check that each user has no other hold. More importantly, it is unfair: faster networks, better hardware, and bots with persistent connections win. Users on mobile networks or older phones lose not because of demand but because of latency.
 
 The queue solves both problems:
 
 **Queue join** is cheap — it is a single Redis `ZADD` with a score of `now_ms + jitter`. The jitter (±5% of a configurable window, say ±500ms) prevents bot armies from winning by clock synchronization. Even 1,000 bots with perfectly synchronized clocks get randomly ordered among the legitimate users.
 
-**Drain rate** is set based on downstream capacity. If the booking servers can sustainably handle 500 hold attempts per second without degrading p99 latency, drain at 500 users/second. This gives a natural backpressure mechanism: as queues for multiple concurrent events drain simultaneously, the drain rate can be adjusted globally.
+**Drain rate** is set based on downstream capacity. If the booking servers can sustainably handle 1,000 hold attempts per second without degrading p99 latency, drain at 1,000 users/second. This gives a natural backpressure mechanism: as queues for multiple concurrent events drain simultaneously, the drain rate can be adjusted globally.
 
 **Booking token** is a signed JWT containing `event_id`, `user_id`, and `exp = now + 300s`. The hold endpoint validates the token before processing. This makes queue bypass impossible: you cannot skip the queue and hit the hold endpoint directly without a valid token. The token is single-use in the sense that once a hold is created, a second hold attempt (which the "one hold per event per user" check blocks) would fail even with a valid token.
 
@@ -468,7 +469,7 @@ demand_multiplier = 1.0 + (seats_sold / total_seats)^2 × (max_multiplier - 1.0)
 
 At 0% sold: multiplier = 1.0 (face value). At 50% sold: multiplier ≈ 1.25× (with max_multiplier = 2.0). At 90% sold: multiplier ≈ 1.81×. At 100% sold: multiplier = 2.0× (but there are no seats to sell).
 
-The pricing service recomputes the multiplier every 5 minutes per event, publishes it to a Redis key (`price:multiplier:{event_id}:{section_tier}`), and the seat hold endpoint reads this multiplier to compute `charged_price_cents` at hold time. The price is locked at hold creation — it does not change during the 10-minute hold window even if the multiplier updates.
+The pricing service recomputes the multiplier every 5 minutes per event, publishes it to a Redis key (`price:multiplier:{event_id}:{section_tier}`), and the seat hold endpoint reads this multiplier to compute `charged_price_cents` at hold time. The price is locked at hold creation, stored with the hold (`price_cents`) — it does not change during the 10-minute hold window even if the multiplier updates.
 
 Dynamic pricing is controversial and worth acknowledging at a staff interview: it transfers economic surplus from fans to Ticketmaster and the artist, is widely criticized as predatory on super-fans, and has drawn regulatory scrutiny in several jurisdictions. The system design implications are: (1) it requires storing the `face_value_cents` separately from `charged_price_cents` for refund and audit purposes; (2) the multiplier must be applied server-side (never trusted from the client); (3) the price displayed on the seat map must match the price charged, updated within one multiplier cycle.
 
@@ -501,7 +502,7 @@ public class SeatHoldService {
             for j = 1, i - 1 do
               redis.call('DEL', KEYS[j])
             end
-            return {err = 'CONFLICT:' .. tostring(i)}
+            return 'CONFLICT:' .. i
           end
         end
         return 'OK'
@@ -509,15 +510,17 @@ public class SeatHoldService {
 
     private final StatefulRedisConnection<String, String> redis;
     private final HoldRepository holdRepository;
+    private final PricingService pricingService;
 
     public SeatHoldService(StatefulRedisConnection<String, String> redis,
-                           HoldRepository holdRepository) {
+                           HoldRepository holdRepository, PricingService pricingService) {
         this.redis = redis;
         this.holdRepository = holdRepository;
+        this.pricingService = pricingService;
     }
 
     public sealed interface HoldResult permits HoldResult.Success, HoldResult.Conflict {
-        record Success(String holdId, Instant expiresAt, List<String> seatIds) implements HoldResult {}
+        record Success(String holdId, Instant expiresAt, List<String> seatIds, int totalCents) implements HoldResult {}
         record Conflict(String conflictingSeatId) implements HoldResult {}
     }
 
@@ -540,8 +543,11 @@ public class SeatHoldService {
             return new HoldResult.Conflict(seatIds.get(idx));
         }
         Instant expiresAt = Instant.now().plusSeconds(HOLD_TTL_SECONDS);
-        holdRepository.save(new Hold(holdId, userId, eventId, seatIds, expiresAt));
-        return new HoldResult.Success(holdId, expiresAt, seatIds);
+        // Base price x current multiplier, one per seat: later price changes do not touch this hold
+        List<Integer> priceCents = pricingService.currentPrices(eventId, seatIds);
+        Hold hold = new Hold(holdId, userId, eventId, seatIds, priceCents, expiresAt);
+        holdRepository.save(hold);
+        return new HoldResult.Success(holdId, expiresAt, seatIds, hold.getTotalCents());
     }
 
     public void releaseHold(String holdId) {
@@ -566,31 +572,31 @@ public class SeatHoldService {
 ```java
 package com.ticketmaster.booking.controller;
 
-import com.ticketmaster.booking.service.SeatHoldService;
+import com.ticketmaster.booking.service.*;
 import com.ticketmaster.booking.service.SeatHoldService.HoldResult;
-import com.ticketmaster.booking.service.PaymentService;
-import com.ticketmaster.booking.service.BookingService;
 import io.lettuce.core.api.StatefulRedisConnection;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.List;
+import java.util.Optional;
 
 @RestController
 @RequestMapping("/api/v3")
 public class BookingController {
 
     private final SeatHoldService seatHoldService;
+    private final HoldRepository holdRepository;
     private final PaymentService paymentService;
     private final BookingService bookingService;
     private final StatefulRedisConnection<String, String> redis;
     private final QueueTokenValidator tokenValidator;
 
-    public BookingController(SeatHoldService seatHoldService, PaymentService paymentService,
-                             BookingService bookingService,
+    public BookingController(SeatHoldService seatHoldService, HoldRepository holdRepository,
+                             PaymentService paymentService, BookingService bookingService,
                              StatefulRedisConnection<String, String> redis,
                              QueueTokenValidator tokenValidator) {
         this.seatHoldService = seatHoldService;
+        this.holdRepository = holdRepository;
         this.paymentService = paymentService;
         this.bookingService = bookingService;
         this.redis = redis;
@@ -609,7 +615,7 @@ public class BookingController {
         HoldResult result = seatHoldService.holdSeats(eventId, userId, req.seatIds());
         return switch (result) {
             case HoldResult.Success s -> ResponseEntity.ok(
-                new HoldResponse(s.holdId(), s.seatIds(), s.expiresAt(), req.seatIds().size()));
+                new HoldResponse(s.holdId(), s.seatIds(), s.expiresAt(), s.totalCents()));
             case HoldResult.Conflict c -> ResponseEntity.status(409).body(
                 new ConflictResponse(c.conflictingSeatId(), "Try adjacent seats in the same section"));
         };
@@ -619,9 +625,19 @@ public class BookingController {
     public ResponseEntity<?> purchase(@PathVariable String holdId,
                                       @RequestBody PurchaseRequest req,
                                       @RequestAttribute("userId") String userId) {
-        Hold hold = holdRepository.findById(holdId).orElseThrow();
-        String redisKey = "seat:" + hold.getEventId() + ":" + hold.getSeatIds().get(0);
-        if (redis.sync().exists(redisKey) == 0) {
+        Hold hold = holdRepository.findById(holdId)
+            .filter(h -> h.getUserId().equals(userId)).orElseThrow();
+        String[] seatKeys = hold.getSeatIds().stream()
+            .map(sid -> "seat:" + hold.getEventId() + ":" + sid).toArray(String[]::new);
+        // An existing key is not enough: it can be another buyer's hold, or SOLD
+        String mine = userId + ":" + holdId;
+        if (!redis.sync().mget(seatKeys).stream().allMatch(kv -> mine.equals(kv.getValueOrElse("")))) {
+            Optional<Booking> done = bookingService.findByHoldId(holdId);
+            if (done.isPresent()) { // SOLD to this very hold: a retry after the first answer got lost
+                return ResponseEntity.ok(new BookingResponse(done.get().bookingId(),
+                    done.get().tickets(), hold.getTotalCents()));
+            }
+            paymentService.refundIfCharged(holdId); // an earlier try may have gone through
             return ResponseEntity.status(410).body(new ErrorResponse("HOLD_EXPIRED",
                 "Your 10-minute hold has expired. Please select seats again."));
         }
@@ -631,6 +647,7 @@ public class BookingController {
             return ResponseEntity.status(402).body(
                 new ErrorResponse("PAYMENT_FAILED", payment.declineReason()));
         }
+        // Refunds the charge and throws if a seat was sold while the card was charged
         Booking booking = bookingService.confirmBooking(hold, payment.chargeId());
         return ResponseEntity.ok(new BookingResponse(booking.bookingId(),
             booking.tickets(), hold.getTotalCents()));
@@ -653,7 +670,7 @@ public class BookingController {
   rows={[
     ["DB row lock (SELECT FOR UPDATE)", "None — serialized at DB level", "Catastrophic: 200K TPS → connection pool exhaustion, cascading timeouts; DB becomes the bottleneck", "High failure rate during peaks; long waits for lock release", "Bottleneck at DB layer; cannot scale horizontally past single primary"],
     ["Optimistic locking (version counter)", "Low — version mismatch triggers retry", "Better than row locks; but high retry rate at peak means many wasted round-trips and thundering herd retries", "Good under low contention; poor under high contention — users see frequent 'seat already taken' errors requiring re-selection", "DB write throughput still bounded; concurrent retries can worsen write amplification"],
-    ["Redis SETNX hold (no queue)", "None — SETNX is atomically correct", "1M simultaneous SETNX operations: Redis handles ~1M ops/s per node, but the load spike stresses the application tier and DB for hold record creation", "980,000 of 1M users see instant 409; frustrating but correct; no latency degradation on the success path", "Redis scales well; application tier needs horizontal scaling; but no fairness — fastest client wins"],
+    ["Redis SETNX hold (no queue)", "None — SETNX is atomically correct", "1M simultaneous SETNX operations: Redis handles ~1M ops/s per node, but the load spike stresses the application tier and the DB, which checks every user for an existing hold", "980,000 of 1M users see instant 409; frustrating but correct; no latency degradation on the success path", "Redis scales well; application tier needs horizontal scaling; but no fairness — fastest client wins"],
     ["Redis SETNX + virtual queue (Ticketmaster approach)", "None — SETNX correctness preserved", "Queue absorbs 1M users upfront; booking system sees only drain rate (500–1,000 users/s); load profile is smooth and predictable", "Users see fair FIFO ordering with wait time estimate; seat selection experience is calm and deliberate within the 10-minute window granted by the booking token", "Each component scales independently: queue service (stateless), Redis (sharded), booking servers (horizontal); drain rate is tunable knob"]
   ]}
 />
@@ -687,7 +704,7 @@ The Redis sorted set can hold 5M members in a single shard — Redis supports hu
 
 The drain rate is the real constraint. If servers can handle 1,000 users/second and you have 5M in queue, it takes 5,000 seconds (83 minutes). Communicating this honestly to users (estimated wait: 80 minutes) is better than false promises. To reduce actual wait time: spin up more booking server capacity (again, Kubernetes autoscaling from a warm pool), which allows a higher drain rate; and reduce per-booking server overhead by making hold validation asynchronous where possible.
 
-What cannot be scaled in 10 minutes is database write throughput if MySQL is the bottleneck — which is why Redis SETNX is the hold mechanism, not a DB transaction. The only MySQL writes are for confirmed bookings, which are bounded by the drain rate, not by raw queue size.
+What cannot be scaled in 10 minutes is database write throughput if MySQL is the bottleneck — which is why Redis SETNX is the hold mechanism, not a DB transaction. MySQL only gets a row for each successful hold and the rows of each confirmed booking. Both are bounded by the drain rate, not by raw queue size.
 </Curveball>
 
 <Curveball>
@@ -695,11 +712,11 @@ What cannot be scaled in 10 minutes is database write throughput if MySQL is the
 
 At T+599s, the payment call times out. The client has not received a response. At T+600s, the Redis TTL expires — the seat key is deleted, making the seat available. Another user (User B) successfully holds and purchases the seat at T+605s, writing `SOLD` (no TTL) to Redis and a `booking_seats` row to MySQL.
 
-The original user (User A) retries at T+720s with the same `idempotency_key = hold_id`. The purchase endpoint first checks `redis.sync().exists("seat:event:seat_id")` — it finds the key exists with value `SOLD` (set by User B's purchase). But the key value is not `SOLD` for User A's holdId — User B's booking wrote over it.
+The original user (User A) retries at T+720s with the same `idempotency_key = hold_id`. The purchase endpoint first reads the seat key and compares its value with `user_a:hold_id`. It finds `SOLD` (set by User B's purchase), so the seat is not User A's any more. Checking only that the key exists would be a serious bug: the key does exist, and User A would pay for User B's seat.
 
-The hold check: the hold record in MySQL shows `status = 'active'` (we haven't expired it yet since expiry is TTL-based in Redis) but `expires_at` is in the past. The endpoint should check `hold.getExpiresAt().isBefore(Instant.now())` — yes, expired. Return `410 Gone: Your hold expired. Another user has purchased this seat.`
+The hold record in MySQL agrees: it still shows `status = 'active'` (we haven't expired it yet since expiry is TTL-based in Redis) but `expires_at` is in the past. Return `410 Gone: Your hold expired. Another user has purchased this seat.`
 
-The payment retry with the same `idempotency_key` on the payment processor: because the original call timed out (not confirmed), the payment processor either (a) never received it — no charge exists, retry creates a new authorization attempt which is then declined because we return 410 before calling `paymentService.charge()`, or (b) processed it silently — in which case the processor's idempotency check returns the original charge result. If the processor returns success for the idempotent retry but we decline to confirm the booking (seat is sold), we must issue a refund immediately. The booking service should check the payment result, detect that the seat is no longer available, and call `paymentService.refund(chargeId)` before returning the 410. This is why the payment idempotency key and the refund path must be implemented together — an idempotent charge without a corresponding refund path creates the risk of charging without delivering.
+That leaves the first charge. Because the original call timed out (not confirmed), the payment processor either (a) never received it — no charge exists, and none is made now because we return 410 before calling `paymentService.charge()`, or (b) processed it silently — in which case User A has paid and gets no seat. So before returning the 410, the endpoint looks for a charge made with this `idempotency_key` and refunds it immediately (`paymentService.refundIfCharged(holdId)`). The same can happen inside one request, when the hold runs out while the card is being charged: `confirmBooking` then fails on `uq_seat` and must refund too. This is why the payment idempotency key and the refund path must be implemented together — an idempotent charge without a corresponding refund path creates the risk of charging without delivering.
 </Curveball>
 
 <Curveball>
@@ -719,7 +736,7 @@ The 2-hour SLA is the binding constraint. With 500 bookings and an automated rem
 ## Further reading
 
 - **Redis SET command documentation**: the `NX` and `EX` flags make a single-command atomic conditional write possible — understanding why this is safer than a two-command SETNX + EXPIRE sequence is foundational to the design. The Redis docs at redis.io/commands/set/ explain the atomicity guarantee and the exact return value semantics.
-- **Ticketmaster Engineering on the 2022 Taylor Swift on-sale**: Ticketmaster published a post-mortem acknowledging that third-party bot traffic (estimated at 3.5 billion of the day's system requests) overwhelmed their queue infrastructure. The incident was cited in a U.S. Senate Judiciary Committee hearing on ticketing industry practices. The technical lesson — that queue infrastructure must be independently scalable from booking infrastructure, and that bot mitigation must happen before the queue layer, not inside it — directly informs this design.
+- **Ticketmaster Engineering on the 2022 Taylor Swift on-sale**: Ticketmaster published a post-mortem acknowledging that traffic from bots and from fans without an invite code (3.5 billion system requests in total) overwhelmed their queue infrastructure. The incident was cited in a U.S. Senate Judiciary Committee hearing on ticketing industry practices. The technical lesson — that queue infrastructure must be independently scalable from booking infrastructure, and that bot mitigation must happen before the queue layer, not inside it — directly informs this design.
 - **"The Seat Map Problem"**: modeling a venue layout for SVG rendering requires coordinate normalization (different venues use different coordinate systems), section boundary polygons, and accessibility compliance metadata. The JSON schema design for venue layouts — separating static geometry from dynamic availability — is worth exploring independently as a spatial data modeling exercise.
 - **Idempotency in payment APIs**: the Stripe documentation on idempotency keys (stripe.com/docs/api/idempotent_requests) is the canonical reference. The key insight is that idempotency keys must be stable across retries but scoped to a specific user + operation — using `hold_id` as the idempotency key satisfies both requirements, since `hold_id` is unique per hold attempt and stable across the payment retry window.
 

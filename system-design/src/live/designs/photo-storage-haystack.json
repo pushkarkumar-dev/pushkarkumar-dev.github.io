@@ -11,7 +11,7 @@
     "disk": { "t": "Haystack files", "sub": "100 GB each, append only", "k": "files", "at": [3, 1], "cap": 3.5, "spare": "Each volume has three copies in separate fault zones, and any of them can be read.", "what": "One file holds about 500,000 photos, one after the other. New ones are only added at the end." },
     "arch": { "t": "Archive", "sub": "S3 Glacier Instant", "k": "files", "at": [4, 1], "what": "Photos older than 2 years. Much cheaper, and still in the same packed format." },
     "night": { "t": "Nightly jobs", "sub": "clean up and move", "k": "worker", "at": [3, 0], "cap": 40, "what": "Rewrite files that have many deleted photos, and move old photos to cheaper storage." },
-    "up": { "t": "Upload service", "sub": "5 million photos a day", "k": "app", "at": [1, 2], "what": "Receives new photos and gives each one an ID." },
+    "up": { "t": "Upload service", "sub": "200 million photos a day", "k": "app", "at": [1, 2], "what": "Receives new photos and gives each one an ID." },
     "var": { "t": "Variant generator", "sub": "4 sizes per photo", "k": "worker", "at": [2, 2], "cap": 6, "what": "Makes a thumbnail, a small and a medium picture, and keeps the original." },
     "meta": { "t": "Photo metadata", "sub": "owner, time, camera", "k": "db", "at": [3, 2], "cap": 6, "what": "Facts about each photo: who uploaded it, when, and which volume holds it." }
   },

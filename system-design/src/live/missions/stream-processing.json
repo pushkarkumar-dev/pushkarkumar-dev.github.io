@@ -1,4 +1,4 @@
 [
   { "name": "Every phone sends at once", "story": "A new version of the app reports far more than before. Twelve times the normal traffic flows in from phones and sensors.", "traffic": 12, "goal": 99, "lesson": "Only Kafka needed copies. The apps wait for nothing else. The Window tasks may fall behind for a while: the results come later, but they stay correct." },
-  { "name": "The counting stops", "story": "The Window tasks crash while twenty times the normal traffic arrives. No event may get lost before they are back.", "traffic": 20, "off": "win", "goal": 99, "lesson": "Nothing is lost. Kafka keeps events for 7 days, and the job goes on from its last checkpoint. The counting can wait, but Kafka has to take in every event." }
+  { "name": "The counting stops", "story": "The Window tasks crash while twenty times the normal traffic arrives. No event may get lost before they are back.", "traffic": 20, "off": "win", "goal": 99, "lesson": "Nothing is lost. Kafka keeps events for 30 days, and the job goes on from its last checkpoint. The counting can wait, but Kafka has to take in every event." }
 ]

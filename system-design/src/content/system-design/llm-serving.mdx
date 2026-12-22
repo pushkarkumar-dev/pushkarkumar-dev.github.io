@@ -8,8 +8,8 @@ tags: ["LLM", "KV-cache", "continuous-batching", "speculative-decoding", "PagedA
 companyFlavors: ["OpenAI", "Anthropic", "Google", "Meta", "Microsoft Azure"]
 relatedQuestions: ["ml-inference-pipeline", "recommendation-engine", "vector-database"]
 publishedAt: "2025-01-07"
-updatedAt: "2025-01-07"
-summary: "Design production LLM serving infrastructure handling auto-regressive token generation at scale, using continuous batching, PagedAttention KV cache management, speculative decoding, and multi-node tensor parallelism."
+updatedAt: "2026-12-22"
+summary: "Design production LLM serving infrastructure handling auto-regressive token generation at scale, using continuous batching, PagedAttention KV cache management, speculative decoding, and tensor and pipeline parallelism."
 ---
 
 import Tldr from '../../components/content/Tldr.astro';
@@ -27,7 +27,7 @@ import Bookmark from '../../components/content/Bookmark.astro';
 - Auto-regressive decoding is memory-bandwidth-bound, not compute-bound: each token requires reading all model weights from HBM, leaving the GPU starved for data rather than compute.
 - Continuous batching (iteration-level scheduling) removes wasted GPU slots from finished requests — the key to 2–3× throughput improvement over static batching for mixed-length workloads.
 - PagedAttention manages the KV cache like virtual memory pages, eliminating 60–80% GPU memory waste from static max-context pre-allocation and enabling practical long-context serving.
-- Speculative decoding uses a small draft model to propose N tokens that the large model verifies in one forward pass — delivering 2–4× throughput gains for predictable, structured text.
+- Speculative decoding uses a small draft model to propose N tokens that the large model verifies in one forward pass — making a single answer 2–3× faster for predictable, structured text. On a server that is already full, the extra work costs throughput instead.
 - Tensor parallelism splits each transformer layer across GPUs within a node via NVLink; pipeline parallelism splits layers across nodes for models that exceed aggregate per-node VRAM.
 </Tldr>
 
@@ -63,7 +63,7 @@ Before sketching an architecture, a staff engineer should surface the assumption
 
 - Time to first token (TTFT) under 500ms at p99 for standard prompts (up to 2K tokens).
 - Inter-token latency under 50ms (at least 20 tokens/sec) at p99 during the decode phase.
-- Support 10,000 concurrent streaming requests across the fleet.
+- Support 10,000 concurrent users across the fleet, about 250 of them streaming an answer at any moment.
 - 99.9% availability (less than 8.7 hours downtime per year).
 - Horizontal scalability: adding GPU nodes should increase throughput proportionally.
 - Graceful degradation under overload: queue requests rather than dropping them; expose backpressure metrics.
@@ -80,7 +80,7 @@ This requires at minimum 2× H100 80GB GPUs to hold weights alone, before any ac
 
 **KV cache memory per token:**
 
-Each transformer layer stores a key vector and a value vector. For a model with 64 attention heads, head dimension 128, stored in FP16:
+Each transformer layer stores a key vector and a value vector. For a model with 64 attention heads, each with its own keys and values, head dimension 128, stored in FP16:
 
 $$\text{KV per token per layer} = 2 \times 64 \times 128 \times 2\,\text{B} = 32{,}768\,\text{B} \approx 32\,\text{KB}$$
 
@@ -92,6 +92,8 @@ $$\text{KV per token (all layers)} = 80 \times 32\,\text{KB} = 2.56\,\text{MB/to
 
 $$\text{KV}_{4096} = 4096 \times 2.56\,\text{MB} \approx 10\,\text{GB per request}$$
 
+This is the worst case. In Llama 3.1 70B, 8 heads share one set of keys and values (grouped-query attention), so it needs 8× less, about 328KB per token. The numbers below keep the worst case.
+
 **Total GPU memory formula:**
 
 $$\text{GPU memory} = W_{\text{weights}} + N_{\text{concurrent}} \times L_{\text{avg\_ctx}} \times \text{KV\_per\_token}$$
@@ -100,7 +102,7 @@ For 100 concurrent requests at 4K average context with static allocation:
 
 $$140\,\text{GB} + 100 \times 10\,\text{GB} = 1{,}140\,\text{GB} \approx 1.14\,\text{TB}$$
 
-That would require 15 H100 80GB GPUs just for KV cache — unworkable. PagedAttention allocates only *used* tokens on demand, and typical fill rates average 20–30% of max context, cutting actual KV usage to roughly 200–300GB for the same concurrency.
+That would require 15 H100 80GB GPUs for only 100 requests, nearly all of it for KV cache — unworkable. PagedAttention allocates only *used* tokens on demand, and typical fill rates average 20–30% of max context, cutting actual KV usage to roughly 200–300GB for the same concurrency.
 
 **Throughput estimation:**
 
@@ -108,7 +110,7 @@ An 8× H100 server with continuous batching achieves approximately 5,000 output 
 
 $$\text{Required throughput} = 10{,}000 \times 0.5\,\text{tok/s} = 5{,}000\,\text{tok/s}$$
 
-This requires 1 cluster of 8× H100s at full utilization. Adding 2× headroom for burst and prefill overhead: **2 clusters of 8× H100s = 16 H100s** for the decode fleet, plus separate capacity for prefill if using prefill/decode disaggregation.
+At 20 tok/s per answer, that is 250 answers streaming at the same moment. This requires 1 cluster of 8× H100s at full utilization. Adding 2× headroom for burst and prefill overhead: **2 clusters of 8× H100s = 16 H100s** for the decode fleet, plus separate capacity for prefill if using prefill/decode disaggregation.
 
 </Capacity>
 
@@ -124,7 +126,8 @@ POST /v1/completions
 
 POST /v1/chat/completions  (OpenAI-compatible)
   body: { model, messages: [{role, content}], max_tokens, stream }
-  → Same SSE format; role tokens handled by the server-side chat template
+  → SSE: data: {"choices": [{"delta": {"content": "Hello"}, "finish_reason": null}]}
+    Role tokens handled by the server-side chat template
 
 POST /v1/embeddings
   body: { model, input: [str] }
@@ -143,13 +146,13 @@ The `stream: true` flag on the completions endpoint returns SSE rather than wait
 
 Using the OpenAI-compatible `/v1/chat/completions` format matters for ecosystem compatibility. Most client libraries, LangChain, and third-party tooling assume this exact schema. Deviating from it without a strong reason creates unnecessary integration friction.
 
-The `DELETE /v1/completions/{request_id}` endpoint is often omitted from naive implementations but is critical for cost control. Without it, a user closing their browser still consumes GPU slots until the request times out.
+The `DELETE /v1/completions/{request_id}` endpoint is often omitted from naive implementations but is critical for cost control: it is what the client's stop button calls. A user who closes the browser never sends it, so the server must also cancel the request when the SSE connection closes. Otherwise it keeps its GPU slot until the last token.
 
 ## Data Model
 
 ```sql
 CREATE TABLE inference_requests (
-    request_id        UUID PRIMARY KEY,
+    request_id        UUID NOT NULL,
     user_id           UUID,
     model_version     VARCHAR(100) NOT NULL,
     prompt_tokens     INT NOT NULL,
@@ -157,8 +160,9 @@ CREATE TABLE inference_requests (
     status            VARCHAR(20) NOT NULL,
     ttft_ms           INT,
     total_latency_ms  INT,
-    created_at        TIMESTAMPTZ DEFAULT NOW(),
-    completed_at      TIMESTAMPTZ
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at      TIMESTAMPTZ,
+    PRIMARY KEY (request_id, created_at)  -- must contain the partition column
 ) PARTITION BY RANGE (created_at);
 
 CREATE TABLE model_versions (
@@ -178,7 +182,7 @@ In-memory KV cache state managed by the inference server (not persisted to a dat
 ```text
 PagedAttention block pool:
   block_size       = 16 tokens per block
-  bytes_per_block  = 16 × kv_bytes_per_token × num_layers
+  bytes_per_block  = 16 × kv_bytes_per_token_per_layer × num_layers
   total_blocks     = available_HBM / bytes_per_block
   free_blocks      : stack<block_id>          (O(1) alloc/free)
   block_table      : request_id → List[block_id]  (logical→physical mapping)
@@ -245,9 +249,11 @@ Each forward pass through a 70B model reads approximately 140GB of weights from 
 
 $$t_{\text{token}} = \frac{140\,\text{GB}}{3.35\,\text{TB/s}} \approx 42\,\text{ms per token at batch size 1}$$
 
-At batch size 1, arithmetic intensity is roughly 1 FLOP per byte — far below the H100's compute roofline of ~180 FLOP/byte at FP16. The GPU's tensor cores are idle more than 99% of the time, waiting for data from HBM.
+That is the bandwidth of one GPU. The 8 GPUs of a server each read their eighth at the same time, which takes about 5ms.
 
-Increase the batch size to 64: the same 140GB weight read is now amortized across 64 requests simultaneously. Arithmetic intensity rises to ~64 FLOP/byte, approaching the compute roofline. GPU utilization jumps from under 1% to 30–40% and continues rising with batch size until memory bandwidth is saturated.
+At batch size 1, arithmetic intensity is roughly 1 FLOP per byte — far below the H100's compute roofline of ~295 FLOP/byte at FP16 (989 TFLOPS / 3.35TB/s). The GPU's tensor cores are idle more than 99% of the time, waiting for data from HBM.
+
+Increase the batch size to 64: the same 140GB weight read is now amortized across 64 requests simultaneously. Arithmetic intensity rises to ~64 FLOP/byte. GPU utilization jumps from under 1% to about 22% and continues rising with batch size until compute, not memory bandwidth, becomes the limit.
 
 This is the fundamental equation of LLM serving throughput: **you must batch requests to amortize weight reads**. An LLM serving system that processes requests one at a time is wasting 99%+ of GPU compute.
 
@@ -265,7 +271,7 @@ Static batching is the naive approach: collect $N$ requests into a batch, run in
 
 The problem is output length variance. A user asking "What is 2+2?" generates 2 tokens. A user asking "Write a 500-word essay on photosynthesis" generates 500 tokens. In a static batch, the short request occupies a GPU slot for the entire 500-token generation of the long request, doing nothing.
 
-With a batch of 32 requests where lengths follow a realistic distribution (exponential with mean 200 tokens), the average GPU slot utilization from finished-but-waiting requests is 40–60%. Static batching wastes nearly half your GPU capacity.
+With a batch of 32 requests where lengths follow a realistic distribution (exponential with mean 200 tokens), the longest answer has about 810 tokens on average. A slot then works for only 200 / 810 ≈ 25% of the time and waits for the rest. Static batching wastes about three quarters of your GPU slots.
 
 **Continuous batching** (also called iteration-level scheduling or in-flight batching) solves this by re-evaluating the batch composition after every single token generation step (every forward pass). When a request finishes, its GPU slot is immediately reclaimed and given to the next waiting request:
 
@@ -283,19 +289,19 @@ The batch composition is dynamic. The scheduler runs between every forward pass 
 2. **Admit**: pull waiting requests from the queue up to `max_batch_size`, subject to KV memory availability.
 3. **Preempt**: if KV memory is exhausted, swap the KV blocks of a low-priority request to CPU RAM and return it to the waiting queue.
 
-The result: GPU utilization increases from 30–40% (static batching) to 70–90% (continuous batching) for mixed-length workloads. This is not a marginal improvement — it is a 2–3× throughput increase from a scheduling change alone, with no hardware changes.
+The result: the share of GPU slots doing useful work increases from 25–40% (static batching) to 70–90% (continuous batching) for mixed-length workloads. This is not a marginal improvement — it is a 2–3× throughput increase from a scheduling change alone, with no hardware changes.
 
-The admission control step is critical and easy to get wrong. A request can only join the running batch if there is enough free KV memory to hold its KV cache for its full potential output. If admission is too aggressive, you run out of KV memory mid-generation and must preempt requests, which is expensive (CPU swap). If too conservative, GPU slots are wasted.
+The admission control step is critical and easy to get wrong. A request can only join the running batch if there are enough free KV blocks for its prompt, plus a small reserve for the tokens that the running requests are about to add. If admission is too aggressive, you run out of KV memory mid-generation and must preempt requests, which is expensive (CPU swap). If too conservative (for example, reserving the full potential output), GPU slots are wasted.
 
 ## Deep Dive 3: PagedAttention
 
 To understand why PagedAttention is necessary, consider the pre-PagedAttention world.
 
-**Static KV allocation**: when a request arrives with a maximum sequence length of $L_{\max}$ tokens, pre-allocate a contiguous GPU memory region of size $L_{\max} \times \text{kv\_per\_token} \times \text{num\_layers}$. For a 70B model with 128K context window:
+**Static KV allocation**: when a request arrives with a maximum sequence length of $L_{\max}$ tokens, pre-allocate a contiguous GPU memory region of size $L_{\max} \times \text{kv\_per\_token\_per\_layer} \times \text{num\_layers}$. For the model above with a 128K context window:
 
 $$\text{KV}_{128K} = 128{,}000 \times 2.56\,\text{MB} \approx 327\,\text{GB per request}$$
 
-On a 2-node cluster with 16× H100 80GB (1.28TB aggregate), after subtracting 140GB for model weights, you have ~1.14TB for KV cache — enough for **three** 128K-context requests concurrently. That is not a production system.
+On a 2-node cluster with 16× H100 80GB (1.28TB aggregate) that holds one copy of the model, after subtracting 140GB for model weights, you have ~1.14TB for KV cache — enough for **three** 128K-context requests concurrently. That is not a production system. With the 8× smaller cache of Llama 3.1 70B it would be 27, still far too few.
 
 Even for 4K context, pre-allocating 10GB per request means you can serve at most ~100 concurrent requests on a 2-node cluster. The problem is compounded by fragmentation: contiguous allocation means you cannot reuse freed blocks until the entire allocation is freed, and you waste the pre-allocated space for all token positions that are never reached.
 
@@ -306,7 +312,7 @@ Key properties:
 - **Block size**: typically 16 tokens per block. Each block holds the KV vectors for 16 sequential token positions across all layers.
 - **On-demand allocation**: blocks are allocated as tokens are generated, not pre-allocated for the full sequence. A request generating 100 tokens uses 7 blocks (ceil(100/16)), not ceil(128000/16) = 8000 blocks.
 - **O(1) alloc/free**: the free block pool is a stack; allocation and deallocation are constant time.
-- **Preemption**: when HBM is exhausted, swap the block list of a low-priority request to CPU RAM. When that request resumes, swap back. This is analogous to swapping pages to disk.
+- **Preemption**: when HBM is exhausted, swap the block list of a low-priority request to CPU RAM. When that request resumes, swap back. This is analogous to swapping pages to disk. The other way is to drop the blocks and compute them again when the request resumes. Current vLLM does this by default, because it costs less there than swapping. This design swaps.
 - **Copy-on-write for beam search**: multiple beam search branches can share prefix blocks via reference counting. Only when a branch diverges is a block copied (copy-on-write), reducing memory usage for beam search by the beam width factor.
 - **Prefix caching**: for multi-turn chat, the KV blocks for previous turns can be cached and reused across requests from the same user. The block table for turn N begins with the cached blocks from turns 1 through N-1.
 
@@ -325,7 +331,7 @@ The algorithm:
    - If rejected at position $k$, discard tokens $k$ through $\gamma$ and resample from the target's corrected distribution at position $k$.
 4. The accepted tokens plus one guaranteed token from the target at the first rejection are emitted.
 
-Expected throughput analysis: let $\alpha$ = draft acceptance rate, $\gamma$ = draft tokens per speculation, $c$ = cost of draft model as fraction of target cost.
+Expected speedup for a single request: let $\alpha$ = draft acceptance rate, $\gamma$ = draft tokens per speculation, $c$ = cost of draft model as fraction of target cost.
 
 $$\text{Expected tokens per target forward pass} = \frac{1 - \alpha^{\gamma+1}}{1 - \alpha}$$
 
@@ -337,9 +343,11 @@ $$\text{Expected tokens} = \frac{1 - 0.8^6}{1 - 0.8} \approx \frac{1 - 0.262}{0.
 
 $$\text{Speedup} \approx \frac{3.69}{5 \times 0.1 + 1} = \frac{3.69}{1.5} \approx 2.5\times$$
 
+This holds while the GPU has compute to spare. With full batches, the extra draft and verification work takes compute away from other requests: in vLLM's own tests with Llama 3 70B, speculative decoding was up to 2.8× faster at 1 request per second, but 1.4–1.8× slower at a high request rate.
+
 **When it works well**: code completion (next line is predictable), structured output (JSON with a fixed schema), repetitive or formulaic text, continuation of known patterns.
 
-**When it fails**: creative writing, diverse sampling with high temperature, long-form open-ended generation where the distribution is wide and the draft model's guesses are frequently wrong. At $\alpha < 0.5$, speculative decoding can be slower than greedy decoding because draft cost exceeds the speedup from token batching.
+**When it fails**: creative writing, diverse sampling with high temperature, long-form open-ended generation where the distribution is wide and the draft model's guesses are frequently wrong. With the same $\gamma$ and $c$, speculative decoding is slower than plain decoding below $\alpha \approx 0.33$, because draft cost exceeds the speedup from token batching.
 
 The draft model must share the same tokenizer as the target model. In practice, the draft is usually a smaller version of the same model family (e.g., Llama 3.1 8B as draft for Llama 3.1 70B). Alternatively, EAGLE (a fine-tuned draft head that predicts the target's next token distribution) achieves higher acceptance rates by training specifically on the target model's output distribution.
 
@@ -349,22 +357,22 @@ For models that fit on a single GPU (e.g., 7B in INT8 = 7GB), no parallelism is 
 
 **Tensor Parallelism (TP)**: split each individual weight matrix across $N$ GPUs along one dimension. For an attention layer with weight matrix $W \in \mathbb{R}^{d_{\text{model}} \times d_{\text{model}}}$, each GPU holds $W[:,\,j \cdot d/N\,:\,(j+1)\cdot d/N]$. Each GPU computes its shard of the output; an AllReduce synchronizes the partial results into the full output.
 
-Cost of AllReduce: on NVLink within a single 8-GPU H100 node, an AllReduce of a 4MB tensor takes roughly 500μs. For 80 transformer layers, each with 2 AllReduce calls (attention + FFN): $80 \times 2 \times 500\text{μs} = 80\text{ms}$ of communication overhead per token. This is acceptable on NVLink but prohibitive over standard Ethernet.
+Cost of AllReduce: the tensor is one activation vector per token. For a 4K-token prompt that is 4096 × 8192 × 2 B = 67MB. In a ring over the 8 GPUs of an H100 node, each GPU sends $2 \times 7/8$ of it at 450GB/s, which takes about 0.26ms. For 80 transformer layers, each with 2 AllReduce calls (attention + FFN): $80 \times 2 \times 0.26\text{ms} \approx 42\text{ms}$ of communication overhead for the whole prompt. A decode step with 64 requests sends only 1MB per call, less than 1ms per token plus the start-up time of the calls. This is acceptable on NVLink but prohibitive over standard Ethernet.
 
-TP works within a single node where NVLink provides ~600GB/s bidirectional bandwidth. Across nodes (using InfiniBand at 400Gb/s ≈ 50GB/s), the AllReduce latency would add seconds per token — unusable.
+TP works within a single node where NVLink provides ~900GB/s bidirectional bandwidth (450GB/s each way). Across nodes (using InfiniBand at 400Gb/s ≈ 50GB/s), the same prompt would spend about 375ms in AllReduce — most of the 500ms TTFT budget.
 
 **Pipeline Parallelism (PP)**: split transformer layers across nodes rather than splitting each layer. Node 1 runs layers 1–20, node 2 runs layers 21–40, node 3 runs 41–60, node 4 runs 61–80. Each node passes its output activations (not weights) to the next node via InfiniBand. Activation tensors are much smaller than weight matrices — passing a batch's activations (e.g., batch=32, seq=4096, d_model=8192 in FP16 = 2GB) takes ~40ms at 50GB/s, which is still significant.
 
 PP introduces the **pipeline bubble**: during prefill of the first micro-batch, nodes 2–4 are idle waiting for node 1. Micro-batch pipelining mitigates this by splitting the batch into smaller micro-batches that flow through the pipeline with overlap, but cannot eliminate it entirely. The bubble fraction is $(P-1) / (P-1 + M)$ where $P$ is pipeline stages and $M$ is micro-batches.
 
 **Typical configuration for 70B production deployment**:
-- 2 nodes × 8× H100 80GB
+- 2 nodes × 8× H100 80GB, each node with its own full copy of the model, behind the load balancer
 - TP=8 within each node (NVLink): each GPU holds 140GB/8 = 17.5GB of weights
-- PP=2 across nodes (InfiniBand): node 1 runs first 40 layers, node 2 runs last 40 layers
+- No PP: the model fits in one node
 
-This fits the model in 16× H100 80GB with ~62GB remaining per GPU for KV cache and activations.
+This leaves ~62GB per GPU for KV cache and activations. PP is for models that do not fit in one node: a 405B model in FP16 (810GB) runs with TP=8 and PP=2 across 2 nodes (InfiniBand), about 51GB of weights per GPU.
 
-**Expert Parallelism (EP)** for Mixture-of-Experts models (GPT-4, Mixtral, Grok): each expert is placed on a different GPU. Token routing selects 2 experts per token; activation transfer happens only for the selected experts. This is more complex to implement but dramatically more parameter-efficient: a 8×7B MoE model uses 47B active parameters per token despite having 47B total parameters.
+**Expert Parallelism (EP)** for Mixture-of-Experts models (GPT-4, Mixtral, Grok): each expert is placed on a different GPU. Token routing selects 2 experts per token; activation transfer happens only for the selected experts. This is more complex to implement but dramatically more parameter-efficient: Mixtral 8×7B uses only 12.9B active parameters per token despite having 46.7B total parameters.
 
 ## Implementation: ContinuousBatchingScheduler
 
@@ -383,7 +391,12 @@ class InferenceRequest:
     max_new_tokens: int
     generated: List[int] = field(default_factory=list)
     cancelled: bool = False
+    swapped: bool = False
     arrival_time: float = field(default_factory=time.monotonic)
+
+    @property
+    def next_length(self) -> int:
+        return len(self.tokens) + len(self.generated) + 1
 
     @property
     def is_finished(self) -> bool:
@@ -400,10 +413,14 @@ class ContinuousBatchingScheduler:
         self.waiting: deque[InferenceRequest] = deque()
 
     def add_request(self, request: InferenceRequest):
+        # Longer than the whole cache: it would wait for ever and block the queue behind it
+        if len(request.tokens) + request.max_new_tokens > 16 * self.kv.total_blocks:
+            raise ValueError("prompt + max_tokens do not fit")  # the API answers 400
         self.waiting.append(request)
 
     def step(self) -> List[InferenceRequest]:
-        self._evict_finished()
+        self._evict_finished()   # requests cancelled since the last step
+        self._grow_running()
         self._schedule_waiting()
         if not self.running:
             return []
@@ -412,35 +429,47 @@ class ContinuousBatchingScheduler:
             [req.tokens + req.generated for req in self.running]
         )
 
-        finished = []
         for req, token in zip(self.running, next_tokens):
             req.generated.append(token)
-            if req.is_finished:
-                self.kv.free_blocks(req.request_id)
-                finished.append(req)
-        self.running = [r for r in self.running if not r.is_finished]
+        return self._evict_finished()
+
+    def _evict_finished(self) -> List[InferenceRequest]:
+        finished = [r for r in self.running if r.is_finished]
+        for req in finished:
+            self.kv.free_blocks(req.request_id)
+            self.running.remove(req)
         return finished
 
-    def _evict_finished(self):
-        self.running = [r for r in self.running if not r.is_finished]
+    def _grow_running(self):
+        # allocate(id, n) adds blocks until the request has room for n tokens
+        for req in list(self.running):
+            while req in self.running:
+                if self.kv.can_allocate(req.request_id, req.next_length):
+                    self.kv.allocate(req.request_id, req.next_length)
+                    break
+                self._preempt(self.running[-1])  # memory is full: the newest steps out
 
     def _schedule_waiting(self):
         while self.waiting and len(self.running) < self.max_batch:
             req = self.waiting[0]
-            if self.kv.can_allocate(req.request_id, len(req.tokens)):
-                self.waiting.popleft()
-                self.kv.allocate(req.request_id, len(req.tokens))
-                self.running.append(req)
-            else:
-                self._preempt_if_needed()
-                break
+            if req.cancelled:
+                self.kv.free_blocks(self.waiting.popleft().request_id)
+                continue
+            reserve = 16 * len(self.running)  # one more block for each running request
+            if not self.kv.can_allocate(req.request_id, req.next_length + reserve):
+                break  # it waits; nobody is preempted to let it in
+            self.waiting.popleft()
+            if req.swapped:
+                self.kv.swap_to_gpu(req.request_id)
+                req.swapped = False
+            self.kv.allocate(req.request_id, req.next_length)
+            self.running.append(req)
 
-    def _preempt_if_needed(self):
-        if self.running:
-            victim = min(self.running, key=lambda r: len(r.generated))
-            self.kv.swap_to_cpu(victim.request_id)
-            self.waiting.appendleft(victim)
-            self.running.remove(victim)
+    def _preempt(self, victim: InferenceRequest):
+        self.kv.swap_to_cpu(victim.request_id)
+        victim.swapped = True
+        self.running.remove(victim)
+        self.waiting.appendleft(victim)
 ```
 
 ## Implementation: TokenStreamingHandler
@@ -448,47 +477,76 @@ class ContinuousBatchingScheduler:
 ```python
 import asyncio
 import json
-from typing import AsyncIterator
+from dataclasses import dataclass, field
+from typing import AsyncIterator, List
+
+@dataclass
+class Stream:
+    request: InferenceRequest
+    queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=200))
+    tokens: List[int] = field(default_factory=list)
+    sent: int = 0  # characters already sent
 
 class TokenStreamingHandler:
     def __init__(self, scheduler: ContinuousBatchingScheduler):
         self.scheduler = scheduler
-        self._queues: dict[str, asyncio.Queue] = {}
+        self._streams: dict[str, Stream] = {}
 
-    def register(self, request_id: str) -> asyncio.Queue:
-        q: asyncio.Queue = asyncio.Queue(maxsize=200)
-        self._queues[request_id] = q
-        return q
+    def start(self, request: InferenceRequest):
+        self.scheduler.add_request(request)  # raises if the request can never fit
+        self._streams[request.request_id] = Stream(request)
+
+    async def run(self, tokenizer):  # the generation loop, one per server
+        while True:
+            finished = await asyncio.to_thread(self.scheduler.step)
+            for req in self.scheduler.running + finished:
+                self.on_token(req.request_id, req.generated[-1], tokenizer)
+            for req in finished:
+                self.on_finish(req.request_id, "stop" if req.generated[-1] == EOS_TOKEN_ID else "length")
+            if not self.scheduler.running:
+                await asyncio.sleep(0.005)  # nothing to do
 
     def on_token(self, request_id: str, token: int, tokenizer):
-        q = self._queues.get(request_id)
-        if q is None:
+        s = self._streams.get(request_id)
+        if s is None:
             return
-        text = tokenizer.decode([token], skip_special_tokens=True)
-        q.put_nowait({"token": text, "finish_reason": None})
+        # One character can span several tokens, so decode them together
+        s.tokens.append(token)
+        text = tokenizer.decode(s.tokens, skip_special_tokens=True)
+        if text.endswith("\ufffd"):  # half a character: wait for the next token
+            return
+        self._put(s, {"token": text[s.sent:], "finish_reason": None})
+        s.sent = len(text)
 
     def on_finish(self, request_id: str, finish_reason: str = "stop"):
-        q = self._queues.get(request_id)
-        if q is None:
+        s = self._streams.get(request_id)
+        if s is None:
             return
-        q.put_nowait({"token": "", "finish_reason": finish_reason})
-        q.put_nowait(None)
+        self._put(s, {"token": "", "finish_reason": finish_reason})
+        self._put(s, None)
+
+    def _put(self, s: Stream, chunk):
+        try:
+            s.queue.put_nowait(chunk)
+        except asyncio.QueueFull:  # this client reads too slowly: stop only its request
+            s.request.cancelled = True
 
     async def stream(self, request_id: str) -> AsyncIterator[str]:
-        q = self._queues.get(request_id)
-        if q is None:
+        s = self._streams.get(request_id)
+        if s is None:
             return
         try:
             while True:
-                chunk = await asyncio.wait_for(q.get(), timeout=30.0)
+                chunk = await asyncio.wait_for(s.queue.get(), timeout=30.0)
                 if chunk is None:
-                    yield "data: [DONE]\n\n"
                     break
                 yield f"data: {json.dumps(chunk)}\n\n"
         except asyncio.TimeoutError:
-            yield "data: [DONE]\n\n"
-        finally:
-            self._queues.pop(request_id, None)
+            yield 'data: {"token": "", "finish_reason": "timeout"}\n\n'
+        finally:  # also runs when the client disconnects
+            s.request.cancelled = True
+            self._streams.pop(request_id, None)
+        yield "data: [DONE]\n\n"
 ```
 
 ## Quantization: Trading Precision for Memory and Throughput
@@ -502,7 +560,7 @@ Quantization reduces model weights from FP16 (2 bytes/param) to INT8 (1 byte) or
 | GPTQ INT4 | 35 GB | 35 GB/token | 2–5% perplexity |
 | AWQ INT4 | 35 GB | 35 GB/token | 1–3% perplexity |
 
-INT8 (weights-only quantization, W8A16) is lossless for most benchmarks and halves memory usage, allowing a 70B model to fit on a single 8× H100 node. AWQ (Activation-aware Weight Quantization) and GPTQ are the preferred INT4 methods; they select which weights to quantize carefully to minimize output degradation.
+INT8 (weights-only quantization, W8A16) is lossless for most benchmarks and halves memory usage, allowing a 70B model to fit on two H100s with ~90GB left for KV cache. AWQ (Activation-aware Weight Quantization) and GPTQ are the preferred INT4 methods; both quantize all weights and minimize output degradation, AWQ by scaling the most important channels first, GPTQ by correcting the remaining weights for each rounding error.
 
 Activations and KV cache are typically kept in FP16 (or BF16) even when weights are quantized, because quantization error in activations compounds over the autoregressive generation steps. FP8 is an emerging format (supported on H100) that quantizes both weights and activations to 8-bit floating point with hardware acceleration, providing ~1.5–1.7× throughput over FP16 with minimal quality loss.
 
@@ -526,7 +584,7 @@ Key throughput metrics:
 ```yaml
 alerts:
   - name: HighTTFT
-    expr: histogram_quantile(0.99, llm_ttft_ms) > 500
+    expr: histogram_quantile(0.99, sum by (le) (rate(llm_ttft_ms_bucket[5m]))) > 500
     severity: page
   - name: LowBatchSize
     expr: avg(llm_batch_size) < 4
@@ -544,15 +602,15 @@ alerts:
 | Framework | Continuous Batching | KV Cache Efficiency | Multi-GPU | Throughput | Ease of Use |
 |---|---|---|---|---|---|
 | Naive HuggingFace `generate()` | No (static batching) | Poor (static pre-alloc) | Limited (device_map) | Baseline (1×) | Excellent (pip install) |
-| TensorRT-LLM | Yes (in-flight batching) | Good (paged) | Excellent (TP + PP) | 3–4× baseline | Hard (C++, TensorRT build) |
-| vLLM (PagedAttention) | Yes (iteration-level) | Excellent (PagedAttention) | Good (TP within node) | 2–4× baseline | Good (Python, pip install) |
-| SGLang | Yes (RadixAttention) | Excellent (prefix caching) | Good (TP within node) | 3–5× baseline (with prefix reuse) | Good (Python, active OSS) |
+| TensorRT-LLM | Yes (in-flight batching) | Good (paged) | Excellent (TP + PP) | Varies by model; benchmark your own | Hard (C++, TensorRT build) |
+| vLLM (PagedAttention) | Yes (iteration-level) | Excellent (PagedAttention) | Good (TP within node) | 14–24× baseline (its authors' test) | Good (Python, pip install) |
+| SGLang | Yes (iteration-level) | Excellent (RadixAttention prefix caching) | Good (TP within node) | Up to 6.4× other optimized systems with prefix reuse (its authors' test) | Good (Python, active OSS) |
 
 </TradeoffTable>
 
 <Pitfall title="Pre-allocating KV cache for max_sequence_length for every request">
 
-Static pre-allocation of `max_context × kv_size_per_token × num_layers` contiguous GPU memory per request is not a suboptimal choice — it is a non-starter for modern long-context models. For a model with 128K context window, each request slot consumes approximately 327GB of KV cache memory. On a 2-node 16× H100 cluster with 1.28TB aggregate HBM, you can serve exactly three concurrent requests after accounting for model weights. That is zero throughput for any practical traffic load.
+Static pre-allocation of `max_context × kv_size_per_token_per_layer × num_layers` contiguous GPU memory per request is not a suboptimal choice — it is a non-starter for modern long-context models. For the 70B model above with a 128K context window, each request slot consumes approximately 327GB of KV cache memory. On a 2-node 16× H100 cluster with 1.28TB aggregate HBM, you can serve exactly three concurrent requests after accounting for model weights. That is zero throughput for any practical traffic load.
 
 The common mistake in system design interviews is treating this as an engineering tradeoff ("we waste some memory"). It is not a tradeoff; it makes the system unable to serve concurrent users at all. PagedAttention is not an optional optimization you add after launch. It is the prerequisite for any long-context LLM serving system. The interview answer must include PagedAttention as a foundational component, not an afterthought, and must explain why: on-demand block allocation means you only consume memory for tokens that have actually been generated, not for the theoretical maximum a request could generate.
 
@@ -574,9 +632,9 @@ Several approaches can be layered:
 
 **API-level enforcement**: enforce a context limit at the gateway (e.g., 32K tokens) with an error returned to the caller before any GPU work is done. This is the right answer for most production systems — long contexts are expensive and you charge accordingly for higher limits.
 
-**Chunked prefill**: process the 100K-token prompt in sequential 4K-token chunks, building the KV cache incrementally. Each chunk's attention only attends to the previously computed KV blocks. This transforms a 256GB single-step allocation into 25 sequential 10GB steps. Chunked prefill is implemented in SGLang and recent vLLM versions. The tradeoff: TTFT increases proportionally with the number of chunks, since prefill now takes 25 forward passes instead of 1.
+**Chunked prefill**: process the 100K-token prompt in sequential 4K-token chunks, building the KV cache incrementally. Each chunk's attention only attends to the previously computed KV blocks. This does not make the cache smaller: after 25 steps of 10GB it holds the same 256GB, which still has to fit in the ~500GB that a server of 8× H100s has left after the weights. What it saves is the working memory of one huge forward pass. It also lets decode steps run between the chunks, so other users' streams do not stall. Chunked prefill is implemented in SGLang and recent vLLM versions. The tradeoff: the TTFT of the long prompt increases somewhat, since its chunks share the GPU with other requests.
 
-**KV cache offloading**: use PagedAttention's preemption mechanism proactively — compute KV blocks and immediately swap completed blocks to CPU RAM or NVMe, reading them back during the decode phase as needed. This works for read-heavy decode patterns (long prompt, short output) but adds significant latency from PCIe transfers (16GB/s on PCIe 4.0 vs 3.35TB/s HBM).
+**KV cache offloading**: use PagedAttention's preemption mechanism proactively — swap the KV blocks of a paused request (a chat that waits for its next turn) to CPU RAM or NVMe, and read them back before it continues. This does not help a request that is generating. Every new token attends to the whole context, and reading 256GB over PCIe 5.0 (64GB/s vs 3.35TB/s HBM) would take 4 seconds per token.
 
 **Architecture-level solution**: for genuinely long-context workloads (>128K tokens), consider Mamba or other SSM-based architectures whose memory usage is $O(1)$ per token rather than $O(L)$, or Ring Attention for transformer models that distributes KV cache across a ring of GPUs. These require model-level decisions made before deployment, not runtime hacks.
 
@@ -588,11 +646,11 @@ A naive implementation adds a safety classifier to the critical path: generate a
 
 The correct approach is asynchronous windowed classification with a short token buffer:
 
-Run a lightweight safety classifier (a fine-tuned BERT or DistilBERT model — not another LLM) on a sliding window of every 50 generated tokens. This classifier runs on a separate CPU or small GPU instance, asynchronously from the generation loop. The generation server maintains a 50-token buffer: it streams tokens to the client only after the classifier has cleared the preceding window.
+Run a lightweight safety classifier (a fine-tuned BERT or DistilBERT model — not another LLM) on a sliding window of the last 50 generated tokens, every 5 tokens. This classifier runs on a separate CPU or small GPU instance, asynchronously from the generation loop. The generation server maintains a small buffer: it streams each group of 5 tokens to the client only after the classifier has cleared the window that ends with it.
 
-Effective latency impact: 50 tokens × 50ms/token = 2.5 seconds of buffer before the first token reaches the client. However, because generation itself takes 2.5 seconds to produce 50 tokens, the classifier runs in parallel with generation — the real added latency is only the classification time for the first window (typically 20–50ms for a BERT-class model on a single GPU).
+Effective latency impact: the first token waits for the next 4 (4 × 50ms = 200ms) and for the classification (typically 20–50ms for a BERT-class model on a single GPU). The first text therefore arrives about 250ms later, and queueing and prefill must fit in the other half of the 500ms TTFT target. Waiting for 50 tokens before the first check would add 2.5 seconds. After the start, the classifier runs in parallel with generation — the client stays about 250ms behind, but the answer does not get slower.
 
-If the classifier flags unsafe content in any window: halt generation, discard the buffered tokens, and send a refusal message. The client never receives the unsafe content because it was buffered, not streamed.
+If the classifier flags unsafe content in any window: halt generation, discard the buffered tokens, and send a refusal message. The client never receives the tokens that raised the flag because they were buffered, not streamed.
 
 Key implementation detail: the classifier must run on token strings, not token IDs, because safety is a semantic property. Use the model's tokenizer to decode each window to text before classification. Run 2-3 classifier instances in parallel with a load balancer to avoid becoming a bottleneck at high concurrency.
 
@@ -600,7 +658,7 @@ Key implementation detail: the classifier must run on token strings, not token I
 
 <Curveball title="How do you deploy a new fine-tuned model version without downtime?">
 
-Model weight updates are the most operationally complex event in LLM infrastructure. Loading a 70B FP16 model from object storage to GPU HBM takes 10–30 minutes at typical NVMe→PCIe bandwidth. You cannot take the serving fleet offline for 30 minutes to update weights.
+Model weight updates are the most operationally complex event in LLM infrastructure. Loading a 70B FP16 model (140GB) from object storage to GPU HBM takes 10–30 minutes at 80–230MB/s. From local NVMe at 7GB/s it takes about 20 seconds. You cannot take the serving fleet offline for 30 minutes to update weights.
 
 **Blue-green deployment at the fleet level**:
 
@@ -608,7 +666,7 @@ Maintain two fleets: the **blue fleet** (current production, serving 100% of tra
 
 Once green's health checks pass (TTFT p99 < 500ms, ITL p99 < 50ms on synthetic traffic), begin canary traffic shifting: route 1% → 5% → 25% → 100% of requests to green, with 5-minute observation windows between each step. The load balancer manages the split via weighted routing.
 
-**Cost challenge**: during the weight-loading phase, the green fleet is consuming GPU resources without serving users. For a 16× H100 fleet ($50K/month per node), the 30-minute load phase costs approximately $50K × (30/720) ≈ $2K per deployment. Mitigate with spot/preemptible instances for the green fleet during loading (using the full on-demand fleet only after promotion). For weekly deployments, this is acceptable; for daily, it requires either faster weight loading (pre-stage to local NVMe on each node) or in-place weight update without full fleet replacement.
+**Cost challenge**: during the weight-loading phase, the green fleet is consuming GPU resources without serving users. For a 16× H100 fleet (2 nodes at \$50K/month each), the 30-minute load phase costs approximately 2 × \$50K × (0.5h / 720h) ≈ \$70 per deployment. That is acceptable even for daily deployments. The hard part is to have 16 more H100s free for the whole rollout. Mitigate with spot/preemptible instances for the green fleet during loading (using the full on-demand fleet only after promotion), or with an in-place weight update, node by node, from weights pre-staged to local NVMe.
 
 **Rollback**: if the canary step at 25% shows regression (TTFT increases 20%, error rate rises), immediately shift 100% back to blue. Green fleet is terminated. Total user-facing impact: a small fraction of requests at the 25% canary step experience degraded quality, all others are unaffected.
 
@@ -618,7 +676,7 @@ Once green's health checks pass (TTFT p99 < 500ms, ITL p99 < 50ms on synthetic t
 
 ## Further Reading
 
-The theoretical foundation for this system design comes from a handful of papers and resources worth reading in depth. The vLLM paper by Kwon et al. (2023), "Efficient Memory Management for Large Language Model Serving with PagedAttention," is the single most important paper for this design — it introduces the block-table abstraction and preemption mechanism and includes rigorous measurements of memory waste in static allocation. The Anyscale blog post "How continuous batching enables 23x throughput in LLM inference while reducing p50 latency" (Aminabadi et al.) provides the clearest explanation of the iteration-level scheduling model with concrete throughput numbers.
+The theoretical foundation for this system design comes from a handful of papers and resources worth reading in depth. The vLLM paper by Kwon et al. (2023), "Efficient Memory Management for Large Language Model Serving with PagedAttention," is the single most important paper for this design — it introduces the block-table abstraction and preemption mechanism and includes rigorous measurements of memory waste in static allocation. The Anyscale blog post "How continuous batching enables 23x throughput in LLM inference while reducing p50 latency" (Daniel et al.) provides the clearest explanation of the iteration-level scheduling model with concrete throughput numbers.
 
 For multi-GPU parallelism, the Megatron-LM paper (Narayanan et al., 2021) remains the definitive reference for tensor and pipeline parallelism combinations, including the analysis of pipeline bubbles. NVIDIA's TensorRT-LLM documentation covers the practical engineering details of fused attention kernels (FlashAttention-2 integration), CUDA graph capture for reduced kernel launch overhead, and FP8 quantization with H100 hardware acceleration.
 

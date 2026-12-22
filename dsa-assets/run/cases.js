@@ -159,7 +159,7 @@ export const CASES = {
   437: { sig: 'int pathSum(TreeNode root, int targetSum)', a: [[10, 5, -3, 3, 2, null, 11], 8], x: 2 },
   124: { sig: 'int maxPathSum(TreeNode root)', a: [[-10, 9, 20, null, null, 15, 7]], x: 42 },
   297: { sig: 'TreeNode codec(TreeNode tree)', a: [[1, 2, 3, null, null, 4, 5]], main: 'return deserialize(serialize(tree));', x: [1, 2, 3, null, null, 4, 5] },
-  116: { sig: 'Node connect(Node root)', a: [{ tree: [1, 2, 3, 4, 5, 6, 7] }], x: [1, 2, 3, 4, 5, 6, 7] },
+  116: { sig: 'Node connect(Node root)', a: [{ tree: [1, 2, 3, 4, 5, 6, 7] }], x: [1, 2, 3, 4, 5, 6, 7], levels: [[1], [2, 3], [4, 5, 6, 7]] },
   /* Tries */
   208: { sig: 'boolean trie()', a: [], main: 'insert("car"); insert("cat"); insert("dog"); search("ca"); return startsWith("do");', x: true },
   211: { sig: 'boolean wordDictionary()', a: [], main: 'addWord("bad"); addWord("dad"); addWord("mad"); return search(".ad");', x: true },

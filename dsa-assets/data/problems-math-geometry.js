@@ -12,8 +12,9 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Transpose (swap matrix[i][j] with matrix[j][i] for i < j), then reverse each row.",
     "coreIdeaHinglish": "Pehle matrix ko transpose karo — rows ko columns banao (sirf upper triangle swap karo). Phir har row ko reverse karo. Done — 90 degree clockwise rotation ho gayi.",
     "approach": [
-      "Transpose: for i in range(n): for j in range(i+1, n): swap matrix[i][j] and matrix[j][i]",
-      "Reverse each row: for row in matrix: row.reverse()"
+      "Go over the cells above the diagonal: j starts at i + 1",
+      "Transpose: swap matrix[i][j] and matrix[j][i], with t holding one of them",
+      "Reverse each row: swap row[l] and row[r], l++, r--, while l < r"
     ],
     "time": "O(n²)",
     "space": "O(1)",
@@ -76,15 +77,15 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Use first row and first column as zero-markers. Scan the interior, mark; then apply markers; handle first row/col separately.",
     "coreIdeaHinglish": "First row aur first column ko markers ki jagah use karo — unka khud ka state pehle note karo. Interior scan karo, markers set karo. Markers se rows/cols zero karo. Last mein first row/col ko fix karo.",
     "approach": [
-      "Note row0 = any zero in row 0, col0 = any zero in col 0",
-      "Scan interior [1:][1:]: if zero, set matrix[r][0] = matrix[0][c] = 0",
-      "Zero interior rows using col-0 markers; zero interior cols using row-0 markers",
-      "Apply row0 and col0 flags to first row and first column"
+      "r0 = is there a zero in row 0, c0 = is there a zero in column 0",
+      "Scan the cells from row 1 and column 1 on: if one is 0, set matrix[r][0] = 0 and matrix[0][c] = 0",
+      "Zero every row marked in column 0, then every column marked in row 0 (both from index 1)",
+      "Last: if r0, zero row 0; if c0, zero column 0"
     ],
     "time": "O(m·n)",
     "space": "O(1)",
     "pitfalls": [
-      "Record row0/col0 BEFORE overwriting them as markers (they serve dual duty)",
+      "Set r0 and c0 BEFORE the first row and column are used as markers (they serve dual duty)",
       "Process interior first, then apply markers (not simultaneously — avoids cascading zeros)",
       "Handle first row and first column as separate final steps"
     ],
@@ -107,9 +108,9 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Compute digit-square sum with slow/fast pointers. If we hit 1, happy. If slow meets fast in a cycle, not happy.",
     "coreIdeaHinglish": "Digit-square sum nikalo slow aur fast pointer se. Fast pointer do steps, slow ek step. Agar 1 pe pahuncho — happy. Slow aur fast mile bina 1 ke — cycle hai, not happy.",
     "approach": [
-      "def sq(n): return sum(int(d)**2 for d in str(n))",
+      "sq(n): add up d * d for every digit; d = n % 10 is the last digit, n /= 10 drops it",
       "slow = n, fast = sq(n)",
-      "While fast != 1 and slow != fast: slow = sq(slow); fast = sq(sq(fast))",
+      "While fast != 1 and slow != fast: slow = sq(slow), fast = sq(sq(fast))",
       "Return fast == 1"
     ],
     "time": "O(log n)",
@@ -117,7 +118,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "pitfalls": [
       "Without cycle detection, non-happy numbers loop forever",
       "Floyd's two-pointer works; alternatively a seen-set is simpler but O(k) space",
-      "Digit extraction: sum(int(d)**2 for d in str(n)) is clean and readable"
+      "Take the digit with n % 10 first, then n /= 10: the other way round loses the last digit"
     ],
     "code": "int sq(int n){ int s=0; while(n>0){ int d=n%10; s+=d*d; n/=10; } return s; }\nint slow=n, fast=sq(n);\nwhile(fast!=1&&slow!=fast){ slow=sq(slow); fast=sq(sq(fast)); }\nreturn fast==1;",
     "variants": [
@@ -139,17 +140,17 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Binary exponentiation: if n even, square x and halve n; if n odd, pull out one x and subtract 1. Handle negative n by inverting x.",
     "coreIdeaHinglish": "n ko adha karte jao. n even ho toh x ko square karo, n ko half karo. n odd ho toh ek x multiply karo aur n ko even banao. Negative n ke liye 1/x se karo aur n ko positive karo.",
     "approach": [
-      "If n < 0: return myPow(1/x, -n)",
+      "If n < 0: x = 1 / x, n = -n, and go on in the same call",
       "If n == 0: return 1",
-      "If n % 2 == 0: return myPow(x*x, n//2)",
-      "Return x * myPow(x, n-1)"
+      "If n % 2 == 0: return myPow(x * x, n / 2)",
+      "Otherwise return x * myPow(x, n - 1)"
     ],
     "time": "O(log n)",
     "space": "O(log n)",
     "pitfalls": [
       "Handle negative n first (x^-n = 1/x^n)",
-      "n odd: multiply by x then recurse with n-1 (cleanest), or use n//2 with x * myPow(x*x, n//2)",
-      "Python has no 32-bit overflow issues; other languages need long"
+      "n odd: multiply by x and recurse with n - 1; x * myPow(x * x, n / 2) works too",
+      "n is a long on purpose: as an int, -n overflows for Integer.MIN_VALUE and stays negative"
     ],
     "code": "double myPow(double x, long n){\n    if(n<0){ x=1/x; n=-n; }\n    if(n==0) return 1;\n    if(n%2==0) return myPow(x*x,n/2);\n    return x*myPow(x,n-1);\n}",
     "variants": [
@@ -171,16 +172,18 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "coreIdea": "Simulate grade-school: digit num1[i] × num2[j] contributes to result positions i+j and i+j+1. Sum contributions, propagate carries, strip leading zeros.",
     "coreIdeaHinglish": "Grade-school multiplication simulate karo. num1[i] aur num2[j] ka product result ke i+j+1 position pe jaata hai, carry i+j pe jaati hai. Sab positions fill karo, phir leading zeros strip karo.",
     "approach": [
-      "res = [0] * (len(num1) + len(num2))",
-      "For i reverse(num1), j reverse(num2): mul = d1*d2; p1=i+j, p2=i+j+1; s=mul+res[p2]; res[p2]=s%10; res[p1]+=s//10",
-      "Return ''.join(map(str, res)).lstrip('0') or '0'"
+      "res = new int[m + n], m and n are the two lengths",
+      "i from m - 1 down to 0, j from n - 1 down to 0: mul = digit i of num1 * digit j of num2",
+      "p1 = i + j, p2 = i + j + 1, sum = mul + res[p2]",
+      "res[p2] = sum % 10, res[p1] += sum / 10 (the carry)",
+      "Append the digits to sb without the zeros in front; if sb stays empty, return \"0\""
     ],
     "time": "O(m·n)",
     "space": "O(m+n)",
     "pitfalls": [
-      "Index: i-th digit from end of num1 × j-th digit from end of num2 → position i+j+1 (not i+j)",
-      "Strip leading zeros with lstrip('0'), but guard against empty string with or '0'",
-      "Iterate in reverse so index 0 = rightmost digit"
+      "Index: num1.charAt(i) × num2.charAt(j), both counted from the left, goes to position i+j+1; its carry goes to i+j",
+      "Skip a zero only while sb is still empty (104 keeps its 0), and return \"0\" when nothing is left",
+      "Go from the last digit to the first, so each carry lands on a position that is still to be worked on"
     ],
     "code": "int m=num1.length(),n=num2.length();\nint[] res=new int[m+n];\nfor(int i=m-1;i>=0;i--) for(int j=n-1;j>=0;j--){\n    int mul=(num1.charAt(i)-'0')*(num2.charAt(j)-'0');\n    int p1=i+j,p2=i+j+1, sum=mul+res[p2];\n    res[p2]=sum%10; res[p1]+=sum/10;\n}\nStringBuilder sb=new StringBuilder();\nfor(int d:res) if(!(sb.length()==0&&d==0)) sb.append(d);\nreturn sb.length()==0?\"0\":sb.toString();",
     "variants": [
@@ -199,19 +202,20 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "carry propagation",
       "all-9 edge case"
     ],
-    "coreIdea": "Traverse from right. If digit < 9, increment and return early. If 9, set to 0 and continue left. If all digits were 9, prepend 1.",
-    "coreIdeaHinglish": "Right se left iterate karo. Agar digit 9 se chhota hai, seedha +1 karo aur return karo. Agar 9 hai, 0 karo aur carry aage le jao. Sab 9 the? [1] + digits prepend karo.",
+    "coreIdea": "Traverse from right. If digit < 9, increment and return early. If 9, set to 0 and continue left. If all digits were 9, return a new array, one longer, with 1 in front.",
+    "coreIdeaHinglish": "Right se left iterate karo. Agar digit 9 se chhota hai, seedha +1 karo aur return karo. Agar 9 hai, 0 karo aur carry aage le jao. Sab 9 the? Ek jagah lambi nayi array banao aur sabse aage 1 rakho.",
     "approach": [
-      "For i in range(len(digits)-1, -1, -1): if digits[i] < 9: digits[i]++; return digits",
-      "digits[i] = 0 (carry continues)",
-      "Return [1] + digits (all nines case)"
+      "Go from the last digit to the first",
+      "If digits[i] < 9: digits[i]++ and return digits",
+      "Otherwise digits[i] = 0 (the carry goes on to the left)",
+      "After the loop all digits were 9: return a new int[digits.length + 1] with res[0] = 1"
     ],
     "time": "O(n)",
-    "space": "O(1)",
+    "space": "O(n) if every digit is 9 (a new array), O(1) otherwise",
     "pitfalls": [
       "Return inside the loop as soon as carry stops — don't keep going",
-      "All-9 case: array becomes all zeros, prepend 1",
-      "The [1] + digits at the end only runs when ALL digits were 9"
+      "All-9 case: digits is all zeros and one place too short, so the answer needs a longer array",
+      "The new array is only reached when ALL digits were 9: a new int[] is all zeros, so only res[0] = 1 has to be set"
     ],
     "code": "for(int i=digits.length-1;i>=0;i--){\n    if(digits[i]<9){ digits[i]++; return digits; }\n    digits[i]=0;\n}\nint[] res=new int[digits.length+1]; res[0]=1;\nreturn res;",
     "variants": [
@@ -229,17 +233,18 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "count axis-aligned squares from a point set",
       "online add/count operations on points"
     ],
-    "coreIdea": "For query (px, py): iterate all points sharing py as a potential diagonal corner. For each (x, py) where x ≠ px, the two missing corners are (px, py±side) and (x, py±side). Multiply their counts.",
-    "coreIdeaHinglish": "Query (px, py) ke liye: same y wale saare points ko diagonal corner maano. Har aise (x, py) ke liye side = |x - px|. Baaki do corners (px, py±side) aur (x, py±side) count karo aur multiply karo.",
+    "coreIdea": "For query (px, py): each point (x, py) in the same row, x ≠ px, is the corner next to it and gives side = |x - px|. The two missing corners are (px, py±side) and (x, py±side). Multiply their counts.",
+    "coreIdeaHinglish": "Query (px, py) ke liye: same y wale har point (x, py) ko side ka doosra corner maano (x ≠ px). Side = |x - px|. Baaki do corners (px, py±side) aur (x, py±side) ke counts nikalo aur multiply karo.",
     "approach": [
-      "cnt = Counter of (x,y) tuples; pts_by_y = {y: list of x values}",
-      "add(x, y): cnt[(x,y)]++; pts_by_y[y].append(x)",
-      "count(px, py): for x in pts_by_y[py] (x != px): side = abs(x-px); for y in [py+side, py-side]: ans += cnt[(x,py)] * cnt[(px,y)] * cnt[(x,y)]"
+      "Pack each point into one long key: x in the upper 32 bits, y in the lower 32",
+      "add(x, y): raise the count of (x, y) in counter, and add x to the list of row y in pby",
+      "count(px, py): go over each x in row py, skip x == px; side = Math.abs(x - px)",
+      "For dy = side and dy = -side: ans += count of (px, py + dy) * count of (x, py + dy)"
     ],
     "time": "O(n) per query",
     "space": "O(n)",
     "pitfalls": [
-      "Skip diagonal corner where x == px (degenerate — not a square)",
+      "Skip points with x == px: the side would be 0, which is not a square",
       "Check both above and below the query row (py+side and py-side)",
       "Points can repeat: the row list holds a point once for every time it was added, so multiply only the counts of the other two corners"
     ],

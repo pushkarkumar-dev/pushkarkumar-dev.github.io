@@ -8,7 +8,7 @@ tags: ["HNSW", "IVF", "ANN", "embedding", "similarity-search", "RAG", "faiss"]
 companyFlavors: ["Pinecone", "Weaviate", "Qdrant", "Chroma", "pgvector"]
 relatedQuestions: ["recommendation-engine", "ml-inference-pipeline", "search-engine"]
 publishedAt: "2025-01-07"
-updatedAt: "2025-01-07"
+updatedAt: "2026-12-22"
 summary: "Build a distributed approximate nearest neighbor search system over dense embedding vectors using HNSW indexing, support CRUD operations with immediate consistency, and scale to billions of vectors with sub-10ms query latency."
 ---
 
@@ -88,32 +88,32 @@ For this design: 1 billion vectors at 768 dimensions, 10K QPS, p99 < 10ms, Recal
 
 $$\text{raw storage} = 1\text{B vectors} \times 768\text{ dims} \times 4\text{ B (float32)} = 3\text{ TB}$$
 
-**HNSW index overhead** — the graph edges roughly double the storage requirement. Each node stores $M = 16$ edge pointers per layer on layer 0 and $M/2$ pointers on upper layers. Empirically HNSW adds ~1.5× overhead over raw vectors:
+**HNSW index overhead** — each node stores up to $2M = 32$ edge pointers on layer 0 and $M = 16$ on each upper layer it reaches. Few nodes reach the upper layers, so layer 0 decides:
 
-$$\text{HNSW total} \approx 3\text{ TB} \times 1.5 = 4.5\text{ TB}$$
+$$\text{memory per vector (HNSW)} \approx D \times 4\text{B} + 2M \times 4\text{B} = 768 \times 4 + 32 \times 4 = 3.2\text{ KB}$$
 
-**Memory per vector in HNSW:**
+where $D$ is the embedding dimension and $M$ is the HNSW graph connectivity parameter (default 16). At 768 dimensions the edges add only about 4%:
 
-$$\text{memory per vector (HNSW)} = D \times 4\text{B} + M \times 4\text{B} \approx 768 \times 4 + 16 \times 4 = 3.1\text{ KB}$$
-
-where $D$ is the embedding dimension and $M$ is the HNSW graph connectivity parameter (default 16).
+$$\text{HNSW total} \approx 1\text{B} \times 3.2\text{ KB} = 3.2\text{ TB}$$
 
 **With int8 scalar quantization** — compress each float32 (4 bytes) to int8 (1 byte) with a per-dimension calibration table:
 
 $$\text{quantized vector} = 768\text{ B per vector} \Rightarrow 768\text{ GB raw}$$
-$$\text{with HNSW overhead} \approx 768\text{ GB} \times 1.5 = 1.15\text{ TB total}$$
+$$\text{with HNSW edges} = 1\text{B} \times (768 + 128)\text{ B} = 896\text{ GB} \approx 0.9\text{ TB total}$$
 
-At 1.15 TB total index size and 80 GB RAM per server (high-memory EC2 r6i.2xlarge): $\lceil 1150 / 80 \rceil = 15$ servers to hold the full index in RAM.
+At 0.9 TB total index size and 64 GB RAM per server (high-memory EC2 r6i.2xlarge): $896 / 64 = 14$ servers would hold the index with no room to spare. Use 20 shards, one per server: each holds about 45 GB, which leaves room for metadata, soft-deleted vectors and the system.
 
 **Query throughput:** HNSW search over 768-dim vectors with $\text{efSearch} = 64$ takes approximately 2ms per query on a single modern CPU core (from Faiss benchmarks). This gives:
 
 $$\text{QPS per core} = \frac{1000\text{ ms}}{2\text{ ms}} = 500\text{ QPS/core}$$
 
-$$\text{cores for }10\text{K QPS} = \frac{10{,}000}{500} = 20\text{ cores} \Rightarrow 5\text{ query servers} \times 4\text{ dedicated search cores}$$
+Every query runs on all 20 shards, so the cluster does 20 searches per query:
 
-**Index build time** for 1B vectors — HNSW insertion is $O(\log N \times M)$ per vector. At $N = 10^9$, $\log_2(N) \approx 30$ steps, and 1 µs per step:
+$$\text{cores for }10\text{K QPS} = \frac{10{,}000 \times 20\text{ shards}}{500} = 400\text{ cores} \Rightarrow 20\text{ search cores per shard, about 7 on each of its 3 nodes}$$
 
-$$\text{build time} = 10^9 \times 30 \times 1\text{ µs} = 30 \times 10^6\text{ s} \div 3600 \approx 8.3\text{ hours (single-threaded)}$$
+**Index build time** for 1B vectors — HNSW insertion is $O(\log N \times M)$ per vector. At $N = 10^9$ that is $\log_2(N) \approx 30$ steps, each comparing up to $M = 16$ neighbors at about 1 µs apiece:
+
+$$\text{build time} = 10^9 \times 30 \times 16 \times 1\text{ µs} = 480{,}000\text{ s} \approx 133\text{ hours on one thread} \approx 8.3\text{ hours on 16 cores}$$
 
 In practice, use Faiss IVF-PQ for offline batch builds (parallelizes across CPUs) and reserve HNSW for online incremental updates.
 
@@ -209,7 +209,7 @@ On-disk layout per shard (binary files, not relational):
   wal.log        — write-ahead log for crash recovery
 ```
 
-The HNSW index file and vectors.bin are memory-mapped. This means the OS page cache backs the index — on a cold start, the kernel pages in the index incrementally as queries arrive rather than loading 80 GB upfront. A warmup job pre-touches the full index on startup to avoid cold-start latency spikes.
+The HNSW index file and vectors.bin are memory-mapped. This means the OS page cache backs the index — on a cold start, the kernel pages in the index incrementally as queries arrive rather than loading ~45 GB upfront. A warmup job pre-touches the full index on startup to avoid cold-start latency spikes.
 
 LMDB (Lightning Memory-Mapped Database) is chosen for metadata because it provides ACID transactions, supports cursor-based range scans (needed for range filter pre-computation), and has zero copy overhead for reads — the data is returned as a pointer into the mmap'd file rather than a buffer copy.
 
@@ -238,8 +238,7 @@ LMDB (Lightning Memory-Mapped Database) is chosen for metadata because it provid
     WriteQueue -->|async| ShardN
 
     Router -->|query path| Coordinator
-    Coordinator -->|metadata pre-filter| MetaStore
-    MetaStore -->|allowed ID set| Coordinator
+    Coordinator <-->|pre-filter, returns the allowed IDs| MetaStore
     Coordinator -->|parallel ANN fan-out| Shard0
     Coordinator -->|parallel ANN fan-out| Shard1
     Coordinator -->|parallel ANN fan-out| ShardN
@@ -262,9 +261,9 @@ LMDB (Lightning Memory-Mapped Database) is chosen for metadata because it provid
 HNSW (Hierarchical Navigable Small World) builds a multi-layer proximity graph where each layer is a progressively coarser navigable small world graph:
 
 **Layer structure:**
-- **Layer 0 (bottom)**: contains all N vectors. Each node is connected to its M nearest neighbors (M is the `M` parameter, typically 16–32). The graph has the small-world property: diameter is O(log N), so you can navigate between any two nodes in O(log N) hops.
-- **Layer 1**: contains a random ~1/e fraction (~37%) of vectors. Same connectivity structure but fewer nodes — enables long-range jumps.
-- **Layer L (top)**: contains ~1/e^L of total vectors. Typically 4–6 layers for 1M vectors, 6–8 layers for 1B vectors.
+- **Layer 0 (bottom)**: contains all N vectors. Each node is connected to up to 2M of its nearest neighbors (M is the `M` parameter, typically 16–32). The graph has the small-world property: diameter is O(log N), so you can navigate between any two nodes in O(log N) hops.
+- **Layer 1**: contains a random 1/M of the vectors (about 6% with M = 16). Same kind of graph with up to M links per node, but far fewer nodes — enables long-range jumps.
+- **Layer L (top)**: contains ~1/M^L of total vectors. Typically 4–6 layers for 1M vectors, 6–8 layers for 1B vectors.
 
 **Query algorithm:**
 1. Enter the graph at the single entry point node on the top layer.
@@ -277,7 +276,7 @@ The beam search on layer 0 is where recall is won or lost. A larger `efSearch` e
 
 **Key parameters and their trade-offs:**
 
-- `M` (graph connectivity, default 16): higher M means more edges per node → better recall (more paths to explore), more memory (M × 4 bytes per node per layer), slower build (more edges to insert). For 768-dim text embeddings, M=16 is a good default; for very high-recall requirements, try M=32.
+- `M` (graph connectivity, default 16): higher M means more edges per node → better recall (more paths to explore), more memory (2M × 4 bytes per node on layer 0, M × 4 on each layer above), slower build (more edges to insert). For 768-dim text embeddings, M=16 is a good default; for very high-recall requirements, try M=32.
 - `efConstruction` (beam width during index build, default 200): higher → better index quality (edges connect to truly nearest neighbors) → slower build. Does not affect query performance directly, only index quality.
 - `efSearch` (beam width during query, default 64): the primary runtime lever. At efSearch=64, a 768-dim 1M-vector HNSW index achieves ~97% Recall@10 at ~1ms latency. At efSearch=256, recall rises to ~99.5% at ~4ms. Choose based on your SLA.
 
@@ -296,10 +295,10 @@ Suppose 5% of your 1B vectors have `category = "sports"`. You want the top-10 ne
 **Correct approach — pre-filtering with inverted index:**
 
 1. Evaluate the metadata filter against an inverted index to retrieve the set of matching vector IDs.
-2. Pass this allowed ID set as a constraint to the HNSW search — only traverse graph nodes whose integer ID maps to an allowed vector ID.
+2. Pass this allowed ID set as a constraint to the HNSW search — only nodes whose integer ID maps to an allowed vector ID can enter the results. The search still walks through the other nodes.
 3. For hnswlib, this is implemented via a custom filter function passed to `knn_query` that returns True/False per candidate node.
 
-The challenge is that HNSW traversal skips disallowed nodes, which can create "dead ends" in the graph where the search terminates prematurely. With very small allowed sets (< 1,000 matching vectors), HNSW traversal becomes inefficient — the graph was built for the full distribution, not for sparse subsets.
+Disallowed nodes have to stay usable as waypoints: skipping them would create "dead ends" in the graph where the search terminates prematurely. The challenge is the cost of walking through them. With very small allowed sets (< 1,000 matching vectors), HNSW traversal becomes inefficient — it visits a large part of the graph before it has found enough matches.
 
 **Adaptive strategy by filter selectivity:**
 
@@ -309,7 +308,7 @@ The challenge is that HNSW traversal skips disallowed nodes, which can create "d
 
 **Per-filter sub-indexes (advanced, high-traffic deployment):**
 
-For a small number of highly-selective filters with predictable query patterns (e.g., `tenant_id = X` in a multi-tenant deployment), maintain a separate HNSW index per tenant. Query routing sends `tenant_id = X` queries directly to the X sub-index, which has perfect recall without any filtering overhead. Trade-off: if there are 1,000 tenants, there are 1,000 indexes — storage cost is 1,000× and index management complexity scales accordingly. This only makes sense when tenant data is large enough to warrant a dedicated index (> 1M vectors per tenant).
+For a small number of highly-selective filters with predictable query patterns (e.g., `tenant_id = X` in a multi-tenant deployment), maintain a separate HNSW index per tenant. Query routing sends `tenant_id = X` queries directly to the X sub-index. It needs no filter at all, so its recall is simply that of an unfiltered HNSW search. Trade-off: if there are 1,000 tenants, there are 1,000 indexes. Together they take about as much storage as one shared index, because each holds only its own tenant's vectors, but every one of them has to be built, compacted and monitored. This only makes sense when tenant data is large enough to warrant a dedicated index (> 1M vectors per tenant).
 
 ## Deep Dive: Write Path and Index Updates
 
@@ -332,21 +331,24 @@ When the deleted fraction exceeds ~20% of the index, the dead nodes create trave
 3. Atomically swap the new index file for the old one (rename at the OS level — this is atomic on all POSIX filesystems).
 4. Clear the Bloom filter and update the WAL.
 
-Compaction takes 8+ hours for a 1B-vector index on a single node. During compaction, the shard continues serving reads from the old index and writes to the new WAL — the new index is built against the WAL-augmented snapshot. This is the same "shadow index build" technique used by Lucene for segment merges.
+Compaction takes 8+ hours for a 1B-vector index on a single 16-core node. During compaction, the shard continues serving reads from the old index and writes to the new WAL — the new index is built against the WAL-augmented snapshot. This is the same "shadow index build" technique used by Lucene for segment merges.
 
 **Two-tier write buffer for high write throughput:**
 
 For workloads with > 50K upserts/sec per shard, inline HNSW insertion cannot keep up. Use a two-tier design:
 - **Write buffer (L1)**: a small in-memory HNSW index (up to 100K vectors) that receives all new upserts. Insertions into 100K-vector HNSW are ~10µs — very fast.
 - **Main index (L2)**: the large HNSW index serving most queries.
-- At query time, search both L1 and L2 in parallel and merge results.
-- When L1 reaches 100K vectors, merge it into L2: build a new L2 index that includes all L1 vectors, then atomically swap.
+- When L1 reaches 100K vectors (every 2 seconds at that rate), seal it as a small read-only segment and start a new L1. L2 is far too large to rebuild that often.
+- Background workers merge sealed segments into larger ones. Only now and then do they build a new L2 that includes the merged segments, then atomically swap.
+- At query time, search L1, the sealed segments and L2 in parallel and merge results.
+
+The buffer absorbs bursts, it does not remove the work: at ~500µs per insertion into a large graph, a sustained 50K upserts/sec needs about 25 cores per shard for the merges. For a steady load like that, add shards.
 
 This pattern mirrors RocksDB's MemTable + SSTable architecture and Lucene's in-memory segment + on-disk segment architecture — both solve the same fundamental tension between write throughput and read-optimized data structures.
 
 ## Deep Dive: Distributed Sharding
 
-A single HNSW index over 1B × 768-dim vectors at 3.1 KB per vector requires 3.1 TB of RAM — far beyond what a single machine can provide (maximum practical RAM in a single server is ~1–2 TB). Sharding across multiple nodes is mandatory.
+A single HNSW index over 1B × 768-dim vectors at 3.2 KB per vector requires 3.2 TB of RAM — far beyond what a single machine can provide (maximum practical RAM in a single server is ~1–2 TB). Sharding across multiple nodes is mandatory.
 
 **Sharding strategy:**
 
@@ -369,7 +371,7 @@ $$P(\text{any of 20 shards} > 5\text{ms}) = 1 - (1 - 0.01)^{20} \approx 18\%$$
 
 This is unacceptable — 18% of queries would miss the 5ms shard target. Mitigations:
 
-- **Hedged requests**: after sending to all shards, if any shard has not responded within 1× the median latency, send a second request to a replica of that shard. Cancel the slower request when either responds. This adds ~10% extra load but dramatically reduces tail latency.
+- **Hedged requests**: after sending to all shards, if any shard has not responded within its 90th-percentile latency, send a second request to a replica of that shard. Cancel the slower request when either responds. By definition only the slowest 10% of shard calls get a second request, so this adds ~10% extra load but dramatically reduces tail latency.
 - **Replica-based timeout**: assign 2 replicas per shard. Fan-out goes to all replicas; merge uses the first response from each shard's replica pair.
 - **Approximate fan-out**: send to a random 80% of shards. Since vectors are randomly distributed, missing 20% of shards causes ~20% recall degradation — acceptable if your recall budget allows. This is a last resort for extreme latency requirements.
 
@@ -391,7 +393,7 @@ class VectorShard:
                  max_elements: int, metric: str = "cosine"):
         self.shard_id = shard_id
         self.dim = dimension
-        self.metric = "cosine" if metric == "cosine" else "l2"
+        self.metric = {"cosine": "cosine", "euclidean": "l2", "dot_product": "ip"}[metric]
         self.index = hnswlib.Index(space=self.metric, dim=dimension)
         self.index.init_index(max_elements=max_elements, ef_construction=200, M=16)
         self.index.set_ef(64)
@@ -426,27 +428,37 @@ class VectorShard:
             if norm > 0:
                 q = q / norm
 
-        fetch_k = top_k * 10 if allowed_ids else top_k
-        fetch_k = min(fetch_k, self.index.get_current_count())
-        if fetch_k == 0:
+        # The filter works during the search, never on its results
+        allowed, live = None, len(self.id_to_int) - len(self.deleted)
+        if allowed_ids is not None:
+            allowed = {self.id_to_int[v] for v in allowed_ids
+                       if v in self.id_to_int and v not in self.deleted}
+            live = len(allowed)
+        k = min(top_k, live)  # hnswlib raises when it cannot find k
+        if k == 0:
             return []
 
-        labels, distances = self.index.knn_query(q.reshape(1, -1), k=fetch_k)
-        results = []
-        for label, dist in zip(labels[0], distances[0]):
-            vid = self.int_to_id.get(label)
-            if vid is None or vid in self.deleted:
-                continue
-            if allowed_ids is not None and vid not in allowed_ids:
-                continue
-            score = 1.0 - dist if self.metric == "cosine" else -dist
-            results.append((vid, float(score)))
-            if len(results) >= top_k:
-                break
-        return results
+        def is_allowed(label: int) -> bool:
+            if allowed is not None:
+                return label in allowed
+            return self.int_to_id[label] not in self.deleted
+
+        if allowed is not None and live < 1000:  # few matches: compare them all
+            labels = np.array(list(allowed))
+            vecs = np.array(self.index.get_items(labels))
+            dists = ((vecs - q) ** 2).sum(axis=1) if self.metric == "l2" else 1.0 - vecs @ q
+            nearest = np.argsort(dists)[:k]
+            labels, dists = labels[nearest], dists[nearest]
+        else:
+            labels, dists = self.index.knn_query(
+                q.reshape(1, -1), k=k, num_threads=1, filter=is_allowed)
+            labels, dists = labels[0], dists[0]
+        return [(self.int_to_id[int(n)], float(-d if self.metric == "l2" else 1.0 - d))
+                for n, d in zip(labels, dists)]
 
     def delete(self, vector_id: str):
-        self.deleted.add(vector_id)
+        if vector_id in self.id_to_int:
+            self.deleted.add(vector_id)
 ```
 
 ## Python Integration: QueryCoordinator
@@ -504,7 +516,7 @@ class QueryCoordinator:
 |---|---|---|---|---|---|---|
 | **Flat (brute force)** | O(N × D) — very slow at scale | 100% (exact) | None | D × 4B per vector (no overhead) | No updates needed | Ground-truth evaluation, < 100K vectors, recall benchmark baseline |
 | **IVF-PQ (Faiss)** | Fast — ~0.5ms at 1M vectors | 90–95% tunable | Hours for large N | 0.5–1× raw (PQ compression) | Rebuild required | Offline batch serving, read-heavy, extreme memory constraint |
-| **HNSW** | Very fast — ~1ms at 1M vectors | 95–99% tunable | O(N log N), ~8h for 1B | 1.5–2× raw | Online insertions; soft-delete only | Production ANN serving — best recall/latency/update trade-off |
+| **HNSW** | Very fast — ~1ms at 1M vectors | 95–99% tunable | O(N log N), ~8h for 1B on 16 cores | 1.05× raw at 768 dims, up to 1.5× at 128 | Online insertions; soft-delete only | Production ANN serving — best recall/latency/update trade-off |
 | **Annoy** | Fast for low dims | 90–95% | Fast (tree build) | 1–2× raw | Rebuild required — read-only indexes | Mobile / embedded, low-latency approximate, static datasets |
 
 </TradeoffTable>
@@ -513,7 +525,7 @@ class QueryCoordinator:
 
 ANN search returns approximate results even without any filtering. When you apply a metadata filter **after** ANN search, you are filtering an already-approximate candidate set — and the approximation error compounds with the filter selectivity.
 
-Consider: 5% of vectors match your filter and you want top-10 results. To get 10 results that pass the filter, you need ~200 ANN candidates. But HNSW's 95% recall guarantee applies to the top-200 among all 1B vectors — not to the top-200 among the 50M matching vectors. The 10 true nearest neighbors within the filtered set may rank 300th or 500th in the global order. Empirically, Recall@10 drops to 30–40% under this pattern when filter selectivity is 5% or lower.
+Consider: 5% of vectors match your filter and you want top-10 results. To get 10 results that pass the filter, you need ~200 ANN candidates. But HNSW's 95% recall guarantee applies to the top-200 among all 1B vectors — not to the top-200 among the 50M matching vectors. The 10 true nearest neighbors within the filtered set may rank 300th or 500th in the global order. Empirically, Recall@10 drops to 30–50% under this pattern when filter selectivity is 5% or lower.
 
 The correct solution is **pre-filtering**: evaluate the metadata filter against an inverted index to get the allowed ID set, then pass that set as a constraint to HNSW search. For result sets smaller than ~1,000 vectors, skip HNSW entirely and do brute-force search over the filtered IDs — it is faster and has 100% recall.
 
@@ -582,7 +594,7 @@ Multi-tenancy in a vector database requires balancing three competing concerns: 
 
 **Tier 2 — Dedicated shard group (mid-size customers, 1M–100M vectors).** The customer's data is assigned to a dedicated group of shard nodes that no other tenant uses. The Query Coordinator routes all their queries to this shard group. They still share the router and coordinator tier with other customers, but the search compute is isolated.
 
-**Tier 3 — Dedicated cluster (enterprise, > 100M vectors or strict data residency requirements).** The customer gets their own namespace namespace of shard nodes, their own Kafka partitions, their own metadata database partition with row-level security, and their own KMS key for at-rest encryption. Provisioned as a dedicated Kubernetes namespace with network policies preventing cross-tenant traffic.
+**Tier 3 — Dedicated cluster (enterprise, > 100M vectors or strict data residency requirements).** The customer gets their own set of shard nodes, their own Kafka partitions, their own metadata database partition with row-level security, and their own KMS key for at-rest encryption. Provisioned as a dedicated Kubernetes namespace with network policies preventing cross-tenant traffic.
 
 **Cross-tenant data leakage prevention**: in addition to API-key authorization, every shard node validates that the `collection_id` in a query request belongs to the authenticated tenant before executing the search. This defense-in-depth means a bug in the router's routing logic cannot expose one tenant's data to another — the shard itself enforces the access check.
 

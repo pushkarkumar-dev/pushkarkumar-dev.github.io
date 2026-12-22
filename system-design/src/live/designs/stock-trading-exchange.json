@@ -11,7 +11,7 @@
     "eng": { "t": "Matching engine", "sub": "one thread per stock", "k": "app", "at": [4, 1], "cap": 8, "what": "Keeps the order book in memory: who wants to buy or sell, at what price. The best price wins, then the lower number.", "spare": "A hot standby replays the log, arrives at the very same order book and takes over in under 100 ms." },
     "wal": { "t": "Write-ahead log", "sub": "a file that only grows", "k": "files", "at": [3, 0], "what": "Every order and every trade is written here first. The whole order book can be rebuilt from it." },
     "kafka": { "t": "Kafka", "sub": "trades and book changes", "k": "queue", "at": [5, 1], "what": "Everything after the trade starts here, away from the fast path." },
-    "db": { "t": "PostgreSQL", "sub": "trades for the records", "k": "db", "at": [6, 1], "cap": 12, "what": "The searchable copy of all trades. The number stops the same trade from being saved twice." },
+    "db": { "t": "PostgreSQL", "sub": "trades for the records", "k": "db", "at": [6, 1], "cap": 12, "what": "The searchable copy of all trades. Stock and trade number together stop a trade from being saved twice." },
     "md": { "t": "Market data", "sub": "best prices, live", "k": "app", "at": [5, 2], "cap": 12, "what": "Publishes the best prices and how much is offered at each." },
     "world": { "t": "Trading firms", "sub": "and retail apps", "k": "people", "at": [6, 2], "what": "50,000 connections that want every price change, all at the same time." }
   },

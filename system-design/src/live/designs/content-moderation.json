@@ -1,11 +1,11 @@
 {
   "one": "Three checks, from fast to slow. Known-bad copies are blocked at upload, models score the rest, people judge the unclear cases.",
-  "load": { "n": 15277, "unit": "items to check a second" },
+  "load": { "n": 36944, "unit": "items to check a second" },
   "numbers": [["100 million", "photos uploaded a day"], ["500 hours", "of video uploaded every minute"], ["< 5ms", "to block a known-bad upload"], ["625", "reviewers needed if 1% is flagged"]],
   "nodes": {
     "creator": { "t": "Creator", "sub": "uploads and appeals", "k": "people", "at": [0, 1], "what": "Uploads text, photos and videos, and can contest a removal." },
     "scan": { "t": "Pre-upload scanner", "sub": "runs before saving", "k": "app", "at": [1, 1], "what": "The only check a creator waits for. It stops copies of content that is already known to be bad." },
-    "hashes": { "t": "Known-bad hashes", "sub": "Bloom filter in Redis", "k": "cache", "at": [1, 0], "what": "Fingerprints of banned images. A Bloom filter is a small, quick test for 'have we seen this before?'" },
+    "hashes": { "t": "Known-bad hashes", "sub": "near-match index in memory", "k": "cache", "at": [1, 0], "what": "Fingerprints of banned images. It also finds close ones, because a resized copy has a slightly different fingerprint." },
     "store": { "t": "Object store", "sub": "the uploaded files", "k": "files", "at": [2, 0], "what": "Keeps the content itself. A file with a known-bad fingerprint never gets this far." },
     "kafka": { "t": "Kafka", "sub": "new content to check", "k": "queue", "at": [2, 1], "what": "Lines up new content for the models, so a long video never keeps the creator waiting." },
     "ml": { "t": "AI classifier", "sub": "text, image, video models", "k": "brain", "at": [3, 1], "what": "A separate model for each kind of content. Each gives a score per problem: hate speech, nudity, violence, spam." },
@@ -19,7 +19,7 @@
   "flows": [
     { "name": "Upload something new", "share": 97, "steps": [
       ["creator", "scan", "A creator uploads a photo. Before anything is saved, a scanner looks at it."],
-      ["scan", "hashes", "Is it a copy of something banned? Its fingerprint is not on the list, so it may pass."],
+      ["scan", "hashes", "Is it a copy of something banned? No banned fingerprint is close to it, so it may pass."],
       ["scan", "store", "The photo is saved."],
       ["scan", "creator", "The upload is done. The creator does not wait for the slower checks."],
       ["scan", "kafka", "A message in Kafka says that there is something new to check.", { "later": true }],

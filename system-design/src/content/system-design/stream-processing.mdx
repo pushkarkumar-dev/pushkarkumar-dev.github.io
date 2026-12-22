@@ -8,7 +8,7 @@ tags: ["kafka", "flink", "kafka-streams", "windowing", "exactly-once", "stateful
 companyFlavors: ["LinkedIn", "Uber", "Netflix", "Lyft", "Twitter"]
 relatedQuestions: ["distributed-logging-system", "metrics-monitoring", "top-k-trending"]
 publishedAt: "2025-01-07"
-updatedAt: "2025-01-07"
+updatedAt: "2026-12-22"
 summary: "Design a stream processing system using Kafka as the event backbone and Apache Flink for stateful computation with windowing, watermarks for late data, and exactly-once semantics via two-phase commit."
 ---
 
@@ -27,7 +27,7 @@ import Bookmark from '../../components/content/Bookmark.astro';
 - **Kafka is the durable, ordered, replayable event log; Flink is the stateful computation engine on top of it** — Kafka retains events for days or weeks so Flink can replay from any offset; Flink provides keyed state, windowing, and exactly-once semantics that a raw Kafka consumer cannot
 - **Windowing: tumbling windows (non-overlapping periods), sliding windows (overlapping), session windows (gap-based grouping)** — the choice of window type determines memory usage, result freshness, and how partial results are handled at boundaries
 - **Watermarks handle late data: emit results when the watermark passes the window end time; configure allowed lateness for stragglers** — a 30-second bounded-out-of-orderness watermark tells Flink that all events within 30 seconds of event time will have arrived; events beyond that threshold go to a side output
-- **Exactly-once semantics via Flink's two-phase commit with Kafka transactions: checkpoint = atomic commit to both Kafka offset and sink** — on recovery Flink rolls back any uncommitted sink transactions and re-reads from the last committed Kafka offset, guaranteeing no duplicates
+- **Exactly-once semantics via Flink's two-phase commit with Kafka transactions: checkpoint = atomic commit to both Kafka offset and sink** — on recovery Flink commits the transactions of the last complete checkpoint, aborts any newer ones, and re-reads from the Kafka offset in that checkpoint, so nothing is lost or written twice
 - **State management: Flink's RocksDB state backend scales beyond JVM heap; checkpoint to S3 for fault tolerance** — incremental RocksDB checkpoints upload only new SST files since the last snapshot, reducing checkpoint size from TBs to hundreds of MBs
 </Tldr>
 
@@ -50,9 +50,9 @@ Pin down these dimensions before proposing any architecture. Each answer constra
 | What windowing semantics are needed? | "5-minute tumbling for billing, 1-minute sliding for anomaly detection" | Tumbling is simple and cheap; sliding multiplies memory by the slide factor; session requires merge logic |
 | What is the end-to-end latency target? | "Under 1 second for fraud scoring, under 5 minutes for reporting" | Sub-second latency rules out micro-batch (Spark Streaming); requires true streaming with low checkpoint intervals |
 | Exactly-once or at-least-once? | "Exactly-once for billing, at-least-once for analytics counters" | Exactly-once requires a sink that supports transactions or idempotent writes; adds ~10% throughput overhead |
-| What is the sink system? | "PostgreSQL for serving, Kafka for downstream topics, Elasticsearch for search" | PostgreSQL supports 2PC via BEGIN/COMMIT; Elasticsearch requires idempotent upserts; Kafka supports transactions |
+| What is the sink system? | "PostgreSQL for serving, Kafka for downstream topics, Elasticsearch for search" | PostgreSQL supports 2PC via PREPARE TRANSACTION; Elasticsearch requires idempotent upserts; Kafka supports transactions |
 | What is the late data policy? | "Accept events up to 5 minutes late, discard beyond" | Drives `allowedLateness` configuration and side output routing logic |
-| Do we need reprocessing or backfill? | "Yes — replay 30 days of history when a bug is fixed" | Requires Kafka retention long enough to cover the backfill window; pipeline must be stateless enough to replay cleanly |
+| Do we need reprocessing or backfill? | "Yes — replay 30 days of history when a bug is fixed" | Requires Kafka retention long enough to cover the backfill window (30 days here, most of it in tiered storage); pipeline must be stateless enough to replay cleanly |
 
 ## Functional requirements
 
@@ -71,7 +71,7 @@ Pin down these dimensions before proposing any architecture. Each answer constra
 - **State scale**: up to 1TB of keyed state per Flink job, backed by RocksDB on local NVMe SSDs
 - **Fault tolerance**: recover from failure by resuming from the last checkpoint in under 30 seconds
 - **Availability**: the Kafka cluster targets 99.99% uptime; the Flink cluster targets 99.9% (restarts are fast and transparent)
-- **Reprocessing**: support replaying any 30-day window of historical events without infrastructure changes
+- **Reprocessing**: support replaying the last 30 days of events without infrastructure changes
 
 ## Capacity estimation
 
@@ -81,15 +81,15 @@ Pin down these dimensions before proposing any architecture. Each answer constra
 
 $$\text{Bandwidth} = 1{,}000{,}000 \text{ events/sec} \times 200 \text{ bytes/event} = 200 \text{ MB/s}$$
 
-**Kafka retention storage (7-day window)**
+**Kafka retention storage (7 days on the brokers)**
 
-$$\text{Raw storage} = 200 \text{ MB/s} \times 86{,}400 \text{ s/day} \times 7 \text{ days} = 117 \text{ TB}$$
+$$\text{Raw storage} = 200 \text{ MB/s} \times 86{,}400 \text{ s/day} \times 7 \text{ days} \approx 121 \text{ TB}$$
 
 With replication factor 3:
 
-$$\text{Total Kafka storage} = 117 \text{ TB} \times 3 = 351 \text{ TB}$$
+$$\text{Total Kafka storage} = 121 \text{ TB} \times 3 = 363 \text{ TB}$$
 
-This calls for roughly 60–70 Kafka brokers with 6TB NVMe each (or tiered Kafka with S3 for longer retention).
+This calls for roughly 70 Kafka brokers with 6TB NVMe each, about 86% full. The 30-day replay needs $200 \text{ MB/s} \times 86{,}400 \times 30 \approx 518 \text{ TB}$ of history, so tiered Kafka moves older segments to S3: 7 days on the brokers (`local.retention.ms`), 30 days in total (`retention.ms`).
 
 **Flink state per task**
 
@@ -288,7 +288,7 @@ In Flink: `TumblingEventTimeWindows.of(Time.minutes(1))`.
 
 ### Sliding windows
 
-A sliding window has two parameters: the window size and the slide interval. A "5-minute window sliding every 1 minute" means the active windows at any moment are [00:00–04:59], [01:00–05:59], [02:00–06:59], and so on. An event that arrives at 03:30 belongs to five windows simultaneously: the one starting at 00:00, 01:00, 02:00, and 03:00.
+A sliding window has two parameters: the window size and the slide interval. A "5-minute window sliding every 1 minute" means the active windows at any moment are [00:00–04:59], [01:00–05:59], [02:00–06:59], and so on. An event stamped 04:30 belongs to five windows simultaneously: the ones starting at 00:00, 01:00, 02:00, 03:00, and 04:00.
 
 This multi-membership means sliding windows consume `size/slide` times more memory and CPU than tumbling windows of the same size. A 5-minute window sliding every second is 300× more expensive than a simple 5-minute tumbling window. In practice, keep the `size/slide` ratio below 10× for production pipelines.
 
@@ -363,11 +363,11 @@ At-least-once is acceptable when the sink write is idempotent: an Elasticsearch 
 
 Flink implements exactly-once via a two-phase commit (2PC) protocol coordinated by the JobManager checkpoint mechanism:
 
-1. **Phase 1 — Pre-commit**: when a checkpoint barrier arrives at the sink operator, the sink begins a transaction in the target system (e.g., `BEGIN` in PostgreSQL, `initTransactions()` in the Kafka producer). The sink writes all buffered events into the open transaction but does not commit.
+1. **Phase 1 — Pre-commit**: the sink writes its results into an open transaction in the target system (e.g., `BEGIN` in PostgreSQL, `beginTransaction()` in the Kafka producer). When a checkpoint barrier arrives, it flushes its buffer and prepares the transaction so that it survives a crash of the job (`PREPARE TRANSACTION` in PostgreSQL; in Kafka the brokers keep the open transaction). The transaction's ID is saved in the checkpoint. Nothing is committed yet.
 
-2. **Phase 2 — Commit**: when the JobManager receives confirmation from all operators that the checkpoint is complete (all state is written to S3), it notifies the sink operators to commit their transactions. The Kafka source offset is also committed at this point. Both commits happen within the same checkpoint, making them logically atomic.
+2. **Phase 2 — Commit**: when the JobManager receives confirmation from all operators that the checkpoint is complete (all state is written to S3), it notifies the sink operators to commit their transactions (`COMMIT PREPARED` in PostgreSQL). The Kafka source offsets are part of the same checkpoint, which makes results and offsets logically atomic.
 
-3. **Recovery**: if the job crashes before Phase 2, Flink restarts from the last checkpoint. The open sink transaction is automatically rolled back (or aborted on restart). The Kafka consumer re-reads from the last committed offset. No duplicate writes reach the sink.
+3. **Recovery**: if the job crashes before the checkpoint is complete, Flink restarts from the previous one, aborts the newer transaction, and re-reads from the Kafka offset in that checkpoint. If it crashes after the checkpoint is complete but before the commit, Flink finds the transaction's ID in the checkpoint and commits it on restart. It has to: those events will not be read again. This is why a plain `BEGIN`/`COMMIT` is not enough. PostgreSQL rolls back an open transaction when the connection is lost, and the results would be gone.
 
 For Kafka-to-Kafka pipelines, the Flink Kafka sink uses `transactional.id` per task:
 
@@ -387,8 +387,8 @@ The `transactionalIdPrefix` must be stable across job restarts so that Flink can
 Not every sink supports 2PC. The practical implications:
 
 - **Kafka**: full exactly-once via producer transactions
-- **PostgreSQL**: full exactly-once via `BEGIN`/`COMMIT` inside the checkpoint callback
-- **MySQL**: full exactly-once via `BEGIN`/`COMMIT` (same pattern as PostgreSQL)
+- **PostgreSQL**: full exactly-once via `PREPARE TRANSACTION` at the barrier and `COMMIT PREPARED` after the checkpoint (Flink's JDBC sink does this through XA; `max_prepared_transactions` must be above zero)
+- **MySQL**: full exactly-once via `XA PREPARE`/`XA COMMIT` (same pattern as PostgreSQL)
 - **Elasticsearch**: no transaction support; use idempotent upserts with deterministic `_id` — this gives effectively-once for idempotent writes but not for non-idempotent operations
 - **HDFS / S3**: exactly-once via atomic rename (write to a temp path, rename on commit) — Flink's StreamingFileSink does this natively
 
@@ -426,18 +426,20 @@ Horizontal scaling in Flink requires increasing the parallelism of the bottlenec
 ## Java implementation: TumblingWindowAggregator
 
 ```java
+import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.functions.AggregateFunction;
-import org.apache.flink.api.common.state.ValueState;
-import org.apache.flink.api.common.state.ValueStateDescriptor;
 import org.apache.flink.streaming.api.datastream.DataStream;
-import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.windowing.ProcessWindowFunction;
 import org.apache.flink.streaming.api.windowing.assigners.TumblingEventTimeWindows;
 import org.apache.flink.streaming.api.windowing.time.Time;
+import org.apache.flink.streaming.api.windowing.windows.TimeWindow;
+import org.apache.flink.util.Collector;
+import java.time.Duration;
 
 public class TumblingWindowAggregator {
 
     public static DataStream<AggregateResult> build(
-            StreamExecutionEnvironment env,
+            String pipelineId,
             DataStream<UserEvent> events,
             Time windowSize) {
 
@@ -449,11 +451,11 @@ public class TumblingWindowAggregator {
             .keyBy(UserEvent::getEntityId)
             .window(TumblingEventTimeWindows.of(windowSize))
             .allowedLateness(Time.minutes(5))
-            .aggregate(new EventCountAggregator());
+            .aggregate(new EventCountAggregator(), new AddKeyAndWindow(pipelineId));
     }
 
     public static class EventCountAggregator
-            implements AggregateFunction<UserEvent, Accumulator, AggregateResult> {
+            implements AggregateFunction<UserEvent, Accumulator, Accumulator> {
 
         @Override
         public Accumulator createAccumulator() {
@@ -466,9 +468,8 @@ public class TumblingWindowAggregator {
         }
 
         @Override
-        public AggregateResult getResult(Accumulator acc) {
-            return new AggregateResult(acc.count, acc.sum,
-                acc.count > 0 ? acc.sum / acc.count : 0.0);
+        public Accumulator getResult(Accumulator acc) {
+            return acc;
         }
 
         @Override
@@ -477,8 +478,27 @@ public class TumblingWindowAggregator {
         }
     }
 
+    // The aggregator sees only events; the key and the window are added here
+    public static class AddKeyAndWindow
+            extends ProcessWindowFunction<Accumulator, AggregateResult, String, TimeWindow> {
+
+        private final String pipelineId;
+
+        public AddKeyAndWindow(String pipelineId) { this.pipelineId = pipelineId; }
+
+        @Override
+        public void process(String entityId, Context ctx, Iterable<Accumulator> totals,
+                            Collector<AggregateResult> out) {
+            Accumulator acc = totals.iterator().next();
+            out.collect(new AggregateResult(pipelineId, entityId,
+                ctx.window().getStart(), ctx.window().getEnd(),
+                acc.count, acc.sum, acc.count > 0 ? acc.sum / acc.count : 0.0));
+        }
+    }
+
     public record Accumulator(long count, double sum) {}
-    public record AggregateResult(long count, double sum, double avg) {}
+    public record AggregateResult(String pipelineId, String entityId, long windowStart,
+                                  long windowEnd, long count, double sum, double avg) {}
 }
 ```
 
@@ -494,6 +514,7 @@ import org.apache.flink.streaming.api.functions.sink.SinkFunction;
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -519,11 +540,18 @@ public class CheckpointedJdbcSink
     private void flush() throws Exception {
         try (Connection conn = dataSource.getConnection();
              PreparedStatement ps = conn.prepareStatement(
-                "INSERT INTO windowed_aggregates (entity_id, event_count, sum_value, computed_at) " +
-                "VALUES (?,?,?,NOW()) ON CONFLICT DO UPDATE SET event_count=EXCLUDED.event_count")) {
+                "INSERT INTO windowed_aggregates (pipeline_id, entity_id, window_start, " +
+                "window_end, event_count, sum_value, computed_at) VALUES (?,?,?,?,?,?,NOW()) " +
+                "ON CONFLICT (pipeline_id, entity_id, window_start) DO UPDATE SET " +
+                "event_count=EXCLUDED.event_count, sum_value=EXCLUDED.sum_value, " +
+                "computed_at=EXCLUDED.computed_at")) {
             for (AggregateResult r : buffer) {
-                ps.setLong(1, r.count());
-                ps.setDouble(2, r.sum());
+                ps.setString(1, r.pipelineId());
+                ps.setString(2, r.entityId());
+                ps.setTimestamp(3, new Timestamp(r.windowStart()));
+                ps.setTimestamp(4, new Timestamp(r.windowEnd()));
+                ps.setLong(5, r.count());
+                ps.setDouble(6, r.sum());
                 ps.addBatch();
             }
             ps.executeBatch();
@@ -553,8 +581,8 @@ public class CheckpointedJdbcSink
 
 | Framework | Exactly-Once | State Management | Latency | Operational Complexity | Best For |
 |---|---|---|---|---|---|
-| **Kafka Streams** | Yes (Kafka transactions) | RocksDB, in-JVM — bounded by local disk | Low (milliseconds) | Low — runs as a library inside your JVM, no separate cluster | Microservice-local stream processing; enrichment and filtering on a single service's event stream |
-| **Apache Flink** | Yes (2PC with compatible sinks) | HashMapStateBackend or RocksDB; checkpoint to S3; up to TBs of state | Very low (milliseconds) | High — separate JobManager + TaskManager cluster, checkpoint tuning, savepoint management | Large-scale stateful processing; windowed aggregations; complex event processing; anything requiring more than a single node of state |
+| **Kafka Streams** | Yes (Kafka transactions) | RocksDB on each instance's local disk, with a changelog topic in Kafka | Low (milliseconds) | Low — runs as a library inside your JVM, no separate cluster | Microservice-local stream processing; enrichment and filtering on a single service's event stream |
+| **Apache Flink** | Yes (2PC with compatible sinks) | HashMapStateBackend or RocksDB; checkpoint to S3; up to TBs of state | Very low (milliseconds) | High — separate JobManager + TaskManager cluster, checkpoint tuning, savepoint management | Large-scale stateful processing; windowed aggregations; complex event processing; many jobs or sinks other than Kafka on one shared cluster |
 | **Apache Spark Streaming** | Yes (via micro-batch and idempotent writes) | Executor memory — state lives in RDDs, checkpointed to HDFS/S3 | Medium (seconds per micro-batch) | Medium — managed by YARN/K8s; familiar to data engineering teams with Spark batch experience | Teams already on the Spark ecosystem; batch and streaming sharing the same codebase via Structured Streaming |
 | **Custom Kafka Consumer** | At-least-once (exactly-once requires manual idempotency) | Application memory or external store (Redis, PostgreSQL) — must implement yourself | Configurable — as low as milliseconds | Low initially, high at scale — you own all the fault tolerance, backpressure, and state management | Simple stateless transformations or routing; prototype/low-volume jobs where operational overhead of a full framework is unjustified |
 
@@ -572,7 +600,7 @@ Always use event time with appropriate watermarks for any analytics that cares a
 
 <Pitfall title="Large state without incremental checkpointing">
 
-Full checkpoints of a large RocksDB state backend serialize and upload the entire state to S3 on every checkpoint cycle. For a job with 1TB of RocksDB state and a 30-second checkpoint interval, this means uploading 1TB every 30 seconds — 2.88TB per minute, and approximately 4.1PB per day in snapshot storage writes. The checkpoint takes 10–20 minutes to complete, far longer than the 30-second interval, causing checkpoint failures and the JobManager continuously trying and failing to close checkpoints.
+Full checkpoints of a large RocksDB state backend serialize and upload the entire state to S3 on every checkpoint cycle. For a job with 1TB of RocksDB state and a 30-second checkpoint interval, this means uploading 1TB every 30 seconds — 2TB per minute, and approximately 2.9PB per day in snapshot storage writes. The checkpoint takes 10–20 minutes to complete, far longer than the 30-second interval, causing checkpoint failures and the JobManager continuously trying and failing to close checkpoints.
 
 The second consequence is recovery time. If the job crashes, recovery reads the entire 1TB checkpoint from S3 before the job can resume. On a 1Gbps link, reading 1TB takes roughly 2.2 hours — not the "under 30 seconds" recovery target.
 
@@ -630,7 +658,7 @@ If the **sink is the bottleneck**: increase the batch size in the sink operator 
 
 If the **window operator is the bottleneck**: increase its parallelism. Take a savepoint, stop the job, increase the `parallelism.default` for the bottleneck operator (or the global parallelism), and restart from the savepoint. Flink redistributes the keyed state across the new number of tasks. If Kafka partition count is the limiting factor on the source side, add partitions via the Kafka Admin API before scaling the source parallelism.
 
-If **Kafka ingestion is the bottleneck**: increase the number of Kafka partitions (and correspondingly the Flink source parallelism). Note that increasing Kafka partitions requires reassigning existing partitions using `kafka-reassign-partitions.sh` and does not take effect for the consumer until the rebalance completes.
+If **Kafka ingestion is the bottleneck**: increase the number of Kafka partitions (and correspondingly the Flink source parallelism). Note that adding partitions (`kafka-topics.sh --alter --partitions N`) moves no existing data: the 2-hour backlog stays in the old partitions, and only new events use the new ones. Keys are also mapped to partitions anew, so one key's events can sit in two partitions until the backlog is read.
 
 During catchup, latency is elevated but correctness is preserved — event time windowing is entirely unaffected by how delayed the processing is. The windows close when the watermark advances past their end time, and the watermark advances with the events regardless of processing delay.
 
@@ -642,11 +670,11 @@ The conceptual foundation for modern stream processing is the **Dataflow Model p
 
 **Apache Flink's official documentation** on stateful stream processing covers the state backend selection guide, checkpoint configuration, savepoint operations, and the watermark generation API in depth. The section on "Working with State" is particularly valuable for understanding when to use ValueState vs. ListState vs. MapState and the performance implications of each.
 
-For teams that do not need a separate Flink cluster, the **Kafka Streams DSL** provides windowing, aggregation, and exactly-once semantics entirely within the JVM of your existing microservice. It uses the same RocksDB state backend as Flink under the hood. The tradeoff is that Kafka Streams is limited to the resources of the host JVM — it cannot scale across multiple machines the way a Flink cluster can. It is the right choice for per-service stream processing (e.g., a payment service that computes its own fraud score locally) rather than for cross-service global aggregations.
+For teams that do not need a separate Flink cluster, the **Kafka Streams DSL** provides windowing, aggregation, and exactly-once semantics entirely within the JVM of your existing microservice. It uses the same RocksDB state backend as Flink under the hood. It scales by starting more instances with the same `application.id`: they share the input partitions, so the partition count is the limit. The tradeoff is that input and output must be Kafka topics, and there is no cluster that manages jobs and savepoints for you. It is the right choice for per-service stream processing (e.g., a payment service that computes its own fraud score locally) rather than for cross-service global aggregations.
 
 **Martin Kleppmann's "Designing Data-Intensive Applications"**, Chapter 11 ("Stream Processing"), provides the best accessible treatment of the correctness problems in stream processing: the dual-write problem, the idempotency requirements for at-least-once delivery, and the formal definition of exactly-once. Chapter 8 ("The Trouble with Distributed Systems") provides the clock skew and network delay background that motivates why watermarks are necessary.
 
-**LinkedIn's Apache Samza** is an alternative to Flink that uses Kafka as its changelog store for state (rather than RocksDB with S3 checkpoints). Because state changes are written as Kafka messages, recovery simply replays the changelog from Kafka — no S3 checkpoint needed. The tradeoff is that state reads go through Kafka, adding latency compared to RocksDB's local SSD access. Samza remains widely used at LinkedIn, where Kafka infrastructure is deeply mature.
+**LinkedIn's Apache Samza** is an alternative to Flink that also keeps state in a local RocksDB store, but backs it up to a Kafka changelog topic (rather than with S3 checkpoints). Because state changes are written as Kafka messages, recovery simply replays the changelog from Kafka — no S3 checkpoint needed. State reads stay local and fast; the tradeoff is that every state write also goes to Kafka, and replaying the changelog of a large store takes time.
 
 <RelatedQuestions items={[
   { slug: "distributed-logging-system", title: "Design a Distributed Logging System", difficulty: "senior" },

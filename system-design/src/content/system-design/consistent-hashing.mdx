@@ -9,7 +9,7 @@ companyFlavors: ["Amazon DynamoDB", "Apache Cassandra", "Riak", "Chord DHT", "Re
 prerequisites: []
 relatedQuestions: ["distributed-kv-store", "design-a-cache", "distributed-rate-limiter"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design the ring-based consistent hashing algorithm that powers DynamoDB and Cassandra — covering virtual nodes, rebalancing cost, hotspot prevention, and when to use jump hash instead."
 javaPackages: ["com.google.guava:guava:33.2.1"]
 ---
@@ -29,8 +29,8 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 - **Consistent hashing** maps both keys and nodes to a ring `[0, 2^32)`; a key is served by the first node clockwise. Adding or removing a node moves only `O(k/n)` keys — not the entire keyspace.
 - **Naive hashing** (`key % n`) moves `O(k)` keys on any topology change — a cache cluster of 100 nodes replacing one node invalidates nearly the entire working set.
 - **Virtual nodes (vnodes)**: each physical node holds 100–150 positions on the ring, producing statistically uniform load distribution even with heterogeneous hardware — a 2× more powerful node gets 2× the vnode count.
-- **Replication**: each key is stored on the next `R` nodes clockwise; coordinator handles reads/writes with quorum (`N=3, R=2, W=2` is the DynamoDB default), ensuring at least one replica overlap between any read and write quorum.
-- **Jump hash**: `O(1)` time, `O(1)` space alternative to the ring; perfect for stateless partitioning on homogeneous nodes, but requires sequential numeric node IDs — unusable when nodes have arbitrary names, when you need replication grouping, or when a specific node must own a specific key range.
+- **Replication**: each key is stored on the next `R` nodes clockwise; coordinator handles reads/writes with quorum (`N=3, R=2, W=2` is the common setting in Amazon's Dynamo paper), ensuring at least one replica overlap between any read and write quorum.
+- **Jump hash**: `O(log n)` time, `O(1)` space alternative to the ring; perfect for stateless partitioning on homogeneous nodes, but requires sequential numeric node IDs — unusable when nodes have arbitrary names, when you need replication grouping, or when a specific node must own a specific key range.
 </Tldr>
 
 ## The problem with modular hashing
@@ -51,7 +51,7 @@ Before sketching any architecture, lock down these eight questions. Each one gat
 |---|---|---|
 | Are nodes homogeneous or heterogeneous? | Heterogeneous (different RAM/CPU) | Determines vnode count per node — equal vnodes on unequal hardware causes load imbalance |
 | What is the read/write ratio and consistency requirement? | Read-heavy with eventual consistency | Drives quorum configuration: lower R for read perf, lower W for write perf |
-| What replication factor? | 3 (standard for HA) | N=3 is the DynamoDB/Cassandra default; fewer means less fault tolerance, more means write amplification |
+| What replication factor? | 3 (standard for HA) | N=3 is the usual choice in the Dynamo paper and for Cassandra; fewer means less fault tolerance, more means write amplification |
 | Do nodes need stable names or IDs? | Yes, nodes are named (e.g., `redis-1.us-east`) | Named nodes → consistent hashing ring; anonymous sequential IDs → jump hash is viable |
 | Is the key space known upfront? | No — keys are user-generated | Rules out range-based sharding; consistent hashing handles arbitrary hash distributions |
 | How often do nodes join and leave? | Infrequently (planned scaling events, not seconds) | Frequent churn means the ring is constantly rebalancing; at very high churn, Chord-style DHT routing may be preferred |
@@ -70,7 +70,7 @@ Before sketching any architecture, lock down these eight questions. Each one gat
 ## Non-functional requirements
 
 - **Lookup latency**: `O(log n)` per key lookup using a sorted ring structure — for 15,000 vnode positions this is ~14 comparisons, sub-microsecond in memory
-- **Load balance**: even distribution within ±10% of the mean across all physical nodes, sustained across the full key distribution
+- **Load balance**: most physical nodes within ±10% of the mean, and even the busiest of 100 nodes below about 1.3× the mean, sustained across the full key distribution
 - **Key movement on topology change**: adding or removing one node should move at most `O(k/n)` keys — ideally exactly `1/n` of the keyspace
 - **Replication placement**: replica nodes must be distinct physical nodes (not just distinct vnodes) and should span availability zones when possible
 - **Ring state convergence**: after a topology change, all clients should observe the updated ring within a configurable gossip TTL (typically < 5 seconds in Cassandra's implementation)
@@ -158,7 +158,7 @@ Virtual nodes are stored as separate entries in the same TreeMap. The vnode key 
 
 ## High-level architecture
 
-<Mermaid caption="Consistent hash ring with 3 nodes (A, B, C) and 3 vnodes each. Key K1 falls between C3 and A1, so it routes to node A. Key K2 falls between A2 and B1, routing to node B." diagram={`graph LR
+<Mermaid caption="Consistent hash ring with 3 nodes (A, B, C) and 3 vnodes each. Key K1 falls between C3 and A1, so it routes to node A. Key K2 falls between A2 and C1, routing to node C." diagram={`graph LR
   subgraph Ring["Hash Ring — 0 to 2³²"]
     direction LR
     A1["A vnode-1\n0x0A3F"] --> B1["B vnode-1\n0x1C22"]
@@ -220,7 +220,7 @@ The cost of vnodes is **rebalancing granularity**: when a node joins, it only ta
 
 Each key is assigned to a **preference list** of `N` nodes: the primary (first clockwise node) and the next `N-1` distinct physical nodes clockwise. "Distinct physical nodes" is critical — you must skip vnodes that belong to already-selected physical nodes to ensure replication spans actual failure domains.
 
-DynamoDB's default is `N=3, R=2, W=2`:
+The common setting in Amazon's Dynamo paper (2007) is `N=3, R=2, W=2`. (DynamoDB, the AWS service, does not let you choose these numbers.)
 - `R + W > N` guarantees at least one node is in both the read and write quorum — ensuring reads always see the latest write in the common case
 - Allows 1 node failure without losing read or write availability
 - A write to 2-of-3 nodes is acknowledged; the third is updated asynchronously
@@ -231,7 +231,7 @@ Consistency levels are caller-controlled at query time. A read with `QUORUM` rea
 
 ### Jump hash
 
-Lamping and Veach's jump hash (2014) is a radical simplification: given a 64-bit key and a bucket count, it produces the correct bucket assignment in `O(log n)` iterations (empirically ~`log2(n)` jumps), uses zero memory beyond two integer registers, and achieves perfect load balance.
+Lamping and Veach's jump hash (2014) is a radical simplification: given a 64-bit key and a bucket count, it produces the correct bucket assignment in `O(log n)` iterations (on average about `ln(n) + 0.6` jumps, 7.5 for 1,000 buckets), uses zero memory beyond two integer registers, and achieves perfect load balance.
 
 The algorithm is strikingly short:
 
@@ -383,7 +383,7 @@ The `shards` property is read from application configuration (e.g., `application
 | Strategy | Key movement on resize | Load balance | Named nodes | Use case |
 |---|---|---|---|---|
 | **Modular hashing** (`key % n`) | `O(k)` — nearly all keys | Perfect (mathematical) | Yes | Never at scale — use only for static, never-changing clusters |
-| **Consistent hashing (ring)** | `O(k/n)` — only affected arc | Good with vnodes (±10%) | Yes | Cache, KV store, DB sharding — the production default |
+| **Consistent hashing (ring)** | `O(k/n)` — only affected arc | Good with vnodes (most nodes within ±10%) | Yes | Cache, KV store, DB sharding — the production default |
 | **Jump hash** | `O(k/n)` — same asymptotic | Perfect (exact) | No — sequential IDs only | Stateless partitioning, Kafka topic routing, homogeneous fleets |
 | **Rendezvous hashing** | `O(k/n)` | Good | Yes | Peer-to-peer routing, CDN cache selection, no central ring needed |
 
@@ -393,9 +393,9 @@ Rendezvous hashing (highest random weight) deserves a note: each node scores `HR
 
 <Pitfall title="Too few virtual nodes causes load imbalance">
 
-Using fewer than 100 vnodes per physical node produces dangerously uneven load distribution, especially during cluster bootstrap. With 10 nodes at 10 vnodes each, a single physical node can receive 2–3× the average traffic due to arc-size variance. The arc sizes follow an exponential distribution — the largest arc is statistically expected to be `ln(n)` times the average. At 10 total positions, `ln(10) ≈ 2.3×` imbalance is the expectation, not the worst case.
+Using fewer than 100 vnodes per physical node produces dangerously uneven load distribution, especially during cluster bootstrap. With 10 nodes at 1 vnode each, the busiest physical node receives about 3× the average traffic due to arc-size variance. The arc sizes follow an exponential distribution — the largest arc is statistically expected to be about `ln(n) + 0.6` times the average. At 10 total positions, `ln(10) + 0.6 ≈ 2.9×` imbalance is the expectation, not the worst case. At 10 vnodes each, the busiest node still receives about 1.5× the average.
 
-The fix is straightforward: use 150 vnodes as the baseline for homogeneous hardware. The ring memory cost is negligible (about 1 MB for 15,000 positions), and the load balancing improvement is dramatic. Cassandra defaults to `num_tokens: 256` for this reason.
+The fix is straightforward: use 150 vnodes as the baseline for homogeneous hardware. The ring memory cost is negligible (about 1 MB for 15,000 positions), and the load balancing improvement is dramatic. Cassandra shipped with `num_tokens: 256` for this reason up to version 3.11. Since 4.0 the default is 16: with more tokens, each node shares data with more peers, and that lowers availability. To keep the load even with so few, an allocator chooses the positions instead of placing them at random.
 
 </Pitfall>
 
@@ -417,7 +417,7 @@ Assign it 4× the vnode count. If the standard allocation is 150 vnodes per node
 
 <Curveball question="A node leaves the ring unexpectedly (crash). Before it's removed from the ring, clients still route to it and get errors. How do you handle the transition?">
 
-There are three layers of defense. First, the client SDK implements a **retry with failover**: on connection timeout to the primary node, immediately retry the next clockwise node in the preference list (the first replica). This is the same list returned by `getReplicaNodes` — clients should always hold the full preference list, not just the primary. Second, the health-checking layer (a gossip protocol or a heartbeat monitor) detects the node failure and removes it from the ring within the detection timeout (typically 5–30 seconds depending on the heartbeat interval). Third, **hinted handoff**: writes that were intended for the failed node are stored temporarily by the coordinator with a hint, and replayed to the recovering node once it rejoins. DynamoDB uses all three mechanisms. The key insight for the interviewer: there is an unavoidable window between crash and ring removal where the primary route fails — the replica failover in the client SDK is what keeps availability above 99.99% during that window.
+There are three layers of defense. First, the client SDK implements a **retry with failover**: on connection timeout to the primary node, immediately retry the next clockwise node in the preference list (the first replica). This is the same list returned by `getReplicaNodes` — clients should always hold the full preference list, not just the primary. Second, the health-checking layer (a gossip protocol or a heartbeat monitor) detects the node failure and removes it from the ring within the detection timeout (typically 5–30 seconds depending on the heartbeat interval). Third, **hinted handoff**: writes that were intended for the failed node are stored temporarily by the coordinator with a hint, and replayed to the recovering node once it rejoins. Hinted handoff comes from the Dynamo paper, and Cassandra uses it too. The key insight for the interviewer: there is an unavoidable window between crash and ring removal where the primary route fails — the replica failover in the client SDK is what keeps availability above 99.99% during that window.
 
 </Curveball>
 

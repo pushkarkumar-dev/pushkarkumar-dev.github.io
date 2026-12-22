@@ -9,7 +9,7 @@ companyFlavors: ["Stripe", "PayPal", "Adyen", "Braintree"]
 prerequisites: ["distributed-unique-id-generator", "distributed-locking-service", "distributed-kv-store"]
 relatedQuestions: ["amazon-product-catalog", "ticketmaster", "uber-ride-matching"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design Stripe's payment processing infrastructure: idempotent charge API, card tokenization and PCI-DSS scope isolation, the double-entry ledger for financial correctness, webhook delivery with at-least-once guarantees, and distributed money movement without distributed transactions."
 javaPackages:
   - "org.springframework.boot:spring-boot-starter-data-jpa:3.3.0"
@@ -43,7 +43,7 @@ Stripe was founded in 2010 with a singular ambition: make accepting payments on 
 
 The correctness requirements for a payments platform are categorically different from those for a social media feed or a search index. If a tweet is delivered twice to your timeline, the experience is slightly annoying. If a customer's credit card is charged twice for the same order, it triggers a dispute, a chargeback, reputational damage to the merchant, and a violated trust with the cardholder. Double charges in a system processing $1T annually could represent billions of dollars in financial harm. This asymmetry — where false positives (duplicate charges) are far more catastrophic than false negatives (a missed charge that requires a retry) — shapes every architectural decision. Stripe's systems prioritize financial correctness above raw availability. The system prefers returning an error to the merchant over processing a charge in an ambiguous state.
 
-PCI-DSS (Payment Card Industry Data Security Standard) is not optional background reading — it is a regulatory constraint that physically partitions Stripe's architecture. Any system that stores, processes, or transmits raw card numbers (PANs) must satisfy PCI-DSS Level 1 requirements: network segmentation, HSM-managed encryption keys, quarterly penetration testing, restricted personnel access, and comprehensive audit logging. The engineering consequence is that card data collection is deliberately exfiltrated to an isolated vault service via browser-level JavaScript (Stripe.js) before it ever touches Stripe's API servers. Application engineers working on the charge API or fraud systems never handle raw card numbers — they only see opaque tokens. This scope isolation is not just a compliance checkbox; it reduces the blast radius of any future breach and massively simplifies the security audit surface.
+PCI-DSS (Payment Card Industry Data Security Standard) is not optional background reading — it is a regulatory constraint that physically partitions Stripe's architecture. Any system that stores, processes, or transmits raw card numbers (PANs) must satisfy PCI-DSS Level 1 requirements: network segmentation, HSM-managed encryption keys, penetration tests every year and vulnerability scans every quarter, restricted personnel access, and comprehensive audit logging. The engineering consequence is that card data collection is deliberately exfiltrated to an isolated vault service via browser-level JavaScript (Stripe.js) before it ever touches Stripe's API servers. Application engineers working on the charge API or fraud systems never handle raw card numbers — they only see opaque tokens. This scope isolation is not just a compliance checkbox; it reduces the blast radius of any future breach and massively simplifies the security audit surface.
 
 ## Clarifying questions
 
@@ -82,7 +82,7 @@ PCI-DSS (Payment Card Industry Data Security Standard) is not optional backgroun
 - **Idempotency cache**: $2{,}894$ unique charges/s × 24h TTL window = $\approx 250\text{M}$ cached responses simultaneously in Redis. At avg 200 bytes per serialized ChargeObject: $250\text{M} \times 200 = 50\text{ GB}$ Redis memory — well within a single Redis Cluster.
 - **Webhook delivery**: 1 Kafka event per charge $\times 2{,}894$/s = $2{,}894$ webhooks/s baseline; with an average of 3 delivery attempts per event (including retries): $2{,}894 \times 3 = 8{,}682$ delivery attempts/s to merchant endpoints.
 - **Card vault storage**: 500M stored payment methods × 200 bytes per record = **100 GB** — storage is inexpensive; the vault's bottleneck is HSM throughput (encryptions per second) not disk.
-- **Acquirer connections**: assuming 10 acquiring banks worldwide; each sustains $\approx 1{,}447$ charge authorizations/s at baseline — well within modern ISO 8583 connection pool capacity (each bank link handles thousands/s).
+- **Acquirer connections**: assuming 10 acquiring banks worldwide; each sustains $\approx 289$ charge authorizations/s at baseline and $\approx 1{,}447$ at peak — well within modern ISO 8583 connection pool capacity (each bank link handles thousands/s).
 </Capacity>
 
 ## API design
@@ -155,6 +155,7 @@ CREATE TABLE charges (
 );
 CREATE INDEX idx_charges_customer ON charges(customer_id, created_at DESC);
 CREATE INDEX idx_charges_merchant ON charges(merchant_id, created_at DESC);
+CREATE INDEX idx_charges_pending ON charges(created_at) WHERE status = 'pending'; -- for the reconciliation job
 ```
 
 The `UNIQUE (merchant_id, idempotency_key)` constraint is the database-level safety net for idempotency — even if Redis fails, a duplicate insert will fail with a unique constraint violation, and the handler can return the existing charge.
@@ -172,7 +173,7 @@ CREATE TABLE ledger_entries (
   created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX idx_ledger_account ON ledger_entries(account_id, created_at DESC);
-CREATE INDEX idx_ledger_reference ON ledger_entries(reference_id);
+CREATE UNIQUE INDEX uq_ledger_reference ON ledger_entries(reference_id, reference_type, account_id);
 ```
 
 No `UPDATE` or `DELETE` ever executes against this table. Corrections are new entry pairs (a reversal debit + credit). This immutability makes the ledger auditable: you can reconstruct any account's balance at any historical timestamp with `SUM(amount_cents) WHERE account_id = ? AND created_at <= ?`.
@@ -228,35 +229,21 @@ A Kafka topic `webhook-events` (partitioned by `merchant_id`) feeds the delivery
 
 <Mermaid diagram={`flowchart TD
     A[Browser / Mobile App] -->|Stripe.js iframe POST card details| V[Vault Service PCI-isolated VPC]
-    V -->|HSM encrypt PAN| HSM[HSM Hardware Security Module]
-    HSM -->|AES-256 ciphertext| V
+    V <-->|encrypt and decrypt the PAN, AES-256| HSM[HSM Hardware Security Module]
     V -->|INSERT payment_methods| VDB[(Vault DB)]
     V -->|return pm_xxx token| A
     A -->|POST /v1/charges amount + pm_xxx + Idempotency-Key| API[Charge API]
-    API -->|GET idempotent cache key| RC[(Redis Cache)]
-    RC -->|cache HIT| API
-    API -->|cache HIT: return cached ChargeObject| A
-    API -->|cache MISS: SET NX lock key 30s| RC
-    RC -->|lock acquired| API
+    API <-->|GET result, SET NX lock 30s| RC[(Redis Cache)]
     API -->|INSERT charge status=pending| PG[(PostgreSQL)]
-    API -->|RPC tokenAuthorize pm_xxx| V
-    V -->|decrypt PAN from HSM| HSM
-    V -->|PAN + amount + currency| ACQ[Acquiring Bank ISO 8583]
-    ACQ -->|auth_code + response_code 200ms| V
-    V -->|acquirer response| API
+    API <-->|authorize pm_xxx| V
+    V <-->|PAN + amount, answers with auth_code| ACQ[Acquiring Bank ISO 8583]
     API -->|UPDATE charge status=succeeded| PG
     API -->|INSERT 2 ledger entries debit+credit| PG
-    API -->|SET idempotency cache 24h TTL| RC
-    API -->|DEL lock key| RC
     API -->|Produce charge.succeeded| KF[Kafka webhook-events]
-    API -->|return ChargeObject 200 OK| A
+    API -->|ChargeObject, new or cached| A
     KF -->|consume| WW[Webhook Worker]
-    WW -->|fetch endpoint URL + HMAC secret| PG
-    WW -->|POST event + Stripe-Signature header| ME[Merchant Endpoint]
-    ME -->|200 OK| WW
-    WW -->|UPDATE delivery_status=delivered| PG
-    ME -->|5xx or timeout| WW
-    WW -->|exponential backoff retry schedule| WW`} />
+    WW -->|fetch endpoint URL + HMAC secret, later UPDATE delivery_status| PG
+    WW <-->|POST signed event. On 5xx or timeout: retry later| ME[Merchant Endpoint]`} />
 
 **Card charge flow (step by step)**
 
@@ -266,14 +253,14 @@ A Kafka topic `webhook-events` (partitioned by `merchant_id`) feeds the delivery
 4. The Charge API computes `cache_key = "idempotent:{merchant_id}:{idempotency_key}"` and checks Redis. On a cache hit, the cached `ChargeObject` is returned immediately — no money moves again.
 5. On a cache miss, the API acquires a distributed lock (`SET NX` on `lock:{cache_key}` with 30-second TTL). If lock acquisition fails, the request waits briefly and re-checks the cache (the lock holder may have completed).
 6. The API persists a `charge` row in PostgreSQL with `status = pending` — this is the durable record of intent before any money moves.
-7. The API makes an RPC to the Vault Service: "authorize payment method `pm_xxx` for `$29.99 USD`." The Vault Service decrypts the PAN via the HSM and submits an ISO 8583 authorization request to the acquiring bank.
+7. The API makes an RPC to the Vault Service: "authorize payment method `pm_xxx` for `$29.99 USD`, reference `ch_xxx`." The Vault Service decrypts the PAN via the HSM and submits an ISO 8583 authorization request to the acquiring bank.
 8. The acquiring bank responds in ~200ms with an authorization code and response code. The Vault Service returns this to the Charge API without ever exposing the PAN.
 9. In a single database transaction, the API updates `charges.status = succeeded` and inserts two `ledger_entries` rows: `(customer_account, -2999, 'usd')` and `(stripe_revenue_pool, +2999, 'usd')`.
 10. The API writes the serialized `ChargeObject` to Redis with a 24-hour TTL, releases the lock, publishes a `charge.succeeded` event to the Kafka topic, and returns the `ChargeObject` to the merchant.
 
 **Webhook delivery flow**
 
-A Kafka consumer group of Webhook Workers consumes from the `webhook-events` topic. For each event: (1) fetch the merchant's endpoint URL and HMAC secret from a config store; (2) serialize the event payload as JSON; (3) compute `Stripe-Signature: t=<timestamp>,v1=<HMAC-SHA256(secret, timestamp.payload)>`; (4) POST to the merchant's endpoint with a 5-second timeout. A 2xx response marks the event delivered. Any other result schedules a retry with exponential backoff: 1 minute, 5 minutes, 30 minutes, 2 hours, 8 hours, 24 hours, up to three additional 24-hour attempts (72 hours total). After 72 hours without a successful delivery, the event is marked `failed` and the merchant is alerted via dashboard notification.
+A Kafka consumer group of Webhook Workers consumes from the `webhook-events` topic. For each event: (1) fetch the merchant's endpoint URL and HMAC secret from a config store; (2) serialize the event payload as JSON; (3) compute `Stripe-Signature: t=<timestamp>,v1=<HMAC-SHA256(secret, timestamp.payload)>`; (4) POST to the merchant's endpoint with a 5-second timeout. A 2xx response marks the event delivered. Any other result schedules a retry with exponential backoff: 1 minute, 5 minutes, 30 minutes, 2 hours, 8 hours, then every 12 hours until 72 hours have passed. After 72 hours without a successful delivery, the event is marked `failed` and the merchant is alerted via dashboard notification.
 
 ## Deep dives
 
@@ -293,13 +280,15 @@ The database-level `UNIQUE (merchant_id, idempotency_key)` constraint is the las
 
 The key insight here is that idempotency cache + distributed lock together make the charge endpoint behave as if it were atomic, even though the underlying sequence — Redis check, lock acquire, DB write, bank call, DB update, cache write — is not atomic. The lock prevents concurrent races; the cache prevents redundant processing after the fact; the DB constraint prevents the rare case where both fail.
 
+**A charge that stays `pending`.** The bank can approve a charge and the database write after it can still fail, or the API server can crash while it waits. The cardholder's money is then taken or held, but the row says `pending`, and a retry with the same key only gets that row back. A reconciliation job settles these charges. Every minute it reads the rows that have been `pending` for more than 5 minutes, when no request can still be on its way, and asks the bank about each one by its `charge_id`, which every authorization request carries as its reference. If the bank approved, the job writes `succeeded` and the two ledger rows in one transaction, as the API would have done. If the bank declined, or never saw the request, the job writes `failed`. Either way it publishes the webhook event, so the merchant learns the outcome. Running the job twice does no harm: the unique index on `ledger_entries` refuses the same pair a second time.
+
 ### PCI-DSS scope isolation
 
 PCI-DSS Level 1 (required for Stripe's volume) mandates that any system storing, processing, or transmitting cardholder data must satisfy 12 requirement domains including network segmentation, access control, cryptography, monitoring, and testing. The engineering response is to minimize PCI scope to the smallest possible subsystem.
 
-The architecture achieves this in layers. First, **client-side isolation via Stripe.js**: the payment form renders inside an `<iframe>` served from `js.stripe.com` — a Stripe-controlled origin. The parent merchant page cannot access the iframe's DOM via JavaScript due to same-origin policy. Card numbers entered in the iframe are posted directly from the iframe to Stripe's vault endpoint; the card data never appears in the merchant's JavaScript heap, never touches the merchant's servers, and never flows through the merchant's network. This keeps the merchant entirely out of PCI scope.
+The architecture achieves this in layers. First, **client-side isolation via Stripe.js**: the payment form renders inside an `<iframe>` served from `js.stripe.com` — a Stripe-controlled origin. The parent merchant page cannot access the iframe's DOM via JavaScript due to same-origin policy. Card numbers entered in the iframe are posted directly from the iframe to Stripe's vault endpoint; the card data never appears in the merchant's JavaScript heap, never touches the merchant's servers, and never flows through the merchant's network. The merchant still has to confirm PCI compliance every year, but only with the shortest self-assessment questionnaire (SAQ A).
 
-Second, **vault service network isolation**: the Vault Service runs in a separate VPC with no public-internet inbound routes. It is reachable only via internal mTLS connections from authorized Stripe services (the Charge API, the Subscription billing service). The Vault DB (containing encrypted PANs) has no outbound internet route; its only connection is to the HSM cluster on a dedicated hardware segment. Audit logs of every decrypt operation are written to an append-only log store with tamper-detection checksums.
+Second, **vault service network isolation**: the Vault Service runs in a separate VPC with exactly one public entry: the tokenize endpoint, behind its own TLS edge inside the PCI zone, which takes a card and returns a token. Everything that uses a stored card is reachable only via internal mTLS connections from authorized Stripe services (the Charge API, the Subscription billing service). The Vault DB (containing encrypted PANs) has no internet route in either direction and accepts connections only from the Vault Service, which also talks to the HSM cluster on a dedicated hardware segment. Audit logs of every decrypt operation are written to an append-only log store with tamper-detection checksums.
 
 Third, **HSM key management**: AES-256 encryption keys are generated and stored inside Hardware Security Modules (e.g., Thales Luna HSMs). The key material never appears in plaintext in any software process. The Vault Service calls the HSM API to encrypt/decrypt — the HSM performs the operation in hardware and returns only the ciphertext or plaintext. Key rotation is automated quarterly without re-encrypting stored PANs (envelope encryption: a data encryption key (DEK) per record, wrapped with the HSM-managed key encryption key (KEK); only the KEK needs rotation, which re-wraps all DEKs without touching ciphertext).
 
@@ -318,7 +307,7 @@ entry_id | account_id              | amount_cents | reference_id | reference_typ
 1002     | stripe:revenue_pool_usd | +2999        | ch_1OvX...   | charge
 ```
 
-A subsequent $3.00 platform fee and $26.99 merchant payout:
+A subsequent \$3.00 platform fee and \$26.99 merchant payout:
 
 ```
 entry_id | account_id              | amount_cents | reference_id | reference_type
@@ -345,7 +334,7 @@ Stripe uses a saga pattern — a sequence of local transactions with compensatin
 4. **Await bank confirmation**: ACH transfers settle within 1–3 business days. A background poller queries the bank API (or processes SFTP file drops) for settlement confirmation.
 5. **Mark settled**: on confirmation, UPDATE `payouts.status = paid`, INSERT final `ledger_entries` rows (debit `payout:po_xxx_pending`, credit `merchant_bank:external`), publish `payout.paid` Kafka event.
 
-**Failure handling**: if step 3 fails (bank API returns an error), execute a compensating transaction: INSERT two `ledger_entries` rows reversing step 2 (re-credit `stripe:revenue_pool_usd`, debit `payout:po_xxx_pending` to zero it out), UPDATE `payouts.status = failed`. If step 4 times out (bank does not respond), the background poller continues retrying using the stored bank reference number — the ACH instruction was submitted, so Stripe does not resubmit (bank reference prevents duplicate wire transfers). If step 5 fails (DB write fails), the background poller retries the confirmation processing — idempotent because writing the same ledger entries with the same `reference_id` will trigger the `(reference_id, reference_type)` unique index.
+**Failure handling**: if step 3 fails (bank API returns an error), execute a compensating transaction: INSERT two `ledger_entries` rows reversing step 2 (re-credit `stripe:revenue_pool_usd`, debit `payout:po_xxx_pending` to zero it out), UPDATE `payouts.status = failed`. If step 4 times out (bank does not respond), the background poller continues retrying using the stored bank reference number — the ACH instruction was submitted, so Stripe does not resubmit (bank reference prevents duplicate wire transfers). If step 5 fails (DB write fails), the background poller retries the confirmation processing — idempotent because the unique index on `(reference_id, reference_type, account_id)` refuses the same ledger entry a second time. Each step writes its own `reference_type` (`payout`, `payout_settled`, `payout_reversal`), so later entries for the same payout still go in.
 
 The key insight: no component in this flow requires a distributed transaction across Stripe's database and the bank's systems. Each step is a local, ACID transaction. The saga's state machine is persisted in the `payouts` table. Failure at any step either leaves a consistent intermediate state (that the poller can recover from) or is immediately compensated.
 
@@ -371,7 +360,7 @@ package com.stripe.payments.service;
 
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import java.util.concurrent.TimeUnit;
 
 @Service
@@ -382,17 +371,20 @@ public class IdempotentChargeService {
     private final LedgerRepository ledgerRepository;
     private final AcquirerClient acquirerClient;
     private final ObjectMapper mapper;
+    private final TransactionTemplate tx;
 
     public IdempotentChargeService(StringRedisTemplate redis,
                                    ChargeRepository chargeRepository,
                                    LedgerRepository ledgerRepository,
                                    AcquirerClient acquirerClient,
-                                   ObjectMapper mapper) {
+                                   ObjectMapper mapper,
+                                   TransactionTemplate tx) {
         this.redis = redis;
         this.chargeRepository = chargeRepository;
         this.ledgerRepository = ledgerRepository;
         this.acquirerClient = acquirerClient;
         this.mapper = mapper;
+        this.tx = tx;
     }
 
     public ChargeResult processCharge(ChargeRequest request) throws Exception {
@@ -423,16 +415,20 @@ public class IdempotentChargeService {
         }
     }
 
-    @Transactional
     private ChargeResult executeCharge(ChargeRequest request) {
+        // save() commits on its own: the pending row is there before the bank is asked
         ChargeEntity charge = chargeRepository.save(
                 ChargeEntity.pending(request));
-        AcquirerResponse resp = acquirerClient.authorize(
+        // no transaction is open during the ~200 ms bank call
+        // the bank gets the charge id, so the reconciliation job can ask about a charge left pending
+        AcquirerResponse resp = acquirerClient.authorize(charge.getChargeId(),
                 request.paymentMethodId(), request.amountCents(), request.currency());
         if (resp.approved()) {
             charge.markSucceeded(resp.authCode());
-            chargeRepository.save(charge);
-            ledgerRepository.saveAll(LedgerEntry.forCharge(charge));
+            tx.executeWithoutResult(status -> {   // charge and both ledger rows, or nothing
+                chargeRepository.save(charge);
+                ledgerRepository.saveAll(LedgerEntry.forCharge(charge));
+            });
             return ChargeResult.success(charge);
         } else {
             charge.markFailed(resp.declineCode());
@@ -592,7 +588,7 @@ The first layer of defense is the database `UNIQUE (merchant_id, idempotency_key
 
 The degraded experience: p99 latency increases as duplicate requests hit the database rather than Redis; the DB primary becomes a bottleneck if duplicate-request volume is high (Cyber Monday retry storms are real). Mitigation: pre-configure read replicas to serve the idempotency key SELECT queries; shed load via the rate limiter; implement a local in-process cache (Caffeine, 100ms TTL) as a partial substitute for Redis that covers same-process duplicates.
 
-Alert on Redis degradation immediately and implement an auto-recovery playbook that promotes a replica to primary — the idempotency cache TTL is 24 hours, so a 2-minute Redis outage means ~0.2% of idempotency keys are lost (the ones set in that window). For those, the DB constraint is the backstop.
+Alert on Redis degradation immediately and implement an auto-recovery playbook that promotes a replica to primary — the idempotency cache TTL is 24 hours, so a 2-minute Redis outage means ~0.14% of idempotency keys are lost (the ones set in that window). For those, the DB constraint is the backstop.
 </Curveball>
 
 <Curveball>

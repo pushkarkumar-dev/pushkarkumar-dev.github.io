@@ -9,7 +9,7 @@ companyFlavors: ["Discord", "Slack", "TeamSpeak", "IRC"]
 prerequisites: ["slack", "whatsapp-messenger", "consistent-hashing"]
 relatedQuestions: ["slack", "whatsapp-messenger", "zoom-video-conferencing"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design Discord's real-time messaging infrastructure: persistent WebSocket fleet across millions of connections, guild sharding, voice channel SFU, online presence at scale, and the Cassandra message store behind 4 billion messages per day."
 javaPackages:
   - "io.lettuce:lettuce-core:6.3.2.RELEASE"
@@ -73,7 +73,7 @@ Discord's growth path also created engineering tensions that differ from enterpr
 - **Delivery latency**: p99 < 100ms from message send to delivery for online recipients on the same geographic region.
 - **Availability**: 99.99% for the gateway and message send paths; planned for multi-region active-active deployment.
 - **Durability**: messages must never be lost after acknowledgement; Cassandra replication factor 3 across availability zones.
-- **Presence freshness**: presence state must reflect reality within 5 seconds; stale presence (missed heartbeats) expires via Redis TTL.
+- **Presence freshness**: logins, clean disconnects and status changes must show within 5 seconds; a client that disappears without a word (missed heartbeats) expires via Redis TTL within 120 seconds.
 - **Voice quality**: voice latency < 50ms within a region; the SFU must support up to 50,000 simultaneous voice participants per large-guild event.
 
 <Capacity title="Discord Capacity Estimates">
@@ -287,6 +287,10 @@ Key: session:{session_id}
 Value: {"user_id":123,"gateway_addr":"gw-03.us-east-1:9000","seq":1337,"guilds":[guild_id_1,...]}
 TTL: 600 seconds (refreshed on heartbeat)
 
+Key: gateway:{user_id}
+Value: gw-03.us-east-1:9000  -- where fan-out finds this user's connection
+TTL: 600 seconds (refreshed on heartbeat)
+
 Key: user_guilds:{user_id}
 Type: Redis SET
 Value: {guild_id_1, guild_id_2, ...}
@@ -299,40 +303,34 @@ The `members:{guild_id}` Redis SET is the performance-critical structure for fan
 
 <Mermaid diagram={`flowchart TD
     A[Client] -->|WebSocket OP2 IDENTIFY| B[Gateway Server]
-    B -->|Auth token, load guilds| C[Auth Service]
-    B -->|SETEX session:xyz| D[Redis Cluster]
-    B -->|SADD members:guildId| D
+    B -->|check token| C[Auth Service]
+    B -->|session, gateway, members, presence| D[Redis Cluster]
     A -->|POST /channels/id/messages| E[Message API]
-    E -->|Assign Snowflake ID| E
-    E -->|INSERT channel_id bucket message_id| F[Cassandra]
+    E -->|Assign Snowflake ID, then INSERT message| F[Cassandra]
     E -->|Produce key=guildId| G[Kafka guild-messages]
     G -->|Consume partitioned by guildId| H[Fan-out Service]
-    H -->|SMEMBERS members:guildId| D
-    H -->|HGET session:userId per member| D
-    H -->|Group by gateway_addr| H
-    H -->|gRPC pushEvent userIds event| B
+    H -->|SMEMBERS, then GET gateway of each| D
+    H -->|One gRPC pushEvent for each gateway| B
     B -->|OP0 MESSAGE_CREATE| A
     subgraph Presence Flow
     A -->|OP1 Heartbeat seq=N| B
-    B -->|SETEX presence:userId 120s| D
-    B -->|if status changed produce PRESENCE_UPDATE| G
-    G -->|Fan-out service SMEMBERS each guild| D
+    B -->|on OP3 status change produce PRESENCE_UPDATE| G
     end`} />
 
 **Message send flow (step by step)**
 
 1. Client sends an HTTP POST to the Message API (REST, not WebSocket). The API validates the user's permissions for the target channel by checking `permission_overwrites` from PostgreSQL cache.
 2. The API generates a Snowflake message ID: `(milliseconds_since_discord_epoch << 22) | (worker_id << 12) | increment`. The Snowflake encodes the timestamp, making it both a unique ID and a time cursor for Cassandra range scans.
-3. The API writes the message row to Cassandra with partition key `(channel_id, bucket)`. Cassandra write quorum is LOCAL_QUORUM (2 of 3 replicas in the same AZ). The API waits for the Cassandra write acknowledgement before responding 200 to the client.
+3. The API writes the message row to Cassandra with partition key `(channel_id, bucket)`. Cassandra write quorum is LOCAL_QUORUM (2 of the 3 replicas in the local region, each in its own AZ). The API waits for the Cassandra write acknowledgement before responding 200 to the client.
 4. The API publishes a `GuildMessageEvent` to the Kafka topic `guild-messages` with key `guild_id.toString()`. Kafka's default partitioner routes messages with the same key to the same partition, guaranteeing ordering within a guild.
 5. The Guild Fan-out Service (stateless, horizontally scalable) consumes from `guild-messages`. Each consumer instance is assigned specific Kafka partitions, which correspond to specific guild ID ranges — this creates natural affinity so that messages from the same large guild are always processed by the same consumer instance, keeping Redis `SMEMBERS` results warm in the consumer's local cache.
-6. The consumer calls `SMEMBERS members:{guild_id}` to retrieve all currently-online user IDs. For the average guild (15 online members) this is a trivial Redis operation. For a large guild (50K online members), this returns 50K user IDs — still a single Redis call, though the subsequent processing is the bottleneck.
-7. For each online user ID, the consumer retrieves `session:{user_id}` from Redis to get the `gateway_addr`. These are batched into a single Redis pipeline call to minimize round trips.
+6. The consumer calls `SMEMBERS members:{guild_id}` to retrieve all currently-online user IDs. For the average guild (15 online members) this is a trivial Redis operation. For a large guild (50K online members), this would return 50K user IDs — still a single Redis call, though the subsequent processing is the bottleneck. That is why guilds with more than 10,000 online members skip steps 6 to 8 (see the deep dive below).
+7. For each online user ID, the consumer retrieves `gateway:{user_id}` from Redis to get the `gateway_addr`. These are batched into a single Redis pipeline call to minimize round trips. (If a user may be online on several devices, store a SET of addresses per user.)
 8. The consumer groups user IDs by `gateway_addr`, then makes one gRPC call per distinct gateway server: `GatewayRpcService.PushEvent(gateway_addr, [user_id_list], event_payload)`. The gateway server, upon receiving this gRPC call, looks up each user's WebSocket connection and writes the `MESSAGE_CREATE` event.
 
 **Presence update flow**
 
-Every 41.25 seconds the client sends Opcode 1 (HEARTBEAT). The gateway responds with Opcode 11 (ACK) and calls `SETEX presence:{user_id} 120 {json}` to refresh the TTL. If the status field in the incoming heartbeat differs from the cached value, the gateway also publishes a `PRESENCE_UPDATE` event to Kafka. The fan-out service handles presence fan-out by iterating `user_guilds:{user_id}` (the set of guilds the user belongs to) and, for each guild, pushing the `PRESENCE_UPDATE` event to online members of that guild via the same gRPC mechanism. When a heartbeat is missed and the 120s TTL expires, Redis passive expiration handles "going offline" detection; a separate TTL expiry listener (Redis keyspace notifications) publishes an offline event.
+Every 41.25 seconds the client sends Opcode 1 (HEARTBEAT). The gateway responds with Opcode 11 (ACK) and calls `SETEX presence:{user_id} 120 {json}` to refresh the TTL. When the user changes status, the client sends Opcode 3 (Update Presence) at once; the gateway stores the new value and publishes a `PRESENCE_UPDATE` event to Kafka. The fan-out service handles presence fan-out by iterating `user_guilds:{user_id}` (the set of guilds the user belongs to) and, for each guild, pushing the `PRESENCE_UPDATE` event to online members of that guild via the same gRPC mechanism. When a heartbeat is missed and the 120s TTL expires, Redis passive expiration handles "going offline" detection; a separate TTL expiry listener (Redis keyspace notifications) publishes an offline event.
 
 ## Deep dives
 
@@ -340,7 +338,7 @@ Every 41.25 seconds the client sends Opcode 1 (HEARTBEAT). The gateway responds 
 
 Discord calls guilds with more than 250,000 members "very large servers" (VLS). The fan-out challenge for VLS is significant: a single message from a popular channel can require 50,000 WebSocket pushes, all expected within 100ms. Naive per-member enumeration is untenable at this scale for several reasons. First, iterating 50,000 session lookups from Redis, even pipelined, introduces latency. Second, making thousands of individual gRPC calls to gateway servers wastes CPU. Third, the fan-out service becomes a bottleneck if a single large guild fires multiple messages in rapid succession.
 
-Discord's production solution for VLS is a **gateway subscription model**. Rather than the fan-out service enumerating members, each Gateway Server *subscribes* to the Kafka topic for guilds where it has active connections. When a message for a VLS arrives in Kafka, every subscribed gateway server receives it from Kafka directly and delivers it to its locally-connected members. This inverts the fan-out model: instead of the fan-out service knowing about all gateways and pushing to them, each gateway pulls from the relevant guild topic. The fan-out service is only needed for small-to-medium guilds where per-member enumeration is cheap.
+One good answer for VLS is a **gateway subscription model**. (Discord itself does it differently: relay processes sit between the guild and its users' sessions.) Rather than the fan-out service enumerating members, each Gateway Server *subscribes* to the Kafka topic for guilds where it has active connections, in a consumer group of its own. When a message for a VLS arrives in Kafka, every subscribed gateway server receives it from Kafka directly and delivers it to its locally-connected members. This inverts the fan-out model: instead of the fan-out service knowing about all gateways and pushing to them, each gateway pulls from the relevant guild topic. The fan-out service is only needed for small-to-medium guilds where per-member enumeration is cheap.
 
 For guilds below the VLS threshold, the explicit enumeration model described above works well. The bucket boundary (at roughly 10,000 online members) is tuned empirically based on the cost of Redis SMEMBERS vs. Kafka consumer group overhead.
 
@@ -353,12 +351,12 @@ The connection lifecycle is:
 1. Client connects to `wss://gateway.discord.gg`. A load balancer (L4, not L7, to avoid WebSocket upgrade overhead) routes the TCP connection to a gateway pod using least-connections balancing.
 2. The gateway immediately sends Opcode 10 (HELLO) with the `heartbeat_interval` (41,250ms).
 3. Client sends Opcode 2 (IDENTIFY) with token and intents. Gateway validates the token against the Auth Service (Redis-cached token → user_id mapping), loads the user's guild list, and streams the initial state as a `READY` event containing guild IDs (but not full guild data — clients lazy-load guild details via REST).
-4. Gateway registers the session: `SETEX session:{session_id} 600 {user_id, gateway_addr, seq, guilds}`.
+4. Gateway registers the session for a later resume: `SETEX session:{session_id} 600 {user_id, gateway_addr, seq, guilds}`, and the address for fan-out: `SETEX gateway:{user_id} 600 {gateway_addr}`.
 5. Gateway registers online presence: for each guild the user belongs to, calls `SADD members:{guild_id} {user_id}`.
 
 On disconnect (clean or dirty), the gateway calls `SREM members:{guild_id} {user_id}` for each guild and publishes a `PRESENCE_UPDATE` (offline) event. If the disconnect is dirty (TCP reset without close frame), the heartbeat miss + TTL expiry mechanism handles cleanup within 120 seconds.
 
-Session resume (Opcode 6) is the critical reliability mechanism. After a reconnect, the client sends its `session_id` and last received `seq` number. If the session is still alive in Redis and the replay buffer covers the gap, the gateway streams the missed events without requiring a full state reload. Missed events beyond the buffer cause a session invalidation: the gateway responds with close code 4007 (Invalid Session) and the client must IDENTIFY fresh.
+Session resume (Opcode 6) is the critical reliability mechanism. After a reconnect, the client sends its `session_id` and last received `seq` number. If the session is still alive in Redis and the replay buffer covers the gap, the gateway streams the missed events without requiring a full state reload. Missed events beyond the buffer cause a session invalidation: the gateway responds with Opcode 9 (Invalid Session) and the client must IDENTIFY fresh.
 
 ### Message storage: Cassandra time-bucketing in depth
 
@@ -388,7 +386,7 @@ A paginated history query `GET /channels/{id}/messages?limit=50&before={message_
 
 1. Compute `before_bucket = getBucket(before_message_id)`.
 2. Execute: `SELECT * FROM messages WHERE channel_id = ? AND bucket = ? AND message_id < ? LIMIT 50`.
-3. If the result set has fewer than 50 rows, the page spans a bucket boundary. Decrement `bucket` and continue scanning until 50 results are accumulated or bucket underflows (channel has no more history).
+3. If the result set has fewer than 50 rows, the page spans a bucket boundary. Decrement `bucket` and continue scanning until 50 results are accumulated or you pass the week the channel was created (`getBucket(channel_id)`, since the channel ID is a Snowflake too).
 
 Bucket boundary crossings are rare for most queries (the last 50 messages almost always fit in the current bucket) but must be handled correctly for long-running channels scrolling back through years of history.
 
@@ -404,7 +402,7 @@ Presence is the hardest scaling problem in Discord's design because it is inhere
 
 **Online-only Redis materialization.** The `members:{guild_id}` Redis SET contains only currently-online members. Total membership (potentially 500K) lives in PostgreSQL. The online subset (perhaps 10% = 50K for a large guild) lives in Redis. Fan-out complexity is proportional to the online subset, not total membership.
 
-**Large guild presence cap.** For guilds above a threshold (Discord's VLS threshold), the client only receives presence data for members the client has recently interacted with or has added as friends, rather than the full 50K-member online set. This "lazy presence" model is triggered by the gateway when it detects a very large server in the user's guild list. The client can explicitly request member presence data via Opcode 14 (Request Guild Members) for specific ranges of the member list, enabling the UI to virtualize the member sidebar.
+**Large guild presence cap.** For guilds above a threshold (Discord's VLS threshold), the client only receives presence data for members the client has recently interacted with or has added as friends, rather than the full 50K-member online set. This "lazy presence" model is triggered by the gateway when it detects a very large server in the user's guild list. The client can explicitly request member presence data via Opcode 8 (Request Guild Members) for up to 100 user IDs at a time, so the UI only loads the part of the member sidebar that is on screen.
 
 **Heartbeat-driven TTL expiry.** Presence does not require an explicit "go offline" API call. The 120s TTL on `presence:{user_id}` means that if a client closes without a clean disconnect (e.g., laptop lid closed), the stale presence naturally expires within two minutes. Redis keyspace notifications can trigger a cleanup job, but even without active cleanup the system self-heals within the TTL window.
 
@@ -433,6 +431,7 @@ package com.example.discord.fanout;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
+import io.lettuce.core.KeyValue;
 import io.lettuce.core.api.sync.RedisCommands;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -463,33 +462,30 @@ public class GuildFanoutService {
                    containerFactory = "kafkaListenerContainerFactory")
     public void fanOutMessage(ConsumerRecord<String, GuildMessageEvent> record) {
         GuildMessageEvent event = record.value();
-        Set<String> onlineUserIds = redis.smembers("members:" + event.guildId());
+        String membersKey = "members:" + event.guildId();
 
-        if (onlineUserIds.size() > LARGE_GUILD_THRESHOLD) {
-            gatewayClient.broadcastToGuildSubscribers(event.guildId(), event);
-            return;
-        }
+        // large guild: the gateways read this topic themselves, nothing to push here
+        if (redis.scard(membersKey) > LARGE_GUILD_THRESHOLD) return;
 
-        List<String> sessionKeys = onlineUserIds.stream()
-            .map(uid -> "session:" + uid)
+        List<String> onlineUserIds = new ArrayList<>(redis.smembers(membersKey));
+        if (onlineUserIds.isEmpty()) return;
+
+        List<String> gatewayKeys = onlineUserIds.stream()
+            .map(uid -> "gateway:" + uid)
             .collect(Collectors.toList());
 
-        List<KeyValue<String, String>> sessions = redis.mget(sessionKeys.toArray(new String[0]));
+        List<KeyValue<String, String>> gateways = redis.mget(gatewayKeys.toArray(new String[0]));
 
         Map<String, List<String>> gatewayToUsers = new HashMap<>();
-        for (int i = 0; i < sessions.size(); i++) {
-            if (sessions.get(i) == null) continue;
-            String gatewayAddr = extractGatewayAddr(sessions.get(i).getValue());
-            String userId = onlineUserIds.toArray(new String[0])[i];
+        for (int i = 0; i < gateways.size(); i++) {
+            if (!gateways.get(i).hasValue()) continue; // expired: not connected any more
+            String gatewayAddr = gateways.get(i).getValue();
+            String userId = onlineUserIds.get(i); // MGET answers in the order of the keys
             gatewayToUsers.computeIfAbsent(gatewayAddr, k -> new ArrayList<>()).add(userId);
         }
 
         gatewayToUsers.forEach((gatewayAddr, userIds) ->
             gatewayClient.pushEvent(gatewayAddr, userIds, event));
-    }
-
-    private String extractGatewayAddr(String sessionJson) {
-        return sessionJson.replaceAll(".*\"gateway_addr\":\"([^\"]+)\".*", "$1");
     }
 }
 ```
@@ -503,7 +499,8 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.data.cassandra.core.CassandraTemplate;
 import org.springframework.http.ResponseEntity;
-import java.util.List;
+import com.datastax.oss.driver.api.core.cql.SimpleStatement;
+import java.util.*;
 
 @RestController
 @RequestMapping("/api/v10/channels/{channelId}/messages")
@@ -550,13 +547,15 @@ public class MessageController {
             @RequestParam(required = false) Long before) {
 
         long cursorId = before != null ? before : Long.MAX_VALUE;
-        int bucket = getBucket(cursorId);
+        int bucket = before != null ? getBucket(before)
+            : (int) ((System.currentTimeMillis() - DISCORD_EPOCH) / WEEK_MS); // this week
+        int oldest = getBucket(Long.parseLong(channelId)); // no message is older than its channel
         List<MessageResponse> results = new ArrayList<>();
 
-        while (results.size() < limit && bucket >= 0) {
-            var rows = cassandra.select(
+        while (results.size() < limit && bucket >= oldest) {
+            var rows = cassandra.select(SimpleStatement.newInstance(
                 "SELECT * FROM messages WHERE channel_id=? AND bucket=? AND message_id<? LIMIT ?",
-                MessageRow.class, channelId, bucket, cursorId, limit - results.size());
+                Long.parseLong(channelId), bucket, cursorId, limit - results.size()), MessageRow.class);
             rows.stream().map(MessageResponse::from).forEach(results::add);
             cursorId = Long.MAX_VALUE;
             bucket--;
@@ -598,11 +597,11 @@ public class MessageController {
       "Gateways maintain Redis subscriptions; connection loss drops subscription silently"
     ],
     [
-      "Discord's actual (Kafka + gateway subscription + ScyllaDB)",
+      "This design (Kafka + gateway subscription + ScyllaDB)",
       "Small guilds: fan-out via member enumeration; large guilds (VLS): gateway subscribes to Kafka topic directly",
       "Online-only Redis SETs + large guild lazy presence cap; Redis TTL for offline detection",
       "Time-bucketed Cassandra/ScyllaDB with TWCS; historical buckets frozen and compacted once",
-      "Fan-out service owns small guild routing; Kafka consumer groups on gateways own large guild routing"
+      "Fan-out service owns small guild routing; each gateway, in a consumer group of its own, reads large guild messages from Kafka"
     ]
   ]}
 />
@@ -620,17 +619,17 @@ public class MessageController {
 
 The connection storm hits the gateway fleet first: 200,000 TCP connections arrive within 30 seconds (roughly 6,700 connections/second). The L4 load balancer distributes these across gateway pods using least-connections. Each gateway pod must process IDENTIFY opcodes for tens of thousands of clients, validating tokens against the Auth Service and loading initial state. If the Auth Service (typically backed by Redis) is not pre-warmed, the token validation lookup rate spikes to 6,700 RPS — manageable for Redis, but the Auth Service application layer may need horizontal scaling.
 
-The fan-out storm is the deeper problem. The streamer's announcement message fans out to 200,000 online members across dozens of gateway pods. If this is a VLS with gateway subscription, Kafka naturally rate-limits delivery — each gateway pod consumes its partition at its own pace. If the fan-out service is doing per-member enumeration, a 200K-member Redis SMEMBERS call is the bottleneck. Mitigation: pre-warm the fan-out service by pre-computing the online member set on a background schedule for known large guilds; use Redis Cluster with the `members:{guild_id}` key sharded to multiple slots to parallelize SMEMBERS.
+The fan-out storm is the deeper problem. The streamer's announcement message fans out to 200,000 online members across dozens of gateway pods. If this is a VLS with gateway subscription, Kafka naturally rate-limits delivery — each gateway pod consumes the guild's partition at its own pace. If the fan-out service is doing per-member enumeration, a 200K-member Redis SMEMBERS call is the bottleneck. Mitigation: pre-warm the fan-out service by pre-computing the online member set on a background schedule for known large guilds; use Redis Cluster with the `members:{guild_id}` key sharded to multiple slots to parallelize SMEMBERS.
 
 The gateway connection storm can be smoothed by applying exponential backoff jitter on the client side (which Discord's client already does) and by implementing connection rate limiting per IP subnet at the L4 load balancer. Deploying additional gateway pod replicas ahead of scheduled large events (Discord does this for known esports tournaments) also absorbs the peak.
 </Curveball>
 
 <Curveball>
-**Discord wants to add "Message Search" within a server — search across all channels in a guild by keyword, with results from 5 years of history. How do you index 4 billion Cassandra rows into Elasticsearch without impacting live serving?**
+**Discord wants to add "Message Search" within a server — search across all channels in a guild by keyword, with results from 5 years of history. How do you index 7 trillion Cassandra rows into Elasticsearch without impacting live serving?**
 
-The backfill challenge is a classic large-scale ETL problem. A naive approach — streaming all 4 billion rows from Cassandra to Elasticsearch — would saturate Cassandra read I/O and starve the live serving path. The production approach uses several techniques: first, Cassandra SSTable files are exported to object storage (S3) using `cassandra-medusa` or `sstableloader` without touching the live cluster; Spark reads the SSTables from S3 in parallel, transforms rows into Elasticsearch documents, and bulk-indexes using the high-level REST client with 5,000-document batch sizes. Spark is throttled to consume S3 bandwidth during off-peak hours to avoid cold-cache reads impacting live Cassandra.
+The backfill challenge is a classic large-scale ETL problem. A naive approach — streaming all 7 trillion rows (4 billion a day × 365 × 5) from Cassandra to Elasticsearch — would saturate Cassandra read I/O and starve the live serving path. The production approach uses several techniques: first, Cassandra SSTable files are exported to object storage (S3) using `cassandra-medusa` or a copy of `nodetool snapshot`, which leaves the live read path alone; Spark reads the SSTables from S3 in parallel, transforms rows into Elasticsearch documents, and bulk-indexes using the high-level REST client with 5,000-document batch sizes. Spark is throttled to consume S3 bandwidth during off-peak hours to avoid cold-cache reads impacting live Cassandra. Even at 1 million documents per second the full history takes about 85 days, so index a guild when someone first searches it, newest weeks first.
 
-The Elasticsearch index design: one index per guild (Discord's actual approach for isolation and per-guild index management). Each document contains `message_id`, `channel_id`, `guild_id`, `author_id`, `content`, `timestamp`. A `channel_ids` term filter on every search query enforces permission boundaries — the query layer checks which channel IDs the requesting user has access to and injects a `terms` filter. Private channel messages are indexed but never returned to unauthorized users.
+The Elasticsearch index design: many guilds share one index, and a small table maps each `guild_id` to its index, so a search only touches one place. (Discord does this too, and gives very large guilds their own.) One index per guild would mean 19 million indexes, far too many for a cluster to manage. Each document contains `message_id`, `channel_id`, `guild_id`, `author_id`, `content`, `timestamp`. A `guild_id` filter on every search query keeps guilds apart, and a `channel_ids` filter enforces permission boundaries — the query layer checks which channel IDs the requesting user has access to and injects a `terms` filter. Private channel messages are indexed but never returned to unauthorized users.
 
 For ongoing indexing, a Kafka consumer group (`search-indexer`) subscribes to `guild-messages` and indexes new messages in near-real-time with < 5 second lag. This decouples the search indexing latency from the message delivery path.
 </Curveball>
@@ -647,10 +646,10 @@ Client-side cleanup: the Gateway broadcasts `MESSAGE_DELETE_BULK` events (up to 
 
 ## Further reading
 
-- **Discord Engineering Blog: "How Discord Stores Billions of Messages"** — the canonical account of the Cassandra time-bucketing design and the subsequent migration to ScyllaDB for improved GC latency and tail latency predictability. Required reading for any distributed message store design.
+- **Discord Engineering Blog: "How Discord Stores Billions of Messages"** — the canonical account of the Cassandra time-bucketing design, and of the trouble that tombstones caused. Required reading for any distributed message store design.
 - **Discord Engineering Blog: "How Discord Handles Two and Half Million Concurrent Voice Users"** — covers the SFU architecture, UDP media transport, active-speaker detection algorithms, and how voice server capacity planning differs from text infrastructure.
 - **Discord Engineering Blog: "Scaling Elixir for the Guild System"** — the original architecture document describing how Discord used Elixir's actor model and BEAM process isolation to manage millions of concurrent WebSocket connections and guild presence state on a small server footprint.
-- **Discord Engineering Blog: "How Discord Stores Trillions of Messages"** — the follow-up to the Cassandra article, describing the eventual migration to a hybrid Cassandra + ScyllaDB + object storage tiered architecture as message volume grew from billions to trillions over six years.
+- **Discord Engineering Blog: "How Discord Stores Trillions of Messages"** — the follow-up to the Cassandra article, describing the full move of the message store from 177 Cassandra nodes to 72 ScyllaDB nodes in May 2022, with Rust data services in front that merge identical reads into one query.
 
 <RelatedQuestions items={[
   { slug: "slack", title: "Design Slack", difficulty: "senior" },

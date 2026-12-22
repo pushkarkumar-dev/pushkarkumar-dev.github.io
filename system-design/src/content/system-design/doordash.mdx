@@ -9,7 +9,7 @@ companyFlavors: ["DoorDash", "Uber Eats", "Grubhub", "Instacart"]
 prerequisites: ["uber-ride-matching", "stripe-payment-gateway", "design-a-cache"]
 relatedQuestions: ["uber-ride-matching", "amazon-product-catalog", "airbnb"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design DoorDash's food delivery platform: restaurant catalog with real-time menu updates, three-sided marketplace matching (customer → restaurant → Dasher), order state machine, real-time delivery tracking, and the operational complexity of coordinating kitchen prep time with Dasher arrival."
 javaPackages:
   - "io.lettuce:lettuce-core:6.3.2.RELEASE"
@@ -98,9 +98,11 @@ At $\approx 918$ menu reads/s, a Redis cache with 5-minute TTL absorbs the vast 
 
 **Restaurant search queries**
 
-$$\frac{37{,}000{,}000 \times 2 \text{ sessions/week}}{7 \times 86{,}400} \approx 1{,}224 \text{ restaurant searches/s}$$
+Assume that 2 of those 5 weekly sessions include a search; in the others, customers go straight to a restaurant they know.
 
-Elasticsearch with a dedicated search cluster handles $1{,}224$ searches/s easily; p99 latency target is 100ms for a geo+text query. Shard by geography (city or metro area) to keep shard sizes bounded.
+$$\frac{37{,}000{,}000 \times 2 \text{ searches/week}}{7 \times 86{,}400} \approx 122 \text{ restaurant searches/s}$$
+
+Elasticsearch with a dedicated search cluster handles $122$ searches/s easily; p99 latency target is 100ms for a geo+text query. Shard by geography (city or metro area) to keep shard sizes bounded.
 
 **Order state events**
 
@@ -339,33 +341,22 @@ settings:
   A[Customer App] -->|POST /api/v1/orders| B[Order Service]
   B -->|Validate items| C[(PostgreSQL\nMenu Items)]
   B -->|Charge payment| D[Stripe]
-  B -->|INSERT order status=PLACED| E[(PostgreSQL\nOrders)]
+  B -->|INSERT order, then UPDATE its status at each step| E[(PostgreSQL\nOrders)]
   B -->|SET order:id hash| F[(Redis\nOrder State)]
-  B -->|Publish order-placed| G[Kafka]
-  G -->|Consume| H[Restaurant Push Service]
-  H -->|WebSocket push NEW_ORDER| I[Restaurant Tablet]
-  I -->|PATCH accept + prep_time_minutes| B
-  B -->|Update status=RESTAURANT_ACCEPTED| E
-  B -->|Publish order-accepted| G
-  G -->|Consume| J[Dispatch Service]
-  J -->|GEORADIUS dashers:city_id| F
-  J -->|Filter AVAILABLE dashers| F
+  B -->|Publish order-placed, order-accepted, order-delivered| G[Kafka]
+  G -->|order-placed| H[Restaurant Push Service]
+  H -->|NEW_ORDER| I[Restaurant Tablet]
+  I -->|accept, later ready| B
+  G -->|order-accepted| J[Dispatch Service]
+  J -->|GEORADIUS, then SET ON_DELIVERY| F
   J -->|ETA API for each candidate| K[Routing Service]
   J -->|Score = abs travel_time - prep_time| J
-  J -->|WebSocket push ORDER_OFFER| L[Dasher App]
-  L -->|POST accept| J
-  J -->|SET dasher status=ON_DELIVERY| F
+  J <-->|ORDER_OFFER by WebSocket, POST accept| L[Dasher App]
   J -->|Publish dasher-assigned| G
-  G -->|Consume| M[Notification Service]
+  G -->|dasher-assigned| M[Notification Service]
   M -->|Push notify| A
-  I -->|PATCH ready| B
-  B -->|Update status=READY_FOR_PICKUP| E
-  L -->|PATCH status=PICKED_UP| B
-  B -->|Update status=DASHER_PICKED_UP| E
-  L -->|PATCH status=DELIVERED| B
-  B -->|Update status=DELIVERED| E
-  B -->|Publish order-delivered| G
-  G -->|Consume| N[Billing Service]
+  L -->|PATCH PICKED_UP, later DELIVERED| B
+  G -->|order-delivered| N[Billing Service]
   N -->|Capture payment\nSettle Dasher pay| D`} />
 
 <Mermaid diagram={`flowchart LR
@@ -521,7 +512,7 @@ public class DasherDispatchService {
                                            String cityId) {
         GeoArgs args = new GeoArgs()
                 .withDistance().withCoordinates()
-                .sortAscending().count(50);
+                .asc().withCount(50);
 
         List<GeoWithin<String>> candidates = redis.georadius(
                 "dashers:" + cityId, restaurantLng, restaurantLat,

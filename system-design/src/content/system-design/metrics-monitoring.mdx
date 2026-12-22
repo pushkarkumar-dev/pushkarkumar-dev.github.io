@@ -9,7 +9,7 @@ companyFlavors: ["Prometheus", "Datadog", "InfluxDB", "Timescale", "AWS CloudWat
 prerequisites: []
 relatedQuestions: ["distributed-logging-system", "distributed-job-scheduler", "api-gateway"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design a time-series metrics system that collects billions of data points per day, stores them with 10× compression, evaluates alerting rules in near-real-time, and supports ad-hoc queries — covering pull vs push, cardinality limits, Gorilla compression, and downsampling."
 javaPackages: ["io.micrometer:micrometer-core:1.13.0", "io.micrometer:micrometer-registry-prometheus:1.13.0", "org.springframework.boot:spring-boot-starter-actuator:3.3.0"]
 ---
@@ -30,7 +30,7 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 - **Gorilla compression** (Facebook's TSDB paper): delta-of-delta encoding for timestamps + XOR encoding for values → ~1.37 bytes per data point vs 16 bytes raw (12× compression)
 - **High cardinality kills TSDB**: `http_requests_total{userId="abc123"}` with 10 M users creates 10 M time series — this is a "cardinality bomb". Use `user_segment` or `user_tier` instead
 - **Rule evaluation**: alerting rules run on the Prometheus server every 15 s as PromQL queries. Don't put business logic in alerts — use recording rules to precompute expensive aggregations
-- **Downsampling for long-term storage**: keep raw (1 s resolution) for 3 days, 1-minute aggregates for 30 days, 1-hour aggregates for 1 year. Query costs drop 60× for year-over-year comparisons
+- **Downsampling for long-term storage**: keep raw (15 s resolution) for 3 days, 1-minute aggregates for 30 days, 1-hour aggregates for 2 years. Query costs drop 60× for year-over-year comparisons
 </Tldr>
 
 ## Why time-series is different from general-purpose storage
@@ -69,7 +69,7 @@ Two questions that often go unasked but matter significantly: (1) What is the ma
 
 ## Non-functional requirements
 
-- **Ingest throughput**: 5 M samples/sec sustained, 10 M samples/sec burst
+- **Ingest throughput**: built for 5 M samples/sec sustained, 10 M samples/sec burst. The 10 M active series scraped every 15 s produce about 670 K samples/sec; the rest is room for more series and shorter intervals
 - **Active time series**: 10 M unique label sets
 - **Query latency**: < 1 s p99 for queries over the last hour of data; < 10 s p99 for queries spanning one year
 - **Alert evaluation latency**: rule evaluates within 30 s of condition becoming true (15 s scrape + 15 s rule evaluation interval)
@@ -81,7 +81,7 @@ Two questions that often go unasked but matter significantly: (1) What is the ma
 
 <Capacity title="Back-of-envelope: 5 M samples/sec, 10 M active series, 2-year retention">
 
-**Raw ingest bandwidth**
+**Raw ingest bandwidth (at the full 5 M samples/sec)**
 
 $$
 5 \times 10^6 \; \text{samples/s} \times 16 \; \text{bytes/sample (timestamp + float64)} = 80 \; \text{MB/s raw}
@@ -101,20 +101,20 @@ $$
 
 **30-day 1-minute downsampled tier**
 
-At 1-minute resolution, 5 M series each emit one sample per minute:
+At 1-minute resolution, the 10 M active series each keep one sample per minute:
 
 $$
-\frac{5 \times 10^6 \; \text{series}}{60 \; \text{s}} \approx 83{,}333 \; \text{samples/s}
+\frac{10 \times 10^6 \; \text{series}}{60 \; \text{s}} \approx 166{,}667 \; \text{samples/s}
 $$
 
 $$
-83{,}333 \times 16 \; \text{B} \times 86{,}400 \; \text{s/day} \times 30 \; \text{days} \approx 3.4 \; \text{TB}
+166{,}667 \times 16 \; \text{B} \times 86{,}400 \; \text{s/day} \times 30 \; \text{days} \approx 6.9 \; \text{TB}
 $$
 
-**1-year 1-hour downsampled tier**
+**2-year 1-hour downsampled tier**
 
 $$
-\frac{5 \times 10^6}{3{,}600} \approx 1{,}389 \; \text{samples/s} \times 16 \; \text{B} \times 31{,}536{,}000 \; \text{s/year} \approx 700 \; \text{GB}
+\frac{10 \times 10^6}{3{,}600} \approx 2{,}778 \; \text{samples/s} \times 16 \; \text{B} \times 63{,}072{,}000 \; \text{s} \approx 2.8 \; \text{TB}
 $$
 
 **Head block memory (in-memory ingestion buffer)**
@@ -130,10 +130,10 @@ This is the minimum RAM for the Prometheus head block — add OS page cache and 
 **Total 2-year storage (all tiers)**
 
 $$
-1.7 \; \text{TB} + 3.4 \; \text{TB} + 0.7 \; \text{TB} \approx 5.8 \; \text{TB}
+1.7 \; \text{TB} + 6.9 \; \text{TB} + 2.8 \; \text{TB} = 11.4 \; \text{TB}
 $$
 
-Stored on S3-compatible object storage at ~$0.023/GB-month: approximately $134/month for the long-term tiers.
+Stored on S3-compatible object storage at ~\$0.023/GB-month: approximately \$262/month for all tiers.
 
 </Capacity>
 
@@ -238,7 +238,7 @@ Consider `http_requests_total{method="GET", path="/api/v1/users", status="200"}`
 
 The root cause is a misunderstanding of what a metric is designed to express. Metrics are for **aggregates**, not for individual entities. The question "how many HTTP requests did user abc123 make in the last hour?" is not a metrics question — it is a tracing or logging question. The correct metric is `http_requests_total{user_tier="premium", status="200"}`, which has a cardinality proportional to the number of user tiers (typically 3–5), not the number of users.
 
-Practical defenses: (1) Set a per-series ingestion limit in Prometheus (`--storage.tsdb.max-block-duration`, and more critically, the `sample_limit` in scrape config). (2) Use recording rules to pre-aggregate high-cardinality metrics — record `sum by (status, method) (rate(http_requests_total[5m]))` and query the recording rule instead of the raw metric. (3) Use exemplars: Prometheus supports attaching a single trace ID to a histogram observation (`# HELP`, `# TYPE` with `{trace_id="abc123"}`) without creating a new time series — the trace ID is stored as metadata on one sample, not as a label that multiplies series count.
+Practical defenses: (1) Set `sample_limit` in the scrape config: when a target suddenly exposes more samples than that, its whole scrape is rejected instead of flooding the head block. (2) Use recording rules to pre-aggregate high-cardinality metrics — record `sum by (status, method) (rate(http_requests_total[5m]))` and query the recording rule instead of the raw metric. (3) Use exemplars: Prometheus supports attaching a single trace ID to a histogram observation (in the OpenMetrics format, `# {trace_id="abc123"}` after the bucket's value) without creating a new time series — the trace ID is stored as metadata on one sample, not as a label that multiplies series count.
 
 ### Pull vs push
 
@@ -246,7 +246,7 @@ Prometheus's pull model has a surprising operational advantage: the server contr
 
 Service discovery integrations (Kubernetes SD, Consul SD, EC2 SD) mean the target list is maintained automatically. A new pod annotated with `prometheus.io/scrape: "true"` and `prometheus.io/port: "8080"` appears in the scrape list within one SD refresh cycle (typically 5 minutes for Kubernetes). No agent configuration is needed.
 
-The pull model's main limitation is the 15-second scrape floor. Events shorter than one scrape interval are invisible. Prometheus is not designed for millisecond-resolution metrics — if you need that, you need a push-based system (StatsD, OpenTelemetry with a push exporter) with a higher-frequency collection path.
+The pull model's main limitation is the scrape interval, 15 seconds in this design. Events shorter than one scrape interval are invisible. Prometheus is not designed for millisecond-resolution metrics — if you need that, you need a push-based system (StatsD, OpenTelemetry with a push exporter) with a higher-frequency collection path.
 
 Push model trade-offs in detail:
 
@@ -256,7 +256,7 @@ Push model trade-offs in detail:
 | Down detection | Scrape failure → `up=0` alert | Missing heartbeat → explicit tracking |
 | Firewall requirements | Prometheus must reach targets | Agents must reach collector endpoint |
 | Short-lived jobs | Requires Pushgateway | Native fit |
-| Sub-15s resolution | Not supported | Configurable per agent |
+| Sub-15s resolution | Possible, but every scrape is an HTTP request to every target | Configurable per agent |
 
 ### Long-term storage with Thanos and Cortex
 
@@ -294,7 +294,8 @@ public class PaymentService {
 
         this.paymentCounter = Counter.builder("payments.processed.total")
             .tag("status", "success")
-            .description("Total payments processed successfully")
+            .tag("error_type", "none")
+            .description("Total payments processed, by status")
             .register(registry);
 
         this.paymentTimer = Timer.builder("payments.processing.duration")
@@ -334,7 +335,7 @@ public class PaymentService {
 }
 ```
 
-Three instrumentation patterns shown here are worth calling out explicitly. The `Timer.record(Supplier<T>)` overload measures the exact wall-clock duration of the lambda including exceptions — you never need to manually start and stop a timer. The `Gauge` is bound to the `AtomicInteger` directly via a method reference, so it always reflects the live value without requiring manual updates. The error counter uses a different `tag("status", "error")` rather than a separate metric name — this keeps related counter series aligned under the same metric name, making PromQL ratio queries trivial: `rate(payments_processed_total{status="error"}[5m]) / rate(payments_processed_total[5m])`.
+Three instrumentation patterns shown here are worth calling out explicitly. The `Timer.record(Supplier<T>)` overload measures the exact wall-clock duration of the lambda including exceptions — you never need to manually start and stop a timer. The `Gauge` is bound to the `AtomicInteger` directly via a method reference, so it always reflects the live value without requiring manual updates. The error counter uses a different `tag("status", "error")` rather than a separate metric name — this keeps related counter series under the same metric name, so one PromQL query gives the error ratio: `sum(rate(payments_processed_total{status="error"}[5m])) / sum(rate(payments_processed_total[5m]))`. Both counters carry the same tag keys (`error_type` is `"none"` on success): the Prometheus registry rejects a second meter with the same name and different keys, and the errors would never show up.
 
 **Part B — Spring Boot Actuator and Prometheus endpoint configuration**
 
@@ -373,7 +374,7 @@ public class MetricsConfig {
 
 The `MeterFilter.maximumAllowableTags` call caps the cardinality of the `uri` tag to 200 unique values. Without this, a service that receives requests to arbitrary URL paths (e.g., `/api/v1/users/{userId}`) will create one series per user ID — a cardinality bomb. Spring Boot's `WebMvcTagsContributor` already normalizes `{userId}` path variables into `/api/v1/users/{userId}` template form, but the filter is a useful safety net.
 
-The `percentiles-histogram: true` setting switches Micrometer from summary quantiles (computed client-side, not aggregatable) to native histograms (stored as bucket counts, aggregatable across instances). This matters at scale: if you have 10 pods, client-side P99 values cannot be averaged — `avg(p99)` is not `p99(all)`. Histogram buckets can be summed across instances: `histogram_quantile(0.99, sum(rate(http_server_requests_seconds_bucket[5m])) by (le))` gives the true P99 across all pods.
+The `percentiles-histogram: true` setting switches Micrometer from summary quantiles (computed client-side, not aggregatable) to classic histograms (one `_bucket` series per bucket boundary, aggregatable across instances). This matters at scale: if you have 10 pods, client-side P99 values cannot be averaged — `avg(p99)` is not `p99(all)`. Histogram buckets can be summed across instances: `histogram_quantile(0.99, sum(rate(http_server_requests_seconds_bucket[5m])) by (le))` gives the true P99 across all pods.
 
 **Part C — Prometheus alerting rule**
 
@@ -383,8 +384,8 @@ groups:
     rules:
       - alert: HighPaymentErrorRate
         expr: |
-          rate(payments_processed_total{status="error"}[5m])
-          / rate(payments_processed_total[5m]) > 0.01
+          sum by (job) (rate(payments_processed_total{status="error"}[5m]))
+          / sum by (job) (rate(payments_processed_total[5m])) > 0.01
         for: 2m
         labels:
           severity: critical
@@ -392,8 +393,8 @@ groups:
         annotations:
           summary: "Payment error rate above 1%"
           description: >
-            Payment error rate is {{ printf "%.2f" (mul $value 100) }}%
-            on {{ $labels.instance }}. Investigate payment processor logs.
+            Payment error rate is {{ $value | humanizePercentage }}
+            for {{ $labels.job }}. Investigate payment processor logs.
           runbook_url: "https://wiki.internal/runbooks/high-payment-error-rate"
 
   - name: payment-recording-rules
@@ -401,6 +402,8 @@ groups:
       - record: job:payments_processed:rate5m
         expr: sum(rate(payments_processed_total[5m])) by (job, status)
 ```
+
+The alert needs `sum by (job)` on both sides. PromQL divides only series whose labels are identical, so without the sums each error series would be divided by itself: the result is always 1, and the alert fires at any error rate.
 
 The recording rule pre-aggregates the per-instance counter into a per-job rate, stored as a new time series `job:payments_processed:rate5m`. Dashboards and subsequent alerting rules query this recording rule instead of the raw metric — query time drops from scanning 10-instance counter series to reading 1 pre-aggregated series. Recording rules follow the naming convention `<aggregation_level>:<metric_name>:<operation>` (e.g., `job:`, `cluster:`).
 
@@ -429,17 +432,17 @@ The correct approach: use exemplars for request-level data. A histogram observat
 
 <Pitfall title="Scraping too frequently creates a self-inflicted DDoS">
 
-Setting `scrape_interval: 1s` for 10,000 targets creates 10,000 HTTP requests per second from Prometheus to your services — before any user traffic exists. At 1 s interval with a 500 ms scrape timeout, Prometheus will have 5,000 concurrent scrape connections in flight at all times. This is enough to saturate the connection pool of a typical Spring Boot service.
+Setting `scrape_interval: 1s` for 10,000 targets creates 10,000 HTTP requests per second from Prometheus to your services — before any user traffic exists. At 1 s interval with a 500 ms scrape timeout, Prometheus can have up to 5,000 scrapes in flight at any moment. It also has to parse and store 15 times as many samples as at 15 s.
 
-The default `scrape_interval: 15s` is a carefully chosen balance: it provides adequate granularity for sub-minute alerting rules (using `rate(...[5m])` windows), while keeping the aggregate scrape load manageable. If you need sub-15 s alerting, use recording rules that evaluate on a faster interval — not a shorter scrape interval. Alert rule evaluation is cheap (PromQL over local data); scraping is expensive (N×HTTP connections).
+The `scrape_interval: 15s` of this design (Prometheus's own default is 1 minute) is a balance: it provides adequate granularity for sub-minute alerting rules (using `rate(...[5m])` windows), while keeping the aggregate scrape load manageable. If a few services need sub-15 s alerting, shorten the scrape interval for those jobs only, and evaluate their rules at the same pace. Rules that run more often than the scrape just read the same samples again. Alert rule evaluation is cheap (PromQL over local data); scraping is expensive (N×HTTP requests).
 
 </Pitfall>
 
 <Curveball question="A Kubernetes cluster deploys 10,000 pods, each exposing 100 metrics with 5 labels each. How much memory does Prometheus need in its head block, and can a single Prometheus instance handle this?">
 
-First, calculate cardinality. If each metric has an average of 10 unique label combinations across the 10,000 pods (one per pod for pod-level metrics), that is 100 metrics × 10,000 pods = 1 M time series. At 3 KB per series in the head block: 3 GB of RAM just for chunk buffers. Add label index overhead (approximately 50 bytes per series per label: 5 labels × 50 B × 1 M series = 250 MB), WAL buffer, and OS page cache for persistent blocks — total memory requirement is approximately 8–12 GB.
+First, calculate cardinality. If each metric has one label combination per pod, that is 100 metrics × 10,000 pods = 1 M time series. At 3 KB per series in the head block: 3 GB of RAM just for chunk buffers. Add label index overhead (approximately 50 bytes per series per label: 5 labels × 50 B × 1 M series = 250 MB), WAL buffer, and OS page cache for persistent blocks — total memory requirement is approximately 8–12 GB.
 
-A single Prometheus instance can handle this — the 1 M series is well within the 10 M practical limit. However, 10,000 scrape targets at a 15 s interval means Prometheus must sustain 667 concurrent HTTP connections. The main bottleneck becomes the scrape goroutine pool and network file descriptors. Set `--web.max-connections` and use a Prometheus instance with at least 4 vCPUs. For resilience, run two Prometheus instances in HA mode (identical scrape config), with Thanos Deduplicator or Grafana Mimir's deduplication layer removing duplicate samples.
+A single Prometheus instance can handle this — the 1 M series is well within the 10 M practical limit. However, 10,000 scrape targets at a 15 s interval means 667 scrapes per second, and Prometheus keeps the connection to each target open between scrapes: up to 10,000 open connections. The limit to watch is file descriptors. Raise the open-file limit of the process (`ulimit -n`) and use a Prometheus instance with at least 4 vCPUs. For resilience, run two Prometheus instances in HA mode (identical scrape config), with Thanos Deduplicator or Grafana Mimir's deduplication layer removing duplicate samples.
 
 </Curveball>
 
@@ -447,7 +450,7 @@ A single Prometheus instance can handle this — the 1 M series is well within t
 
 This is a classic alert flapping scenario caused by the interaction between scrape interval, `for` duration, and metric staleness. The most likely cause: the `rate()` function computes over a 5-minute window, but if there were zero successful payments during a brief window (e.g., during a deployment restart), the denominator of `rate(payments_processed_total[5m])` briefly becomes very small or zero, causing the ratio to spike spuriously. By the time you look at Grafana, the window has rolled forward and the denominator is healthy again.
 
-Prevention strategies: (1) Use `rate(...[10m])` instead of `rate(...[5m])` to smooth over scrape gaps during restarts. (2) Add a minimum traffic guard: `rate(payments_processed_total{status="error"}[5m]) / rate(payments_processed_total[5m]) > 0.01 and rate(payments_processed_total[5m]) > 10` — only fire the alert if there is meaningful traffic. Without the `and` clause, a denominator of 0.001 req/s makes 0.00001 errors/s look like a 1% error rate. (3) Increase the `for: 2m` to `for: 5m` — flapping alerts almost always fail to sustain for more than a scrape cycle or two. (4) Use AlertManager's `group_wait` and `repeat_interval` to suppress rapid re-firing.
+Prevention strategies: (1) Use `rate(...[10m])` instead of `rate(...[5m])` to smooth over scrape gaps during restarts. (2) Add a minimum traffic guard: `sum by (job) (rate(payments_processed_total{status="error"}[5m])) / sum by (job) (rate(payments_processed_total[5m])) > 0.01 and sum by (job) (rate(payments_processed_total[5m])) > 10` — only fire the alert if there is meaningful traffic. Without the `and` clause, a denominator of 0.001 req/s makes 0.00001 errors/s look like a 1% error rate. (3) Increase the `for: 2m` to `for: 5m` — flapping alerts almost always fail to sustain for more than a scrape cycle or two. (4) Use AlertManager's `group_wait` and `repeat_interval` to suppress rapid re-firing.
 
 </Curveball>
 
@@ -461,7 +464,7 @@ curl http://localhost:9090/api/v1/status/tsdb | jq '.data.seriesCountByMetricNam
 
 This immediately tells you which metric names have the most time series. A healthy distribution shows no single metric above 100,000 series. If you see `http_requests_total: 8000000`, that metric is the culprit.
 
-**Fix without data loss**: (1) Add a `metric_relabel_config` in the scrape config to drop the high-cardinality label — this stops creating new series but does not delete existing ones. (2) Use `POST /api/v1/admin/tsdb/delete_series?match[]={high_cardinality_label=~".+"}` to soft-delete the offending series (requires `--web.enable-admin-api`). (3) Run `POST /api/v1/admin/tsdb/clean_tombstones` to reclaim the memory. For the data you need to preserve, use a recording rule to pre-aggregate it before dropping the raw label: record `sum by (method, status) (rate(http_requests_total[5m]))` and delete the raw series. The aggregated recording rule preserves the signal without the per-instance cardinality.
+**Fix without data loss**: (1) Add a `metric_relabel_config` in the scrape config to drop the high-cardinality label — this stops creating new series but does not delete existing ones. (2) Use `POST /api/v1/admin/tsdb/delete_series?match[]={high_cardinality_label=~".+"}` to soft-delete the offending series (requires `--web.enable-admin-api`). (3) Run `POST /api/v1/admin/tsdb/clean_tombstones` to free the disk space. The memory comes back on its own: the dropped series get no new samples, so they leave the head block within a few hours, when it is compacted. For the data you need to preserve, use a recording rule to pre-aggregate it before dropping the raw label: record `sum by (method, status) (rate(http_requests_total[5m]))` and delete the raw series. The aggregated recording rule preserves the signal without the per-instance cardinality.
 
 </Curveball>
 

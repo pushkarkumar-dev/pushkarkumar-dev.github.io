@@ -9,8 +9,8 @@ companyFlavors: ["Dropbox", "Google Drive", "Box", "OneDrive", "iCloud Drive"]
 prerequisites: []
 relatedQuestions: ["s3-object-storage", "distributed-unique-id-generator", "design-a-cache"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
-summary: "Design a cloud file storage service that syncs files across devices in near-real-time using block-level deduplication, delta sync (only transfer changed blocks), and conflict resolution — handling 100M users and petabytes of storage."
+updatedAt: "2026-12-22"
+summary: "Design a cloud file storage service that syncs files across devices in near-real-time using block-level deduplication, delta sync (only transfer changed blocks), and conflict resolution — handling 100M users and an exabyte of storage."
 javaPackages: ["software.amazon.awssdk:s3:2.25.0", "org.springframework.boot:spring-boot-starter:3.3.0", "redis.clients:jedis:5.1.3"]
 ---
 
@@ -39,7 +39,7 @@ The naive implementation of cloud file storage is straightforward: on save, uplo
 
 Bandwidth efficiency is the first hard constraint. A senior engineer on the Dropbox sync team wrote publicly that early versions of the client did full-file re-uploads on every save event. At 1 GB average file size across their creative-professional user base, this quickly became untenable. The solution — block-level delta sync — means the client tracks which 4 MB chunks have changed since the last acknowledged sync and uploads only those. A 1 KB change in a Word document still uploads 4 MB (one block), not 1 GB. The protocol is closer to rsync than to FTP, and reasoning about it at that level of detail is what separates a strong system design answer from a hand-wavy one.
 
-Scale introduces the second set of hard problems. One hundred million users each storing ten gigabytes produces a raw storage requirement of one petabyte before any replication factor. Cross-user deduplication means that if five million users each store a copy of the same Linux ISO, the actual bytes hit S3 exactly once — the other 4,999,999 `file_versions` rows point at the same block hashes. The engineering challenge is making the reference-counting scheme correct under concurrent deletes while GC runs asynchronously. And consistency — what does the user see when two devices are both syncing changes simultaneously? — requires a well-specified cursor model and a clear answer to the question of what "sync complete" means.
+Scale introduces the second set of hard problems. One hundred million users each storing ten gigabytes produces a raw storage requirement of one exabyte before any replication factor. Cross-user deduplication means that if five million users each store a copy of the same Linux ISO, the actual bytes hit S3 exactly once — the other 4,999,999 `file_versions` rows point at the same block hashes. The engineering challenge is making the reference-counting scheme correct under concurrent deletes while GC runs asynchronously. And consistency — what does the user see when two devices are both syncing changes simultaneously? — requires a well-specified cursor model and a clear answer to the question of what "sync complete" means.
 
 ## Clarifying questions
 
@@ -68,7 +68,7 @@ Before drawing any boxes on the whiteboard, gather the answers to these question
 
 ## Non-functional requirements
 
-- **Scale**: 100 M registered users; 10 GB average storage per user; 1 PB raw storage, 3 PB with 3x replication
+- **Scale**: 100 M registered users; 10 GB average storage per user; 1 EB raw storage, 3 EB with 3x replication
 - **Sync latency**: changes appear on all connected devices within 30 seconds of a successful upload commit
 - **Durability**: 99.999% annual file durability — equivalent to losing one file per 100,000 stored per year (S3 Standard is 99.999999999%)
 - **Availability**: 99.9% uptime for sync and metadata APIs (< 8.7 hours/year downtime); 99.99% read availability for file download
@@ -82,17 +82,17 @@ Before drawing any boxes on the whiteboard, gather the answers to these question
 
 **Total raw storage**
 
-$\text{Total} = 100\text{M users} \times 10\ \text{GB/user} = 1\ \text{PB}$
+$\text{Total} = 100\text{M users} \times 10\ \text{GB/user} = 1\ \text{EB}$
 
 With 3× replication across availability zones:
 
-$\text{Replicated storage} = 1\ \text{PB} \times 3 = 3\ \text{PB}$
+$\text{Replicated storage} = 1\ \text{EB} \times 3 = 3\ \text{EB}$
 
 **Cross-user block deduplication**
 
 Dropbox's published dedup ratio is approximately 30% globally (files like OS images, common PDFs, stock photos appear across millions of accounts). Effective storage after dedup:
 
-$\text{Effective storage} = 3\ \text{PB} \times (1 - 0.30) = 2.1\ \text{PB}$
+$\text{Effective storage} = 3\ \text{EB} \times (1 - 0.30) = 2.1\ \text{EB}$
 
 **Daily upload bandwidth**
 
@@ -118,13 +118,13 @@ This is large for a single relational database — sharding the metadata DB by `
 
 **Block index (Redis)**
 
-Each block record in the block index is roughly: 32-byte hash + 8-byte size + 64-byte S3 key + 4-byte refCount = ~108 bytes. At 1 PB of data split into 4 MB blocks:
+Each block record in the block index is roughly: 32-byte hash + 8-byte size + 64-byte S3 key + 4-byte refCount = ~108 bytes. At 1 EB of data split into 4 MB blocks:
 
-$\text{Block count} = \frac{1 \times 10^{15}}{4 \times 10^6} = 250\text{M blocks}$
+$\text{Block count} = \frac{1 \times 10^{18}}{4 \times 10^6} = 250 \times 10^9\ \text{blocks}$
 
-$\text{Block index memory} = 250\text{M} \times 108\ \text{B} \approx 27\ \text{GB}$
+$\text{Block index memory} = 250 \times 10^9 \times 108\ \text{B} = 27\ \text{TB}$
 
-A Redis cluster with a few r7g.2xlarge nodes (64 GB RAM each) comfortably holds this hot index with room for growth.
+Holding all of that in Redis would take more than 420 r7g.2xlarge nodes (64 GB RAM each) before any replicas. So the full index lives in Postgres, sharded by block hash, and Redis holds only the hot part of it.
 
 </Capacity>
 
@@ -135,24 +135,33 @@ The upload protocol is the most interview-critical part of the API. A single `PO
 ```
 POST /upload/init
   Body: { fileId, blockHashes: string[] }
-  Response: { sessionId, neededHashes: string[] }
+  Response: { sessionId, neededHashes: string[], uploadUrls: { [hash]: string } }
 
   The client sends the full ordered list of block hashes for the new version of the file.
-  The server returns only the hashes it does not already have in the CAS.
+  The server returns only the hashes it does not already have in the CAS,
+  each with a pre-signed S3 URL.
   If neededHashes is empty, the client skips directly to /upload/commit (zero-byte upload).
 
-PUT /upload/block/{hash}
+PUT {uploadUrl}   (straight to S3, not to the API servers)
+  Header: x-amz-checksum-sha256: base64 of the block hash
   Body: raw block bytes (up to 4 MB)
+
+  Client uploads each needed block. The checksum is part of the signature, and S3
+  returns 400 if the body does not match it (integrity check).
+
+POST /upload/block/{hash}/confirm
   Response: 204 No Content
 
-  Client uploads each needed block. The server validates that SHA-256(body) == hash
-  before writing to S3. Returns 400 if the hash does not match (integrity check).
+  Client calls this after each PUT. The server checks that the block is in S3
+  and adds its row to the blocks table.
 
 POST /upload/commit
-  Body: { sessionId, fileId, blockHashes: string[], deviceId }
-  Response: { versionId, fileId, createdAt }
+  Body: { sessionId, fileId, baseVersionId, blockHashes: string[], deviceId }
+  Response: { versionId, fileId, createdAt, isConflict }
 
   Atomically creates a new file_version row with the block manifest.
+  baseVersionId is the version the edit started from (null for a new file). If it is
+  no longer the latest version, the new one is saved with isConflict = true.
   Triggers sync events to all other devices linked to this user.
 
 GET /files/{fileId}?version={versionId}
@@ -185,9 +194,11 @@ CREATE TABLE files (
   name             TEXT        NOT NULL,
   latest_version_id UUID,
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-  deleted_at       TIMESTAMPTZ,
-  CONSTRAINT uq_name_in_folder UNIQUE (user_id, parent_folder_id, name, deleted_at)
+  deleted_at       TIMESTAMPTZ
 );
+-- One live file per name in a folder; NULLS NOT DISTINCT covers the root folder too
+CREATE UNIQUE INDEX uq_name_in_folder ON files (user_id, parent_folder_id, name)
+  NULLS NOT DISTINCT WHERE deleted_at IS NULL;
 CREATE INDEX idx_files_user ON files (user_id, deleted_at);
 ```
 
@@ -216,11 +227,12 @@ CREATE TABLE blocks (
   size_bytes  INT         NOT NULL,
   s3_key      TEXT        NOT NULL,
   ref_count   INT         NOT NULL DEFAULT 0,
-  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at TIMESTAMPTZ NOT NULL DEFAULT now()  -- restarts the GC delay
 );
 ```
 
-The `ref_count` is incremented atomically when a new `file_version` references the block, and decremented when a version is deleted. GC (a background job) deletes from S3 any block where `ref_count = 0` and `created_at < now() - interval '1 hour'` (the delay prevents a race between a concurrent upload that hasn't committed yet and a concurrent delete).
+The `ref_count` is incremented atomically when a new `file_version` references the block, and decremented when a version is deleted. `last_used_at` is set to `now()` when the block is uploaded, when its count changes, and when `init` reports an unreferenced block as already stored. GC (a background job) deletes from S3 any block where `ref_count = 0` and `last_used_at < now() - interval '48 hours'` (the delay is longer than the 24-hour upload session, so an upload that hasn't committed yet keeps its blocks).
 
 **`sync_cursors` table** — tracks the last event each device has acknowledged:
 
@@ -251,8 +263,8 @@ CREATE INDEX idx_events_user ON sync_events (user_id, event_id);
 
 ## High-level architecture
 
-<Mermaid caption="Upload path (solid lines) and sync notification path (dashed lines). Blocks bypass the API tier and go directly to S3 via pre-signed URLs; only the manifest commit touches the API servers." diagram={`graph LR
-  Client["Desktop / Mobile\nClient"] -- "1 init + commit" --> API["API Servers\n(stateless)"]
+<Mermaid caption="Upload path (solid lines) and sync notification path (dashed lines). Blocks bypass the API tier and go directly to S3 via pre-signed URLs; the API servers only see the init, confirm and commit calls." diagram={`graph LR
+  Client["Desktop / Mobile\nClient"] -- "1 init + confirm + commit" --> API["API Servers\n(stateless)"]
   Client -- "2 PUT block (pre-signed URL)" --> S3["Block Store\nS3 CAS"]
   API -- "read/write versions\nand manifests" --> MetaDB[("Metadata DB\nPostgres (sharded)")]
   API -- "block index\nref-count cache" --> Cache[("Redis\nBlock Index")]
@@ -261,7 +273,7 @@ CREATE INDEX idx_events_user ON sync_events (user_id, event_id);
   Sync -- "push delta" --> Notify["Notification\nWebSocket / SSE\n/ APNs / FCM"]
   Notify -. "new version available" .-> Client`} />
 
-The upload path keeps the API servers out of the data plane after the init handshake. Once the server knows which blocks are needed (from `POST /upload/init`), it returns pre-signed S3 URLs for each block. The client uploads those blocks directly to S3, then calls `POST /upload/commit` to record the new version manifest. This eliminates the bandwidth cost of routing gigabytes of block data through the API tier — the API servers only handle metadata operations, which are small and fast.
+The upload path keeps the API servers out of the data plane after the init handshake. Once the server knows which blocks are needed (from `POST /upload/init`), it returns pre-signed S3 URLs for each block. The client uploads those blocks directly to S3, confirms each one, then calls `POST /upload/commit` to record the new version manifest. This eliminates the bandwidth cost of routing gigabytes of block data through the API tier — the API servers only handle metadata operations, which are small and fast.
 
 The sync notification path is separate from the upload path. When a commit lands, the API server appends an event to the `sync_events` table (or a Kafka topic for higher throughput). The Sync Service maintains one long-poll connection per active device. On receiving a new event for a user, the Sync Service wakes all connections for that user's devices and delivers the delta, triggering the affected devices to run `GET /sync/delta?cursor=lastKnown`.
 
@@ -275,8 +287,8 @@ The upload protocol in detail:
 
 1. The client reads the current file from disk, splits it into fixed 4 MB chunks, and computes SHA-256 of each chunk. The result is an ordered list of `(blockHash, offset)` pairs — the block manifest.
 2. The client calls `POST /upload/init` with the full list of block hashes. The server looks up each hash in the `blocks` table (Redis hot path, Postgres fallback). It returns the subset of hashes it does not have — the "needed set."
-3. The client uploads only the needed blocks (via pre-signed S3 PUTs). Each block is validated by the server before S3 write: `SHA-256(body)` must equal the hash in the URL. This prevents corruption and hash-collision attacks.
-4. The client calls `POST /upload/commit` with the full ordered manifest (including already-present hashes). The server atomically inserts the `file_versions` row and increments `ref_count` on all referenced blocks.
+3. The client uploads only the needed blocks (via pre-signed S3 PUTs). S3 validates each block before it stores it: `SHA-256(body)` must equal the hash that was signed into the URL. This prevents corruption and stops a client from storing other bytes under that hash. The client then confirms the block, and the server adds its row to `blocks`.
+4. The client calls `POST /upload/commit` with the full ordered manifest (including already-present hashes) and the `baseVersionId` it started from. The server atomically checks that base (see Conflict resolution), inserts the `file_versions` row and increments `ref_count` on all referenced blocks.
 
 For a 1 GB file where only the first 5 KB changed, the block manifest has 256 entries (256 × 4 MB = 1 GB). Only the first block differs; the client uploads 4 MB, not 1 GB. The remaining 255 blocks are already in the CAS, referenced by previous versions, and the commit is instant.
 
@@ -292,7 +304,7 @@ The two-level prefix splits the key space into 65,536 buckets, which is enough t
 
 Cross-user deduplication falls out naturally from the content-addressable scheme. If two users independently upload the same 10 GB database dump, the first upload populates 2,560 blocks in S3 and creates a `file_versions` row. The second user's client sends all 2,560 block hashes in the init call; the server returns an empty needed set; the client calls commit immediately. Only the metadata rows differ. The bytes live once.
 
-The reference-counting scheme is the correctness crux. Every `upload/commit` call runs inside a Postgres transaction that both inserts the `file_versions` row and issues `UPDATE blocks SET ref_count = ref_count + 1 WHERE block_hash = ANY($1)` for all blocks in the manifest. Every version deletion runs the inverse in a transaction. The GC job runs on a 10-minute cron, deleting from S3 any block with `ref_count = 0` and `created_at` older than one hour (the delay avoids the TOCTOU race between a commit in progress and the GC scan).
+The reference-counting scheme is the correctness crux. Every `upload/commit` call runs inside a Postgres transaction that both inserts the `file_versions` row and issues `UPDATE blocks SET ref_count = ref_count + 1, last_used_at = now() WHERE block_hash = ANY($1)` for all blocks in the manifest. Every version deletion runs the inverse in a transaction. With `blocks` sharded by hash and versions by user, both are two-phase commits across shards. The GC job runs on a 10-minute cron, deleting from S3 any block with `ref_count = 0` and `last_used_at` older than 48 hours (the delay keeps the blocks that an open upload session still counts on). GC holds the row lock while it deletes the S3 object and the row, so a commit either counts the block first or finds the row gone, fails, and sends the client back to `init`.
 
 ### Conflict resolution
 
@@ -316,11 +328,11 @@ GET /sync/delta?cursor=12847329
 
 The server returns all events where `user_id = ? AND event_id > 12847329`, ordered by `event_id`. For each event:
 
-- `created` or `modified`: client calls `POST /upload/init` with the new version's block manifest to determine which blocks it needs, fetches them, and updates local state.
+- `created` or `modified`: the event's `payload` holds the new version's block manifest. The client compares it with the block hashes in its local database, downloads only the blocks it does not have, and updates local state.
 - `deleted`: client removes the local file (moves to local trash).
 - `moved`: client updates the local file tree path.
 
-The response includes a `nextCursor` — the highest `event_id` in the returned batch. The client saves this as its new cursor before applying any of the events, so that if the application crashes mid-apply, it replays from the same cursor on next start (idempotent application of events is required; each event has a stable `event_id` that the client can use to skip already-applied events).
+The response includes a `nextCursor` — the highest `event_id` in the returned batch. The client saves this as its new cursor only after it has applied all the events, so that if the application crashes mid-apply, it replays from the old cursor on next start (idempotent application of events is required; each event has a stable `event_id` that the client can use to skip already-applied events).
 
 For real-time sync on connected devices, the Sync Service holds a WebSocket or SSE connection per active device. When a commit lands and a new sync event is appended, the service wakes up waiting connections for that `user_id` and delivers the event immediately — no polling required on the happy path.
 
@@ -332,9 +344,9 @@ For real-time sync on connected devices, the Sync Service holds a WebSocket or S
 package dev.pushkar.drive;
 
 import software.amazon.awssdk.services.s3.S3Client;
-import software.amazon.awssdk.services.s3.model.PutObjectRequest;
-import software.amazon.awssdk.core.sync.RequestBody;
-import java.security.MessageDigest;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
+import java.time.Duration;
+import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
@@ -344,27 +356,37 @@ import java.util.stream.Collectors;
 public class BlockStoreService {
     private static final String BUCKET = "drive-blocks-cas";
     private final S3Client s3;
+    private final S3Presigner presigner;
     private final BlockRepository blockRepo;
 
-    public BlockStoreService(S3Client s3, BlockRepository blockRepo) {
+    public BlockStoreService(S3Client s3, S3Presigner presigner, BlockRepository blockRepo) {
         this.s3 = s3;
+        this.presigner = presigner;
         this.blockRepo = blockRepo;
     }
 
-    public String store(byte[] blockData) {
-        String hash = sha256(blockData);
-        if (blockRepo.existsByHash(hash)) {
-            blockRepo.incrementRefCount(hash);
-            return hash; // dedup: block already stored
+    /** A link for sending one block straight to S3. S3 refuses bytes with another hash. */
+    public String presignUpload(String hash) {
+        String checksum = Base64.getEncoder().encodeToString(HexFormat.of().parseHex(hash));
+        return presigner.presignPutObject(p -> p
+            .signatureDuration(Duration.ofHours(24)) // as long as the upload session
+            .putObjectRequest(r -> r.bucket(BUCKET).key(toS3Key(hash)).checksumSHA256(checksum))
+        ).url().toString();
+    }
+
+    /** Called after the client's PUT. Throws NoSuchKeyException if the block is not in S3. */
+    public void confirmUpload(String hash) {
+        long size = s3.headObject(r -> r.bucket(BUCKET).key(toS3Key(hash))).contentLength();
+        // INSERT ... ON CONFLICT DO NOTHING with ref_count 0: only a commit counts
+        blockRepo.insertIfAbsent(new Block(hash, (int) size, toS3Key(hash), 0));
+    }
+
+    /** ref_count + 1 for every block of a new version. Call it in the commit transaction. */
+    public void addReferences(List<String> hashes) {
+        Set<String> unique = Set.copyOf(hashes);
+        if (blockRepo.incrementRefCounts(unique) != unique.size()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "blocks missing, call init again");
         }
-        String s3Key = toS3Key(hash);
-        s3.putObject(PutObjectRequest.builder()
-            .bucket(BUCKET)
-            .key(s3Key)
-            .contentLength((long) blockData.length)
-            .build(), RequestBody.fromBytes(blockData));
-        blockRepo.save(new Block(hash, blockData.length, s3Key, 1));
-        return hash;
     }
 
     public byte[] fetch(String blockHash) {
@@ -372,6 +394,7 @@ public class BlockStoreService {
     }
 
     public Set<String> findMissingBlocks(List<String> hashes) {
+        blockRepo.touchUnreferenced(hashes); // last_used_at = now(), restarts the GC delay
         Set<String> existing = blockRepo.findExistingHashes(hashes);
         return hashes.stream()
             .filter(h -> !existing.contains(h))
@@ -381,19 +404,10 @@ public class BlockStoreService {
     private String toS3Key(String hash) {
         return "blocks/" + hash.substring(0, 2) + "/" + hash.substring(2, 4) + "/" + hash;
     }
-
-    public static String sha256(byte[] data) {
-        try {
-            return HexFormat.of().formatHex(
-                MessageDigest.getInstance("SHA-256").digest(data));
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
-    }
 }
 ```
 
-Three implementation notes worth calling out. First, `blockRepo.incrementRefCount` must be atomic — use a `UPDATE blocks SET ref_count = ref_count + 1 WHERE block_hash = ?` rather than a read-modify-write in application code, otherwise concurrent uploads of the same block will race. Second, the `existsByHash` call is the hot path: at scale, this is a Redis `SISMEMBER` call against the block hash set, with Postgres as the fallback on a miss. Third, the `toS3Key` method uses the first two bytes of the hash as a prefix to distribute keys across S3's internal shards — without this, a lexicographically sequential write pattern (e.g., hashes that share a common prefix) can cause request-rate throttling on the S3 side.
+Three implementation notes worth calling out. First, `blockRepo.incrementRefCounts` must be atomic — use a `UPDATE blocks SET ref_count = ref_count + 1, last_used_at = now() WHERE block_hash = ANY(?)` rather than a read-modify-write in application code, otherwise concurrent commits that share a block will race. Second, the `findExistingHashes` call is the hot path: at scale, this is a Redis `SMISMEMBER` call against the block hash set, with Postgres as the fallback for the misses. Third, the `toS3Key` method uses the first two bytes of the hash as a prefix to distribute keys across S3's internal shards — without this, a lexicographically sequential write pattern (e.g., hashes that share a common prefix) can cause request-rate throttling on the S3 side.
 
 ### Part B — Spring Boot upload controller
 
@@ -402,52 +416,67 @@ Three implementation notes worth calling out. First, `blockRepo.incrementRefCoun
 @RequestMapping("/upload")
 public class UploadController {
     private final BlockStoreService blockStore;
+    private final FileRepository fileRepo;
     private final FileVersionRepository versionRepo;
     private final UploadSessionCache uploadSessionCache;
 
     public UploadController(BlockStoreService blockStore,
+                            FileRepository fileRepo,
                             FileVersionRepository versionRepo,
                             UploadSessionCache uploadSessionCache) {
         this.blockStore = blockStore;
+        this.fileRepo = fileRepo;
         this.versionRepo = versionRepo;
         this.uploadSessionCache = uploadSessionCache;
     }
 
     @PostMapping("/init")
-    public UploadSession init(@RequestBody InitUploadRequest req) {
+    public InitUploadResponse init(@RequestBody InitUploadRequest req) {
         Set<String> needed = blockStore.findMissingBlocks(req.blockHashes());
         String sessionId = UUID.randomUUID().toString();
         uploadSessionCache.put(sessionId, new UploadSession(sessionId, req, needed));
-        return new UploadSession(sessionId, needed);
+        Map<String, String> uploadUrls = needed.stream()
+            .collect(Collectors.toMap(hash -> hash, blockStore::presignUpload));
+        return new InitUploadResponse(sessionId, needed, uploadUrls);
     }
 
-    @PutMapping("/block/{hash}")
-    public ResponseEntity<Void> uploadBlock(@PathVariable String hash,
-                                             @RequestBody byte[] data) {
-        String actualHash = BlockStoreService.sha256(data);
-        if (!actualHash.equals(hash)) {
-            return ResponseEntity.badRequest().build();
+    @PostMapping("/block/{hash}/confirm")
+    public ResponseEntity<Void> confirmBlock(@PathVariable String hash) {
+        try {
+            blockStore.confirmUpload(hash);
+            return ResponseEntity.noContent().build();
+        } catch (NoSuchKeyException e) {
+            return ResponseEntity.notFound().build(); // the PUT to S3 did not succeed
         }
-        blockStore.store(data);
-        return ResponseEntity.ok().build();
     }
 
+    @Transactional // the counts, the latest version and the version row are saved together or not at all
     @PostMapping("/commit")
     public FileVersion commit(@RequestBody CommitRequest req) {
+        blockStore.addReferences(req.blockHashes()); // also the blocks that were already stored
+        UUID versionId = UUID.randomUUID();
+        // UPDATE files SET latest_version_id = :versionId WHERE file_id = :fileId
+        //   AND latest_version_id IS NOT DISTINCT FROM :baseVersionId
+        boolean isLatest = fileRepo.moveLatest(req.fileId(), req.baseVersionId(), versionId) == 1;
+        // The sync_events row for the other devices belongs here too, in the same transaction
         return versionRepo.save(new FileVersion(
+            versionId,
             req.fileId(),
             req.blockHashes(),
             req.deviceId(),
-            Instant.now()
+            Instant.now(),
+            !isLatest // is_conflict: another device was first, so keep both copies
         ));
     }
 
     record InitUploadRequest(String fileId, List<String> blockHashes) {}
-    record CommitRequest(String fileId, List<String> blockHashes, String deviceId) {}
+    record InitUploadResponse(String sessionId, Set<String> neededHashes,
+                              Map<String, String> uploadUrls) {}
+    record CommitRequest(String fileId, UUID baseVersionId, List<String> blockHashes, String deviceId) {}
 }
 ```
 
-The hash validation in `uploadBlock` is a mandatory integrity check — it prevents a client from uploading corrupt data and attributing it to the wrong hash, which would cause silent file corruption for every other user whose version manifest references that hash. In production, you would also check that the `hash` in the URL is a member of the session's `needed` set (stored in Redis) to prevent clients from uploading unrequested blocks and inflating storage.
+The checksum signed into each upload URL is a mandatory integrity check — it prevents a client from uploading corrupt data and attributing it to the wrong hash, which would cause silent file corruption for every other user whose version manifest references that hash. S3 does the comparison, because the bytes never pass through this controller. URLs exist only for the session's `needed` set (stored in Redis), so clients cannot upload unrequested blocks and inflate storage. In production, `confirmBlock` would check that set too.
 
 <TradeoffTable title="Sync approach comparison">
 
@@ -464,7 +493,7 @@ The hash validation in `uploadBlock` is a mandatory integrity check — it preve
 
 A common mistake is to delete blocks whenever a file version is deleted, on the assumption that the deleted version "owned" those blocks. This is wrong in two ways. First, multiple `file_versions` rows for the same file share blocks between adjacent versions — version 5 and version 6 of a document will share all but one or two blocks. Second, cross-user deduplication means two completely unrelated users' files may reference the same block hash. Deleting the block when one user deletes their file corrupts the other user's data.
 
-The correct model: every block has a `ref_count`. Increment it on every `file_version` insert that references the block; decrement it on every version deletion. GC deletes from S3 only blocks where `ref_count = 0`. The decrement and the GC deletion must not happen in the same transaction — the GC should add a delay (e.g., blocks deleted from S3 only if `ref_count = 0 AND created_at < now() - interval '1 hour'`) to protect against a race where a concurrent upload is in progress but has not yet committed its version row.
+The correct model: every block has a `ref_count`. Increment it on every `file_version` insert that references the block; decrement it on every version deletion. GC deletes from S3 only blocks where `ref_count = 0`. The decrement and the GC deletion must not happen in the same transaction — the GC should add a delay (e.g., blocks deleted from S3 only if `ref_count = 0 AND last_used_at < now() - interval '48 hours'`) to protect an upload that is in progress but has not yet committed its version row. Do not measure the delay from `created_at`: a block can be months old and still have been promised to an upload a second ago.
 
 </Pitfall>
 
@@ -478,26 +507,26 @@ The correct approach: detect divergence by comparing the incoming `baseVersionId
 
 <Curveball question="A user uploads a 100 GB video file. With 4 MB blocks that's 25,000 blocks. The upload takes 2 hours. At the 90-minute mark the connection drops. How does the client resume without re-uploading the first 90 minutes of data?">
 
-The answer is that the three-phase protocol already handles this correctly — if you implement it right. The session state in Redis records which block hashes were in the `needed` set from the `init` call. Crucially, each `PUT /upload/block/{hash}` call is idempotent: if the block is already in S3 (because it was uploaded before the drop), the `store()` method detects that `blockRepo.existsByHash(hash)` is true and increments the ref count without re-uploading. So the client can simply replay every block upload from the beginning and the already-uploaded blocks will no-op in microseconds (a Redis `SISMEMBER` hit and a ref-count increment).
+The answer is that the three-phase protocol already handles this correctly — if you implement it right. The session state in Redis records which block hashes were in the `needed` set from the `init` call. Crucially, each block is confirmed on its own: once it is in S3 and has its row in `blocks`, no later `init` asks for it again. So the client can simply call `init` again with the same block manifest, and it gets signed URLs only for the blocks that are still missing. Repeating a PUT is harmless too: the key is the hash, so the same bytes land on the same object.
 
-In practice, you want to be smarter: the client tracks which blocks it has already confirmed uploaded (a local SQLite table of confirmed block hashes for this session). On resume, it skips those blocks entirely. The `sessionId` from the `init` call is persisted locally so the client can resume the same session across restarts. The session in Redis should have a TTL of at least 24 hours to accommodate overnight interruptions.
+In practice, you want to be smarter: the client tracks which blocks it has already confirmed uploaded (a local SQLite table of confirmed block hashes for this session). On resume, it skips those blocks entirely. The `sessionId` from the `init` call is persisted locally so the client can resume the same session across restarts. The session in Redis should have a TTL of 24 hours to accommodate overnight interruptions, well inside the 48-hour GC delay. A signed URL can end sooner, because it expires with the credentials that signed it; `init` then hands out a new one.
 
-The `commit` call is never made until all needed blocks are confirmed uploaded — so a partial upload that drops at 90 minutes leaves no garbage version in the metadata DB. If the session TTL expires before the client reconnects, the client calls `init` again with the same block manifest. Any blocks uploaded before the drop are already in the CAS with a ref count; they will appear in the existing-blocks set and the new `neededHashes` will only contain the blocks from the second 30 minutes of the original upload.
+The `commit` call is never made until all needed blocks are confirmed uploaded — so a partial upload that drops at 90 minutes leaves no garbage version in the metadata DB. If the session TTL expires before the client reconnects, the client calls `init` again with the same block manifest. Any blocks uploaded before the drop are already in the CAS with `ref_count = 0`, and GC leaves them there for 48 hours; until then they appear in the existing-blocks set and the new `neededHashes` will only contain the blocks from the last 30 minutes of the original upload.
 
 </Curveball>
 
 <Curveball question="Two enterprise customers independently upload the same 10 GB proprietary database dump. Cross-user dedup means they share blocks in S3. Customer A deletes their file — how do you ensure Customer B's data is not deleted?">
 
-This is precisely the ref-counting problem. The sequence of events in a naive implementation without ref-counting:
+This is precisely the ref-counting problem. The sequence of events with ref-counting:
 
-1. Customer A uploads — 2,560 blocks written to S3, `ref_count = 1` for each.
+1. Customer A uploads and commits — 2,560 blocks written to S3, `ref_count = 1` for each.
 2. Customer B uploads the same file — `init` returns an empty `neededHashes` set; `commit` runs and sets `ref_count = 2` for all shared blocks.
 3. Customer A deletes their file — the version deletion job decrements `ref_count` to 1 for all blocks. GC sees `ref_count > 0` and leaves the blocks in S3.
 4. Customer B's file is intact and reads correctly.
 
-The failure mode only occurs if ref-counting is omitted or if the decrement and the S3 delete happen in the same transaction. The GC job must be separate, asynchronous, and conservative: only delete from S3 if `ref_count = 0` AND the block is old enough (e.g., one hour) to have cleared any in-flight commit transactions that have not yet incremented the ref count.
+The failure mode only occurs if ref-counting is omitted or if the decrement and the S3 delete happen in the same transaction. The GC job must be separate, asynchronous, and conservative: only delete from S3 if `ref_count = 0` AND nobody has used the block for longer than an upload session can last (e.g., 48 hours), so that every upload that counts on the block has committed or expired.
 
-A secondary concern: data isolation. Even though two customers share blocks in S3, neither customer should be able to discover that the other has the same file. The block store is opaque — customers interact with the metadata API (which is scoped to their `user_id`) and never with raw block hashes or S3 keys. The deduplication is an internal storage optimization, completely invisible at the API layer. For regulated industries (HIPAA, FedRAMP), cross-customer block sharing may be prohibited by compliance requirements regardless of the technical isolation — in that case, disable cross-user dedup and scope deduplication to per-user or per-organization boundaries only.
+A secondary concern: data isolation. The metadata API is scoped to the customer's `user_id`, but the deduplication itself leaks through the upload API in two ways. `init` answers which hashes are already stored, whoever stored them, so a client that can guess a file finds out that somebody has it. And `commit` accepts any stored hash without proof that the client has the bytes, so a list of hashes is enough to get the file itself. In 2011 a tool called Dropship did this with Dropbox. There are two ways out. A **proof of ownership** keeps the cross-user savings: before the server skips a block, the client must answer a random question about its bytes. That stops the theft, but not the guessing. **Deduplication inside one account or organization only** closes both leaks: `init` and `commit` look only at that customer's own blocks, and the savings across customers are gone. For two enterprise customers, take the second. For regulated industries (HIPAA, FedRAMP), compliance requirements may prohibit cross-customer block sharing anyway.
 
 </Curveball>
 
@@ -513,7 +542,7 @@ The rollback sequence:
 4. Server increments `ref_count` on all blocks in the `v15` manifest (they now have one more reference: the newly created version row).
 5. The old latest version row is not deleted — it remains in version history.
 
-The actual bytes in S3 are never touched. The 4 MB blocks that make up `v15` have been in S3 since they were first uploaded (possibly by version 1, since most of the file hasn't changed). Every version from v1 to v30 references many of the same blocks. The only storage overhead for 30 versions of a mostly-unchanged 1 GB file is 30 rows in `file_versions` (each ~500 bytes of JSON manifest) plus the incremental new blocks from each revision — not 30 full copies of 1 GB.
+The actual bytes in S3 are never touched. The 4 MB blocks that make up `v15` have been in S3 since they were first uploaded (possibly by version 1, since most of the file hasn't changed). Every version from v1 to v30 references many of the same blocks. The only storage overhead for 30 versions of a mostly-unchanged 1 GB file is 30 rows in `file_versions` (each ~17 KB of JSON manifest, 256 hashes) plus the incremental new blocks from each revision — not 30 full copies of 1 GB.
 
 Version pruning (enforcing the 30-version limit) is also a metadata-only operation: delete `file_versions` rows beyond the 30-version window, decrement `ref_count` on all blocks in those manifests, and let the GC clean up any blocks whose count reaches zero. Blocks shared with surviving versions are unaffected.
 
@@ -526,5 +555,5 @@ Version pruning (enforcing the 30-version limit) is also a metadata-only operati
 - **Dropbox Tech Blog — "How we built the Dropbox sync engine"**: the canonical first-hand account of the engineering decisions behind block chunking, delta sync, and the sync protocol. Covers the transition from full-file uploads to block-level sync and the performance results. Available at [dropbox.tech](https://dropbox.tech/infrastructure/how-we-built-the-dropbox-sync-engine).
 - **Dropbox Tech Blog — "Deduplication in Dropbox"**: describes the cross-user content-addressable store architecture, the ref-counting GC design, and the measured dedup ratios across the Dropbox user base. A rare primary source for production dedup numbers.
 - **Andrew Tridgell's rsync algorithm paper** (1996): the original description of the rolling-hash-based delta sync algorithm that underpins most modern file sync systems. Available at [rsync.samba.org/tech_report](https://rsync.samba.org/tech_report/). Understanding the Adler-32 rolling checksum and the two-level hash comparison is worth the hour it takes to read.
-- **AWS S3 multipart upload documentation**: the S3 API that production implementations of this design would use for individual block uploads. Covers part numbering, ETag validation, and the CompleteMultipartUpload call — which maps directly to the `upload/commit` endpoint in this design. Available at the [AWS S3 Developer Guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html).
+- **AWS S3 multipart upload documentation**: how S3 itself uploads one large object in parts. This design does not use it, because every 4 MB block is an object of its own, sent with a single PUT (S3 parts must be at least 5 MB, except the last). It is worth reading as a comparison: starting an upload, numbered parts and the CompleteMultipartUpload call solve the same problem as `init`, blocks and `commit`. Available at the [AWS S3 Developer Guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html).
 - **"CRDT: an overview"** (Martin Kleppmann): for the real-time collaborative editing path (Google Docs / Notion model), Kleppmann's lecture notes and his book "Designing Data-Intensive Applications" (Chapter 9) provide the best accessible treatment of CRDTs and their tradeoffs against OT. Available at [crdt.tech](https://crdt.tech).

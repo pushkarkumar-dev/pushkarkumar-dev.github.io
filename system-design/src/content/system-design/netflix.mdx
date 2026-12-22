@@ -9,12 +9,12 @@ companyFlavors: ["Netflix", "Disney+", "HBO Max", "Amazon Prime Video"]
 prerequisites: ["cdn-design", "youtube-design", "s3-object-storage"]
 relatedQuestions: ["youtube-design", "tiktok-reels", "twitch-live-streaming"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design Netflix's video streaming platform: content ingestion with Mezzanine encoding, Open Connect CDN with ISP-embedded appliances, adaptive bitrate streaming, DRM, and the collaborative filtering recommendation engine behind 80% of content discovery."
 javaPackages:
   - "org.springframework.boot:spring-boot-starter-web:3.3.0"
   - "org.springframework.kafka:spring-kafka:3.2.0"
-  - "io.lettuce:lettuce-core:6.3.2.RELEASE"
+  - "io.lettuce:lettuce-core:6.4.0.RELEASE"
   - "software.amazon.awssdk:s3:2.25.0"
 ---
 
@@ -71,7 +71,7 @@ Lock down these eight questions before sketching any architecture. Each answer c
 
 ## Non-functional requirements
 
-- **Scale**: 238 million paid subscribers; 100 million+ hours of content watched per day; 4.17 million concurrent streams at peak.
+- **Scale**: 238 million paid subscribers; 100 million+ hours of content watched per day; 4.17 million concurrent streams on average, more in the evening peak.
 - **Playback start latency**: p99 < 2 seconds from the user pressing Play to the first video frame rendered, including manifest fetch, DRM license, and first segment download.
 - **Buffering ratio**: < 0.1% of playback time spent buffering (a Netflix internal KPI); measured as rebuffer events per 100 hours of watch time.
 - **Availability**: 99.99% annual uptime for the streaming path (playback + CDN); this allows less than 52 minutes of total downtime per year.
@@ -82,17 +82,17 @@ Lock down these eight questions before sketching any architecture. Each answer c
 
 **Concurrent streams**
 
-Daily watch hours: 100 M hr/day. Distributed across approximately 24 hours globally but concentrated in evening windows.
+Daily watch hours: 100 M hr/day. Spreading them evenly over 24 hours gives the average. Viewing is concentrated in evening windows, so the peak is higher.
 
-$$\text{Concurrent streams} = \frac{100\text{M hr/day}}{86{,}400\text{ s/day}} \times 3{,}600 = 4.17\text{M concurrent streams}$$
+$$\text{Concurrent streams} = \frac{100\text{M hr/day}}{86{,}400\text{ s/day}} \times 3{,}600 = 4.17\text{M concurrent streams on average}$$
 
 **Aggregate bandwidth**
 
 Average bitrate per stream: 5 Mbps (HD 1080p is the most common quality tier globally).
 
-$$\text{Total bandwidth} = 4.17\text{M} \times 5\text{ Mbps} = 20.8\text{ Tbps}$$
+$$\text{Total bandwidth} = 4.17\text{M} \times 5\text{ Mbps} = 20.8\text{ Tbps on average}$$
 
-Netflix represents ~15% of global downstream traffic, implying the global internet carries $\approx 140\text{ Tbps}$ of consumer traffic at peak. The 17,000 OCAs each have 100 Gbps uplinks, yielding 1.7 Pbps aggregate OCA capacity — roughly 80x the 20.8 Tbps required, providing headroom for failures and hot-spot content.
+Netflix represents ~15% of global downstream traffic, implying the global internet carries $\approx 140\text{ Tbps}$ of consumer traffic on average. The 17,000 OCAs each have 100 Gbps uplinks, yielding 1.7 Pbps aggregate OCA capacity — roughly 80x the 20.8 Tbps average, providing headroom for the evening peak, failures and hot-spot content.
 
 **Storage**
 
@@ -100,7 +100,7 @@ Netflix catalog: ~36,000 titles. Per-title encodes: 1,200 (6 codecs × 5 resolut
 
 $$\text{Total storage} = 36{,}000 \times 1{,}200 \times 10\text{ GB} = 432\text{ PB}$$
 
-This is cold-warm storage on S3. Popular encodes are also cached on OCA HDDs (each OCA has 200 TB–1 PB of storage), bringing frequently accessed encodes to sub-millisecond seek time.
+This is cold-warm storage on S3. Popular encodes are also cached on the SSDs of the OCAs (up to 120 TB per appliance), so a frequently watched segment needs one SSD read of a few milliseconds at most instead of a trip to S3 (50–200 ms).
 
 **OCA capacity per appliance**
 
@@ -139,11 +139,11 @@ GET /api/v3/titles/{title_id}
 
 ```http
 POST /api/v3/playback/manifest
-     Body:    { title_id, profile_id, device_type (MOBILE|TV|BROWSER|CONSOLE) }
+     Body:    { title_id, profile_id, device_type (MOBILE|TV|BROWSER|CONSOLE),
+                drm_type (widevine|fairplay|playready) }
      Returns: { manifest_url (signed, 10-min TTL),
                 license_url,
                 expiry_epoch,
-                supported_drm: ["widevine"|"fairplay"|"playready"],
                 concurrent_stream_token }
 ```
 
@@ -173,7 +173,8 @@ POST /api/v3/license
 POST /api/v3/playback/events
      Body: { title_id, profile_id, position_sec, event_type (play|pause|seek|buffer|complete|error),
              quality_level (bitrate_kbps, resolution, codec),
-             rebuffer_duration_ms, device_type, oca_host }
+             rebuffer_duration_ms, device_type, oca_host,
+             concurrent_stream_token }
 ```
 
 Telemetry events are batched client-side every 60 seconds and on playback state changes, then published to Kafka on the server side. The pipeline feeds Netflix's Keystone real-time analytics system and is used for OCA health scoring, per-title quality-of-experience monitoring, and ABR algorithm tuning.
@@ -276,7 +277,7 @@ CREATE TABLE watch_history (
 
 ```yaml
 redis_key_pattern: "recs:{profile_id}:{context}"
-redis_value: JSON array of title_ids ordered by predicted engagement score
+redis_value: title_ids joined with commas, ordered by predicted engagement score
 redis_ttl: 3600 seconds
 cold_store: DynamoDB table recommendations, partition key profile_id, sort key context
 cold_store_notes: >
@@ -292,7 +293,9 @@ redis_key_pattern: "streams:{account_id}"
 redis_type: Hash
 redis_field: "{stream_token}"
 redis_value: "{profile_id}:{title_id}:{started_at_epoch}:{device_type}"
-redis_ttl: refreshed on each telemetry heartbeat (60s); expires if no heartbeat
+redis_ttl: >
+  180s per field, not per key (HEXPIRE, Redis 7.4+). Each telemetry heartbeat (60s) renews only
+  its own stream, so the slot of a crashed device is free again after three missed heartbeats.
 max_streams: 4 (configurable per subscription tier)
 ```
 
@@ -340,9 +343,9 @@ The 1,200 encodes per title figure is not arbitrary. Netflix's encode matrix inc
 
 ### Open Connect CDN architecture
 
-The Open Connect Appliance (OCA) is custom hardware built specifically for video delivery. Each OCA is a high-density storage server with 200 TB to 1 PB of HDD capacity, a large DRAM cache (1–4 TB for the "hot" tier), and a 100 Gbps network interface. Netflix installs these appliances in ISP data centers free of charge, pays only for the hardware, and the ISP provides rack space, power, and network connectivity. The value exchange is straightforward: Netflix saves transit costs (which at 20 Tbps peak would be hundreds of millions of dollars annually at commodity transit prices), and the ISP saves backbone transit costs because Netflix traffic never leaves the ISP's internal network.
+The Open Connect Appliance (OCA) is custom hardware built specifically for video delivery. Each OCA is a high-density storage server with up to 120 TB of SSD capacity (Netflix's current storage appliance), a DRAM cache for the segments that everybody is watching right now, and a 100 Gbps network interface. Netflix installs these appliances in ISP data centers free of charge, pays only for the hardware, and the ISP provides rack space, power, and network connectivity. The value exchange is straightforward: Netflix saves transit costs (which at 20 Tbps on average would be hundreds of millions of dollars annually at commodity transit prices), and the ISP saves backbone transit costs because Netflix traffic never leaves the ISP's internal network.
 
-Content pre-positioning is the key operational challenge. Each OCA holds roughly 100–200 TB of content depending on appliance generation. The Netflix catalog is 432 PB, so no single OCA holds the complete catalog — each appliance holds only the titles most likely to be watched by subscribers on that ISP in that region in the coming day. Netflix runs a popularity prediction model each night (features: global trending, regional trending, day-of-week patterns, scheduled releases) and generates a pre-positioning plan that pushes the top-N titles for each OCA's subscriber base onto that appliance. Pre-positioning happens over the ISP's internal backbone at off-peak hours (3–6 AM local time) using a proprietary file distribution protocol. Popular long-tail titles that don't make the pre-positioning cut are fetched from S3 origin on first request and cached on the OCA's SSD tier for subsequent requests from the same appliance.
+Content pre-positioning is the key operational challenge. Each OCA holds at most 120 TB of content, and smaller models hold less. The Netflix catalog is 432 PB, so no single OCA holds the complete catalog — each appliance holds only the titles most likely to be watched by subscribers on that ISP in that region in the coming day. Netflix runs a popularity prediction model each night (features: global trending, regional trending, day-of-week patterns, scheduled releases) and generates a pre-positioning plan that pushes the top-N titles for each OCA's subscriber base onto that appliance. Pre-positioning happens over the ISP's internal backbone at off-peak hours (3–6 AM local time) using a proprietary file distribution protocol. Popular long-tail titles that don't make the pre-positioning cut are fetched from S3 origin on first request and cached on the OCA's SSDs for subsequent requests from the same appliance.
 
 OCA selection at playback time is performed by the Playback Service, which maps the client's IP address to a BGP prefix, looks up which ISP and geographic region that prefix belongs to, and then queries a health-scored list of candidate OCAs for that ISP and region. Health scoring is computed continuously from telemetry: each OCA reports its current load, available bandwidth, and error rate to a fleet management service. If an OCA is at 95% capacity or reporting errors above threshold, it is excluded from the candidate list. The Playback Service picks the highest-scored healthy OCA and embeds its hostname in the signed manifest URL. If no healthy OCA exists for a client's ISP (possible in new geographies or during major failures), the Playback Service falls back to a regional OCA cluster or ultimately to a third-party CDN fallback.
 
@@ -413,28 +416,28 @@ public class PlaybackService {
                            UserEntitlementService userService,
                            KafkaTemplate<String, String> kafka) {
         this.ocaSelector = ocaSelector;
-        this.userService = kafka == null ? null : userService;
+        this.userService = userService;
         this.kafka = kafka;
     }
 
-    public PlaybackManifest getManifest(String titleId, String profileId,
-                                        String clientIp, DeviceType deviceType) {
+    public PlaybackManifest getManifest(String titleId, String profileId, String clientIp,
+                                        DeviceType deviceType, DrmType drmType) {
         String region = userService.getRegion(profileId);
         userService.checkEntitlement(profileId, titleId, region);
-        userService.checkConcurrentStreamLimit(profileId);
+        // adds a token (180 s TTL) to the Redis Hash streams:{account_id}, throws at the limit
+        String streamToken = userService.openStream(profileId, titleId, deviceType);
 
         OcaEndpoint oca = ocaSelector.selectOca(clientIp);
-        String manifestPath = String.format("https://%s/manifests/%s/%s/%s.mpd",
-                oca.host(), titleId, region, deviceType.name().toLowerCase());
+        String format = drmType == DrmType.FAIRPLAY ? "m3u8" : "mpd";  // HLS for Apple
+        String manifestPath = String.format("https://%s/manifests/%s/%s/%s.%s",
+                oca.host(), titleId, region, deviceType, format);
         String signedUrl = signUrl(manifestPath, SIGNED_URL_TTL_SECONDS);
 
-        String drmType = deviceType == DeviceType.MOBILE ? "widevine"
-                       : deviceType == DeviceType.TV    ? "fairplay"
-                       : "widevine";
-        String licenseUrl = String.format("%s/%s/%s", LICENSE_BASE_URL, drmType, titleId);
+        // the player names its DRM system: a MOBILE can be an iPhone or an Android phone
+        String licenseUrl = String.format("%s/%s/%s", LICENSE_BASE_URL,
+                drmType.name().toLowerCase(), titleId);
 
         long expiresAt = Instant.now().getEpochSecond() + SIGNED_URL_TTL_SECONDS;
-        String streamToken = profileId + ":" + titleId + ":" + expiresAt;
 
         kafka.send("playback-events", profileId,
                 String.format("{\"event\":\"start\",\"title_id\":\"%s\","
@@ -463,6 +466,8 @@ public class PlaybackService {
 
     public enum DeviceType { MOBILE, TV, BROWSER, CONSOLE }
 
+    public enum DrmType { WIDEVINE, FAIRPLAY, PLAYREADY }
+
     public record OcaEndpoint(String host, double healthScore) {}
 }
 ```
@@ -474,6 +479,7 @@ package com.netflix.playback.controller;
 
 import com.netflix.playback.service.PlaybackService;
 import com.netflix.playback.service.PlaybackService.DeviceType;
+import com.netflix.playback.service.PlaybackService.DrmType;
 import com.netflix.playback.service.PlaybackService.PlaybackManifest;
 import io.lettuce.core.api.sync.RedisCommands;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -485,19 +491,24 @@ import java.util.List;
 @RequestMapping("/api/v3")
 public class PlaybackController {
 
+    private static final long STREAM_TTL_SECONDS = 180;  // three missed heartbeats
+
     private final PlaybackService playbackService;
     private final KafkaTemplate<String, String> kafka;
     private final RedisCommands<String, String> redis;
     private final RecommendationGrpcClient recClient;
+    private final LicenseServerClient licenseClient;
 
     public PlaybackController(PlaybackService playbackService,
                               KafkaTemplate<String, String> kafka,
                               RedisCommands<String, String> redis,
-                              RecommendationGrpcClient recClient) {
+                              RecommendationGrpcClient recClient,
+                              LicenseServerClient licenseClient) {
         this.playbackService = playbackService;
         this.kafka = kafka;
         this.redis = redis;
         this.recClient = recClient;
+        this.licenseClient = licenseClient;
     }
 
     @PostMapping("/playback/manifest")
@@ -505,12 +516,16 @@ public class PlaybackController {
                                         HttpServletRequest httpReq) {
         String profileId = JwtUtil.extractProfileId(httpReq.getHeader("Authorization"));
         String clientIp  = httpReq.getHeader("X-Forwarded-For");
-        return playbackService.getManifest(
-                req.titleId(), profileId, clientIp, DeviceType.valueOf(req.deviceType()));
+        return playbackService.getManifest(req.titleId(), profileId, clientIp,
+                DeviceType.valueOf(req.deviceType()),
+                DrmType.valueOf(req.drmType().toUpperCase()));
     }
 
     @PostMapping("/playback/events")
-    public void recordEvent(@RequestBody PlaybackEvent event) {
+    public void recordEvent(@RequestBody PlaybackEvent event, HttpServletRequest httpReq) {
+        String accountId = JwtUtil.extractAccountId(httpReq.getHeader("Authorization"));
+        // renews this stream only: the other devices of the account have their own TTL
+        redis.hexpire("streams:" + accountId, STREAM_TTL_SECONDS, event.concurrentStreamToken());
         kafka.send("playback-events", event.titleId(), event.toJson());
         redis.setex("watch:" + event.profileId() + ":" + event.titleId(),
                 86400, String.valueOf(event.positionSec()));
@@ -528,24 +543,27 @@ public class PlaybackController {
     }
 
     @PostMapping("/license")
-    public LicenseResponse proxyLicense(@RequestBody LicenseRequest req) {
-        String profileId = req.profileId();
-        if (redis.exists("streams:" + profileId) == 0) {
-            throw new UnauthorizedException("No active stream token for profile");
+    public LicenseResponse proxyLicense(@RequestBody LicenseRequest req,
+                                        HttpServletRequest httpReq) {
+        String accountId = JwtUtil.extractAccountId(httpReq.getHeader("Authorization"));
+        if (!redis.hexists("streams:" + accountId, req.concurrentStreamToken())) {
+            throw new UnauthorizedException("No open stream with this token");
         }
-        return recClient.fetchLicense(req);
+        return licenseClient.fetchLicense(req);
     }
 
-    public record ManifestRequest(String titleId, String deviceType) {}
+    public record ManifestRequest(String titleId, String deviceType, String drmType) {}
     public record PlaybackEvent(String titleId, String profileId, int positionSec,
-                                String eventType, int qualityLevel) {
+                                String eventType, int qualityLevel,
+                                String concurrentStreamToken) {
         public String toJson() {
             return String.format("{\"title_id\":\"%s\",\"position\":%d,\"event\":\"%s\"}",
                     titleId, positionSec, eventType);
         }
     }
     public record LicenseRequest(String titleId, String profileId,
-                                 String deviceCert, String drmChallenge, String drmType) {}
+                                 String deviceCert, String drmChallenge, String drmType,
+                                 String concurrentStreamToken) {}
     public record LicenseResponse(String license) {}
 }
 ```
@@ -567,7 +585,7 @@ public class PlaybackController {
 </Pitfall>
 
 <Pitfall>
-**Pre-positioning the entire catalog on all OCAs.** Each OCA appliance has 200 TB to 1 PB of storage — enormous by any absolute measure, but small relative to Netflix's 432 PB total encoded catalog. Pre-positioning every encode for every title would require 432 PB ÷ 17,000 appliances = 25 TB of catalog data per OCA just for one copy, before redundancy. In practice, regional OCA clusters of 30–50 appliances each hold regional subsets of the catalog. Pre-positioning should be driven by predicted demand: for each OCA cluster, Netflix's popularity model predicts which titles will be watched by that ISP's subscribers in the next 24 hours, and only those titles are pre-positioned. Tail content (rarely requested titles) is fetched on demand from S3 origin and cached on the OCA's local SSD for subsequent requests. If the tail content request rate is low enough that the OCA SSD cache evicts it before the next request, it simply fetches from S3 again — S3 origin latency (50–200 ms for the first segment) is acceptable for content that only 0.01% of subscribers request on any given day.
+**Pre-positioning the entire catalog on all OCAs.** Each OCA appliance has up to 120 TB of storage — enormous by any absolute measure, but small relative to Netflix's 432 PB total encoded catalog. The full catalog is 3,600 times what one appliance can hold. In practice, regional OCA clusters of 30–50 appliances each hold regional subsets of the catalog. Pre-positioning should be driven by predicted demand: for each OCA cluster, Netflix's popularity model predicts which titles will be watched by that ISP's subscribers in the next 24 hours, and only those titles are pre-positioned. Tail content (rarely requested titles) is fetched on demand from S3 origin and cached on the OCA's local SSD for subsequent requests. If the tail content request rate is low enough that the OCA SSD cache evicts it before the next request, it simply fetches from S3 again — S3 origin latency (50–200 ms for the first segment) is acceptable for content that only 0.01% of subscribers request on any given day.
 </Pitfall>
 
 <Curveball>
@@ -575,7 +593,7 @@ public class PlaybackController {
 
 Day-zero launch in a new geography is exactly where the hybrid CDN model earns its keep. The Playback Service's OCA selection logic consults a database of OCA health scores indexed by BGP prefix. For a new country, no entries exist in this database, so the selection logic falls through to the configured CDN fallback chain: first, a regional third-party CDN PoP (CloudFront or Akamai), and if no PoP is available within acceptable latency, the global CDN edge nearest to the subscriber.
 
-The playback experience is functional but more expensive. CloudFront CDN pricing for egress is typically $0.05–$0.12 per GB depending on region; Netflix's OCA cost is effectively $0 per GB marginal. For a country with one million new subscribers watching two hours per day at 5 Mbps average, the daily CDN cost is 1M × 2 hr × 3600 s/hr × 5 Mb/s ÷ 8 = 4.5 PB per day × $0.08/GB = $360K per day. This is economically unsustainable long-term but acceptable for a 6-month launch window while OCA negotiations close and appliances are shipped.
+The playback experience is functional but more expensive. CloudFront CDN pricing for egress is typically \$0.05–\$0.12 per GB depending on region; Netflix's OCA cost is effectively \$0 per GB marginal. For a country with one million new subscribers watching two hours per day at 5 Mbps average, the daily CDN cost is 1M × 2 hr × 3600 s/hr × 5 Mb/s ÷ 8 = 4.5 PB per day × \$0.08/GB = $360K per day. This is economically unsustainable long-term but acceptable for a 6-month launch window while OCA negotiations close and appliances are shipped.
 
 Simultaneously, Netflix begins the ISP partnership process: negotiate co-location agreements with the top 3–5 ISPs by subscriber count in the new country, ship OCA hardware, and work with the ISP's network engineering team to install and configure the appliances. The first OCA cluster in the new country is typically online within 90 days of starting the process. The Playback Service's OCA database is updated, and new subscribers' traffic immediately begins routing to the OCA — CDN fallback traffic drops proportionally. By month six, when all major ISPs have OCA coverage, CDN fallback traffic drops below 5% and the unit economics of the new country look identical to the rest of Netflix's footprint.
 </Curveball>
@@ -587,7 +605,7 @@ A season drop of this magnitude is a known event — Netflix's content calendar 
 
 Pre-positioning for the new season is triggered the moment the encode pipeline completes for Episode 1 (and the first several episodes, since many subscribers binge immediately). The popularity model for this title projects 50 million streams in hour one across all geographies, which translates to approximately 50M × 5 Mbps ÷ 8 = 31 TB/s aggregate egress in the first hour. Pre-positioned content must be on every OCA appliance that serves any subscriber in the title's licensed regions before the release time. For a major global original, this means all 17,000 OCAs simultaneously hold Episode 1's encodes — the nightly pre-positioning run for the night before launch is pre-programmed to prioritize this title above all others.
 
-The manifest serving bottleneck is separate from content delivery. 50 million concurrent stream starts in a 60-minute window is ~833,000 manifest requests per second. The Playback Service is a stateless Spring Boot microservice behind an AWS ALB; at peak it needs approximately 8,300 instances (assuming 100 req/s per instance). Netflix pre-scales based on projected demand: two hours before launch, the Playback Service's auto-scaling group target is manually raised to 3x the normal peak, and the concurrent stream Redis cluster is pre-warmed. The license server fleet is similarly pre-scaled. Kubernetes horizontal pod autoscaling handles incremental scale-out, but for a known spike this magnitude, manual capacity pre-provisioning eliminates the autoscaling lag that would otherwise cause p99 latency spikes in the first 5 minutes.
+The manifest serving bottleneck is separate from content delivery. 50 million stream starts in a 60-minute window is ~14,000 manifest requests per second on average. The Playback Service is a stateless Spring Boot microservice behind an AWS ALB; that average needs approximately 140 instances (assuming 100 req/s per instance), and the first minutes after the release need several times more. Netflix pre-scales based on projected demand: two hours before launch, the Playback Service's auto-scaling group target is manually raised to 3x the normal peak, and the concurrent stream Redis cluster is pre-warmed. The license server fleet is similarly pre-scaled. Kubernetes horizontal pod autoscaling handles incremental scale-out, but for a known spike this magnitude, manual capacity pre-provisioning eliminates the autoscaling lag that would otherwise cause p99 latency spikes in the first 5 minutes.
 
 For the OCAs themselves, 50M × 5 Mbps ÷ 17,000 OCAs = 15 Gbps per OCA average — within the 100 Gbps NIC headroom. However, distribution is not uniform: OCAs in major metropolitan areas with high Netflix subscriber density may see 5–10x the average, which can push toward NIC saturation. The OCA selection logic handles this through load-based scoring: as an OCA's egress approaches 80% of NIC capacity, its health score drops and the Playback Service begins routing new requests to adjacent OCAs. This distributes the hot-title load across the OCA cluster rather than saturating individual appliances.
 </Curveball>
@@ -606,12 +624,11 @@ For the compromised user, the remediation flow is: automated account lock → em
 
 ## Further reading
 
-- Adhikari V. et al.: "BOLA: Near-Optimal Bitrate Adaptation for Online Videos" (IEEE INFOCOM 2016) — the ABR algorithm paper that underpins segment quality selection in DASH players.
-- Netflix Tech Blog: "Optimized Shot-Based Encodes: Now Playing Everywhere on Netflix" (2018) — describes the evolution from per-title encoding to shot-based (per-scene) optimization, reducing bandwidth a further 20% over per-title Consistent Encoding.
-- Netflix Tech Blog: "Open Connect Everywhere: A Glimpse at the Netflix Streaming Network" — the primary technical reference for OCA appliance design, ISP partnership model, and the content pre-positioning algorithm.
+- Spiteri K., Urgaonkar R. and Sitaraman R.: "BOLA: Near-Optimal Bitrate Adaptation for Online Videos" (IEEE INFOCOM 2016) — an ABR algorithm that picks each segment's quality from the buffer level; it is part of the dash.js reference player.
+- Netflix Tech Blog: "Optimized Shot-Based Encodes: Now Streaming!" (2018) — describes the evolution from per-title encoding to shot-based (per-scene) optimization, which needs less than half the bits of the per-title H.264 encodes for the same quality.
+- Böttger T. et al.: "Open Connect Everywhere: A Glimpse at the Internet Ecosystem through the Lens of the Netflix CDN" (ACM SIGCOMM CCR, 2018) — a measurement study from outside Netflix that maps where its servers stand, inside ISPs and at internet exchange points.
 - Bell R. and Koren Y.: "Lessons from the Netflix Prize Challenge" (ACM SIGKDD Explorations, 2007) — the foundational paper on matrix factorization for collaborative filtering; the ALS approach described here is still the backbone of Netflix's candidate generation.
 - Netflix Tech Blog: "Chaos Engineering Upgraded" — describes the evolution from Chaos Monkey to the full Simian Army (Chaos Kong, Latency Monkey, Conformity Monkey) and Netflix's internal experimentation framework for running chaos experiments safely in production.
-- Huang T. et al.: "CONFUSED: Detecting Large-Scale Flipping Attacks on Netflix" (USENIX Security 2022) — documents how Netflix detects coordinated credential abuse at scale using network-graph anomaly detection.
 
 <RelatedQuestions items={[
   { slug: "youtube-design", title: "Design YouTube", difficulty: "staff" },

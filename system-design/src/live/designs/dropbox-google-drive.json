@@ -8,7 +8,7 @@
     "idx": { "t": "Block index", "sub": "Redis, known blocks", "k": "cache", "at": [3, 1], "what": "Knows which blocks are already stored. If Redis has no answer, the API looks in Postgres." },
     "meta": { "t": "Metadata DB", "sub": "Postgres, split by user", "k": "db", "at": [3, 0], "what": "The truth about folders, versions and who may see what. A version is just a list of block names." },
     "s3": { "t": "Block store", "sub": "S3, named by content", "k": "files", "at": [1, 0], "what": "The blocks themselves. The name is a hash (a fingerprint) of the bytes, so equal blocks are stored once." },
-    "gc": { "t": "Block cleanup", "sub": "every 10 minutes", "k": "worker", "at": [2, 0], "cap": 12, "what": "Deletes blocks that no file uses any more, but only when they are at least one hour old." },
+    "gc": { "t": "Block cleanup", "sub": "every 10 minutes", "k": "worker", "at": [2, 0], "cap": 12, "what": "Deletes blocks that no file uses any more, but only after nobody has used them for 48 hours." },
     "ev": { "t": "Sync events", "sub": "what changed, in order", "k": "queue", "at": [2, 2], "what": "A growing list of changes per user, in Postgres or Kafka. Every change has a number." },
     "sync": { "t": "Sync service", "sub": "an open line per device", "k": "app", "at": [1, 2], "what": "Keeps a connection open to every active device, so it can tell them about a change right away." },
     "dev": { "t": "Your phone", "sub": "wants the same files", "k": "people", "at": [0, 2], "what": "Any other device of yours. It remembers the number of the last change it has seen." }

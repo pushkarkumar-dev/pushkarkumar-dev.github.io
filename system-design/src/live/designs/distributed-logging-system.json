@@ -41,7 +41,7 @@
     "queue": "When Elasticsearch is slow, the lines wait here. They become searchable later, but they are not lost.",
     "agent": "If a service waited for each log line, a 2-second hiccup in Kafka would make every user wait 2 seconds.",
     "ing": "This is the last chance to catch private data, such as a card number, before it can be searched.",
-    "es": "Index a field with a billion different values as full text, and its memory is full within hours.",
+    "es": "Sort or aggregate on a full text field with a billion different values, and all of them are loaded into memory.",
     "alert": "It reads Kafka in real time, so alerts still fire when Elasticsearch is 10 minutes behind."
   }
 }

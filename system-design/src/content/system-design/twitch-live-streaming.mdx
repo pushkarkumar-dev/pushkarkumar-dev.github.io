@@ -9,7 +9,7 @@ companyFlavors: ["Twitch", "YouTube Live", "Facebook Live", "Kick"]
 prerequisites: ["youtube-design", "cdn-design", "slack"]
 relatedQuestions: ["youtube-design", "zoom-video-conferencing", "discord"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design Twitch's live streaming infrastructure: RTMP ingest, real-time transcoding to HLS at multiple qualities, low-latency delivery (3s vs 20s trade-off), global CDN fan-out for 100K concurrent viewers, chat at millions of messages per minute, and VOD storage."
 javaPackages:
   - "org.springframework.boot:spring-boot-starter-websocket:3.3.0"
@@ -95,11 +95,11 @@ $$100{,}000 \times 6\text{ Mbps} = 600\text{ Gbps ingest}$$
 
 **Transcoding compute**
 
-5 quality variants per stream, each requiring approximately 0.5 GPU-equivalent at real-time factor 1:1:
+5 quality variants per stream. With NVENC hardware encoding, one modern GPU (A10G) encodes roughly 50–80 variants of mixed quality in real time:
 
-$$100{,}000 \times 5 \times 0.5 = 250{,}000 \text{ GPU-equivalents}$$
+$$100{,}000 \times 5 \div (50 \text{ to } 80) = 6{,}250 \text{ to } 10{,}000 \text{ GPUs}$$
 
-In practice, NVENC hardware encoding on modern GPUs (A10G) can transcode 50–80 streams per GPU at 5 variants each, meaning roughly 6,000–10,000 GPU instances.
+That is 10–16 full streams per GPU. Streams with a 1080p60 variant need the most: it takes more encoding work than the other four together.
 
 **CDN egress**
 
@@ -384,7 +384,7 @@ The five standard quality variants are:
 | 720p | 1280×720 | 60fps | 3 Mbps |
 | 1080p (partners only) | 1920×1080 | 60fps | 6 Mbps |
 
-Each variant requires a full decode-scale-encode cycle. Decoding the ingest stream, scaling to five target resolutions, and encoding each at target bitrate using H.264 with target GOP alignment — done in software — would require roughly 8–12 CPU cores per stream. At 100K concurrent streams, that is 800K–1.2M CPU cores. This is why Twitch and all major live streaming platforms use GPU-accelerated encoding via NVENC (NVIDIA) or AMF (AMD). A single NVIDIA A10G GPU can transcode 50–80 live streams simultaneously across 5 variants each, collapsing the transcoding fleet from millions of CPU cores to tens of thousands of GPUs.
+Each variant requires a full decode-scale-encode cycle. Decoding the ingest stream, scaling to five target resolutions, and encoding each at target bitrate using H.264 with target GOP alignment — done in software — would require roughly 8–12 CPU cores per stream. At 100K concurrent streams, that is 800K–1.2M CPU cores. This is why Twitch and all major live streaming platforms use GPU-accelerated encoding via NVENC (NVIDIA) or AMF (AMD). A single NVIDIA A10G GPU can transcode 10–16 live streams simultaneously across 5 variants each, collapsing the transcoding fleet from about a million CPU cores to 6,250–10,000 GPUs.
 
 The GOP (Group of Pictures) alignment is the most subtle but important constraint. HLS quality switching is seamless only if segment boundaries align across all quality variants at exactly the same timestamp. If a viewer's player switches from 720p to 480p, it must be able to start the 480p stream at exactly the segment boundary where it left the 720p stream. This requires all five encoders to start a new keyframe (I-frame) at identical timestamps — every 2 seconds. The transcoder enforces this by setting `-force_key_frames expr:gte(t,n_forced*2)` in FFmpeg, which inserts an I-frame at every 2-second boundary regardless of the encoder's natural GOP decisions.
 
@@ -695,7 +695,7 @@ Notification: the automated workflow opens a high-priority incident ticket, page
 
 - **Twitch Engineering Blog: "Live Video Transmuxing/Transcoding: FFmpeg vs. Twitchtranscoder"** — Twitch's internal write-up on why they moved from stock FFmpeg to a purpose-built transcoder for real-time streaming workloads; covers GOP alignment, segment boundary enforcement, and GPU utilization strategies
 - **Apple LL-HLS specification** — developer.apple.com/streaming/ (Low-Latency HLS) — the authoritative specification for partial segments, `EXT-X-PRELOAD-HINT`, and HTTP/2 long-poll semantics; mandatory reading before implementing any LL-HLS pipeline
-- **RFC 5466 and Adobe RTMP specification** — the formal RTMP spec from Adobe Systems covers chunk stream multiplexing, handshake protocol, and message type definitions; the RFC documents formal extensions; essential for implementing a compliant ingest server
+- **Adobe RTMP specification 1.0 and Enhanced RTMP (Veovera)** — the formal RTMP spec from Adobe Systems covers chunk stream multiplexing, handshake protocol, and message type definitions; Enhanced RTMP documents the later extensions, such as HEVC and AV1 video; essential for implementing a compliant ingest server
 - **Twitch Engineering Blog: "Scaling Live Video Ingestion"** — covers the geographic ingest cluster architecture, stream key routing, and how Twitch handles 100K simultaneous RTMP connections with graceful degradation during regional failures
 
 <RelatedQuestions items={[

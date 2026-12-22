@@ -8,7 +8,7 @@ tags: ["collaborative-filtering", "two-tower", "feature-store", "embedding", "ka
 companyFlavors: ["Netflix", "YouTube", "Spotify", "Amazon", "TikTok"]
 relatedQuestions: ["youtube-design", "tiktok-reels", "feature-store"]
 publishedAt: "2025-01-07"
-updatedAt: "2025-01-07"
+updatedAt: "2026-12-22"
 summary: "Architect a production recommendation system combining offline collaborative filtering, real-time feature pipelines, two-tower neural network retrieval, and a lightweight ranking layer — deployed at billions-of-events scale."
 ---
 
@@ -67,7 +67,7 @@ For this design we assume: video content, 100M DAU, 10M items in catalog, online
 
 - **Scale**: 100M daily active users, 10M items in catalog.
 - **Recommendation latency**: < 100ms p99 for online serving. This is the hardest constraint and drives the two-stage architecture.
-- **Throughput**: 50K recommendation requests/sec at peak (roughly 5× average load).
+- **Throughput**: 50K recommendation requests/sec at peak (roughly 4× average load).
 - **Model retraining**: daily full retrain of embeddings + hourly incremental updates to the ranking model's feature weights.
 - **Feature freshness**: real-time interaction signals reflected in recommendations within 30 seconds.
 - **Availability**: 99.99% uptime — recommendations should degrade gracefully (trending fallback) rather than return errors.
@@ -98,15 +98,15 @@ $256 \text{ dimensions} \times 4 \text{ bytes} = 1\text{ KB per item}$
 
 $10\text{M items} \times 1\text{ KB} = 10\text{ GB}$
 
-A single Faiss IVF-PQ index with 10M vectors at 256-dim fits in ~4 GB compressed (product quantization at 8 bytes/vector). Fits on a single machine; replicated across 3 nodes for HA.
+A single Faiss IVF-PQ index with 10M vectors at 256-dim fits in ~160 MB compressed (an 8-byte product quantization code plus an 8-byte ID per vector). Fits on a single machine; replicated across 3 nodes for HA.
 
 **ANN search complexity:**
 
 HNSW provides approximate nearest neighbor search with:
 
-$$\text{ANN search latency} \approx O(\log N) \approx \log_2(10^7) \approx 23 \text{ comparisons with HNSW}$$
+$$\text{ANN search work} \approx O(\log N), \quad \log_2(10^7) \approx 23$$
 
-In practice HNSW with ef=64 returns top-1K from 10M items in 3–5ms on a single CPU core.
+The 23 shows how slowly the work grows with the catalog. It is not the number of comparisons, because every step compares many neighbors. The candidate list (`ef`) also cannot be smaller than the number of results, so the top 1K needs ef=1000 or more. That is tens of thousands of distance calculations: several milliseconds on a single CPU core, well inside the 30ms retrieval budget.
 
 **Interaction log volume:**
 
@@ -116,9 +116,9 @@ Compressed Parquet on S3: ~80 GB/day. At 90-day retention: ~7 TB total interacti
 
 **Ranking model inference:**
 
-$50{,}000 \text{ RPS} \times 500 \text{ candidates/request} = 25\text{M scoring calls/sec}$
+$50{,}000 \text{ RPS} \times 1{,}000 \text{ candidates/request} = 50\text{M scoring calls/sec}$
 
-A gradient-boosted ranker scoring one candidate takes ~2μs. $25\text{M} \times 2\mu\text{s} = 50$ CPU-seconds/sec → 50 CPU cores dedicated to ranking inference at peak.
+A gradient-boosted ranker scoring one candidate takes ~2μs. $50\text{M} \times 2\mu\text{s} = 100$ CPU-seconds/sec → 100 CPU cores dedicated to ranking inference at peak.
 
 </Capacity>
 
@@ -186,13 +186,17 @@ Redis session and exclusion structures:
 
 ```text
 HASH user:{userId}:session
-  recentItems      → JSON array of last 20 item IDs (current session)
   sessionStart     → epoch ms
   categoryAffinity → JSON map of category → score
 
-SET user:{userId}:consumed
-  → Item IDs consumed in last 30 days (for exclusion filter)
-  → TTL: 30 days
+LIST user:{userId}:session_items
+  → Last 20 item IDs of the current session, newest first, written by the EmbeddingRefreshWorker
+  → TTL: 1 hour, renewed on each write
+
+ZSET user:{userId}:consumed
+  → Item IDs consumed in last 30 days, scored by epoch s of the last view (for exclusion filter)
+  → Each write also drops entries older than 30 days (ZREMRANGEBYSCORE)
+  → TTL: 30 days, renewed on each write (cleans up inactive users)
 
 ZSET trending:global
   → Item IDs scored by real-time view count (24h rolling)
@@ -201,9 +205,13 @@ ZSET trending:global
 HASH user:{userId}:embedding
   vector     → binary blob, 1024 bytes (float32 × 256)
   updated_at → epoch ms
+
+HASH user:{userId}:session_embedding
+  → Same fields, written by the EmbeddingRefreshWorker
+  → TTL: 1 hour
 ```
 
-The consumed-items set in Redis uses a TTL of 30 days. For high-cardinality users who consume thousands of items, a Bloom filter (space-efficient probabilistic structure, ~10 bits/element at 1% FPR) is preferable — but Redis sets are simpler to reason about for correctness.
+The consumed items are a sorted set because a Redis TTL removes a whole key, never a single member. With a plain set, all 30 days would disappear at once, or never if each write renews the TTL. For high-cardinality users who consume thousands of items, one Bloom filter per day (space-efficient probabilistic structure, ~10 bits/element at 1% FPR) needs less memory — but a sorted set is simpler to reason about for correctness.
 
 ## Architecture
 
@@ -232,6 +240,7 @@ The consumed-items set in Redis uses a TTL of 30 days. For high-cardinality user
     RS --> EB
     RS --> VS
     RS --> FSO
+    RS -->|impressions| KF
     RS --> RM[Ranking Model\nGBDT or small NN]
     RM --> DF[Diversity Filter\nslot constraints]
     DF --> RESP[Top-K Response\nwith reasons + modelVersion]
@@ -290,8 +299,8 @@ The ranking model can use features that would be too expensive to compute for 10
 
 After the ranking model produces a sorted list, three additional filters run in sequence:
 
-1. **Exclusion filter**: remove any item in the user's `consumed_items` Redis SET. This is a set lookup — O(1) per item, trivial cost.
-2. **Diversity enforcement**: slot constraint algorithm — iterate sorted candidates, maintain a category counter, skip any item whose category already has 2 representatives in the current output window. Continue until `limit` items are selected or candidates are exhausted.
+1. **Exclusion filter**: remove any item the user consumed in the last 30 days. One range read on the Redis sorted set loads those IDs, and then each check is a set lookup — O(1) per item, trivial cost.
+2. **Diversity enforcement**: slot constraint algorithm — for each slot, take the highest-scored candidate whose category appears fewer than 2 times in the 9 slots before it. A candidate that is passed over stays in line for a later slot. Continue until `limit` items are selected or no candidate fits.
 3. **Business rule injection**: sponsored/promoted items are inserted at fixed slot positions (typically slots 1, 5, 10) regardless of score. A/B test variant assignments may also override specific slots with exploration items.
 
 ## Deep Dive: Feature Store
@@ -317,14 +326,16 @@ If these two computations differ — different windowing logic, different null h
 - Updated in two ways: (a) batch write from the nightly Spark job (bulk update of all users/items), and (b) streaming write from the Kafka feature worker (incremental update for users with recent activity).
 
 **Feature pipeline (Kafka consumer):**
-The `feature_worker` service consumes from the `interaction-events` Kafka topic and computes rolling aggregate features in near real-time:
+The `feature_worker` service consumes from the `interaction-events` Kafka topic and computes rolling aggregate features in near real-time. Clicks arrive from the client. Impressions are published by the recommendation service, one message per list it returns:
 
 ```python
 rolling_ctr_update:
+  on each IMPRESSION event, for every item shown (user_id, category):
+    increment HINCRBY user:{user_id}:features ctr_{category}_impressions 1
   on each CLICK event for (user_id, category):
     increment HINCRBY user:{user_id}:features ctr_{category}_clicks 1
-    increment HINCRBY user:{user_id}:features ctr_{category}_impressions 1
-    recompute CTR ratio
+  after either event:
+    recompute CTR ratio (clicks / impressions)
     write to online store (Redis)
     write to offline store event log (for training replay)
 ```
@@ -374,24 +385,28 @@ A new item has no collaborative embedding because no users have interacted with 
 import numpy as np
 import faiss
 import redis
-import json
+import time
 from typing import List
 
 class RecommendationService:
-    def __init__(self, index: faiss.Index, redis_client: redis.Redis,
-                 ranking_model, feature_store):
+    def __init__(self, index: faiss.Index, index_to_item: List[str],
+                 redis_client: redis.Redis, ranking_model, feature_store):
         self.index = index
+        self.index_to_item = index_to_item   # Faiss position -> item ID
         self.redis = redis_client
         self.ranker = ranking_model
         self.features = feature_store
 
     def get_recommendations(self, user_id: str, limit: int = 20,
                             context: str = "homepage") -> List[dict]:
-        user_emb = self._get_user_embedding(user_id)
+        user_emb = self._get_embedding(f"user:{user_id}:embedding")
         if user_emb is None:
             return self._cold_start_recommendations(user_id, limit)
 
-        candidates = self._retrieve_candidates(user_emb, k=500)
+        # Search with the long-term taste and, if there is one, the current session
+        session_emb = self._get_embedding(f"user:{user_id}:session_embedding")
+        embs = [e for e in (user_emb, session_emb) if e is not None]
+        candidates = self._retrieve_candidates(embs, k=1000)
         consumed = self._get_consumed_items(user_id)
         candidates = [c for c in candidates if c["item_id"] not in consumed]
 
@@ -399,19 +414,20 @@ class RecommendationService:
         diversified = self._apply_diversity(ranked, limit=limit * 2)
         return diversified[:limit]
 
-    def _get_user_embedding(self, user_id: str):
-        raw = self.redis.hget(f"user:{user_id}:embedding", "vector")
+    def _get_embedding(self, key: str):
+        raw = self.redis.hget(key, "vector")
         if raw is None:
             return None
         return np.frombuffer(raw, dtype=np.float32).reshape(1, -1)
 
-    def _retrieve_candidates(self, user_emb: np.ndarray, k: int) -> List[dict]:
-        distances, indices = self.index.search(user_emb, k)
-        return [
-            {"item_id": self.index_to_item[idx], "retrieval_score": float(dist)}
-            for idx, dist in zip(indices[0], distances[0])
-            if idx != -1
-        ]
+    def _retrieve_candidates(self, embs: List[np.ndarray], k: int) -> List[dict]:
+        scores, indices = self.index.search(np.vstack(embs), k // len(embs))
+        best = {}  # item ID -> best score, so an item found twice is ranked once
+        for idx, score in zip(indices.ravel(), scores.ravel()):
+            if idx != -1:
+                item_id = self.index_to_item[idx]
+                best[item_id] = max(best.get(item_id, float("-inf")), float(score))
+        return [{"item_id": i, "retrieval_score": s} for i, s in best.items()]
 
     def _rank_candidates(self, user_id: str,
                          candidates: List[dict], context: str) -> List[dict]:
@@ -423,24 +439,26 @@ class RecommendationService:
                         "retrieval_score": cand["retrieval_score"],
                         "context": context}
             score = self.ranker.predict(features)
-            scored.append({**cand, "rank_score": score})
+            scored.append({**cand, "category": item_feats["category"],
+                           "rank_score": score})
         scored.sort(key=lambda x: x["rank_score"], reverse=True)
         return scored
 
     def _apply_diversity(self, ranked: List[dict], limit: int) -> List[dict]:
-        result, category_counts = [], {}
-        for item in ranked:
-            cat = item.get("category", "unknown")
-            if category_counts.get(cat, 0) >= 2:
-                continue
-            category_counts[cat] = category_counts.get(cat, 0) + 1
-            result.append(item)
-            if len(result) >= limit:
-                break
+        result, waiting = [], list(ranked)
+        while waiting and len(result) < limit:
+            # The 9 items before this slot plus the new one are a window of 10
+            recent = [item["category"] for item in result[-9:]]
+            pick = next((i for i, item in enumerate(waiting)
+                         if recent.count(item["category"]) < 2), None)
+            if pick is None:
+                break  # fewer than 5 categories left
+            result.append(waiting.pop(pick))
         return result
 
     def _get_consumed_items(self, user_id: str) -> set:
-        members = self.redis.smembers(f"user:{user_id}:consumed")
+        since = time.time() - 30 * 86400
+        members = self.redis.zrangebyscore(f"user:{user_id}:consumed", since, "+inf")
         return {m.decode() for m in members}
 
     def _cold_start_recommendations(self, user_id: str, limit: int) -> List[dict]:
@@ -463,11 +481,10 @@ class EmbeddingRefreshWorker:
     """Consumes interaction events and updates user session embeddings in Redis."""
 
     def __init__(self, consumer: KafkaConsumer, redis_client: redis.Redis,
-                 session_model, decay_factor: float = 0.85):
+                 session_model):
         self.consumer = consumer
         self.redis = redis_client
         self.model = session_model
-        self.decay = decay_factor
 
     def run(self):
         for message in self.consumer:
@@ -478,13 +495,11 @@ class EmbeddingRefreshWorker:
                 logger.error("Failed to process event %s: %s", message, e)
 
     def _process_event(self, event: dict):
-        user_id = event["user_id"]
-        item_id = event["item_id"]
-        event_type = event["event_type"]
-
-        weight = {"WATCH": 1.0, "CLICK": 0.5, "LIKE": 0.8, "SKIP": -0.3}.get(event_type, 0)
-        if weight == 0:
+        # The encoder sees only item IDs, so a skipped video must not enter the sequence
+        if event["eventType"] not in ("WATCH", "CLICK", "LIKE"):
             return
+        user_id = event["userId"]
+        item_id = event["itemId"]
 
         session_key = f"user:{user_id}:session_items"
         self.redis.lpush(session_key, item_id)
@@ -495,14 +510,14 @@ class EmbeddingRefreshWorker:
         if len(session_items) >= 3:
             new_emb = self.model.encode_session(session_items)
             self.redis.hset(
-                f"user:{user_id}:embedding",
+                f"user:{user_id}:session_embedding",
                 mapping={"vector": new_emb.astype(np.float32).tobytes(),
                          "updated_at": event["timestamp"]}
             )
-            self.redis.expire(f"user:{user_id}:embedding", 86400)
+            self.redis.expire(f"user:{user_id}:session_embedding", 3600)
 ```
 
-The `EmbeddingRefreshWorker` encodes the core real-time freshness guarantee: within one Kafka lag cycle (typically 1–5 seconds at normal load), a user's embedding is updated to reflect their most recent session behavior. The 30-second end-to-end freshness SLA includes Kafka consumer lag + Redis write + next recommendation request serving the refreshed embedding.
+The `EmbeddingRefreshWorker` encodes the core real-time freshness guarantee: within one Kafka lag cycle (typically 1–5 seconds at normal load), a user's session embedding is updated to reflect their most recent behavior, while the long-term embedding stays as training wrote it. The 30-second end-to-end freshness SLA includes Kafka consumer lag + Redis write + next recommendation request serving the refreshed embedding.
 
 <TradeoffTable title="Candidate Retrieval Strategies">
 
@@ -517,7 +532,7 @@ The `EmbeddingRefreshWorker` encodes the core real-time freshness guarantee: wit
 
 <Pitfall title="Training-Serving Skew from Feature Computation Differences">
 
-If the training pipeline computes "user's 7-day CTR" using a Spark SQL window function over historical Parquet files and the serving pipeline computes it using a Redis HINCRBY counter incremented on each click event, any difference in windowing logic, timezone handling, or null treatment causes the model to receive feature values at inference that are out-of-distribution from training.
+If the training pipeline computes "user's 7-day CTR" using a Spark SQL window function over historical Parquet files and the serving pipeline computes it using Redis HINCRBY counters incremented on each impression and click event, any difference in windowing logic, timezone handling, or null treatment causes the model to receive feature values at inference that are out-of-distribution from training.
 
 The symptoms are insidious: offline evaluation metrics (AUC, NDCG on held-out interaction logs) look fine or even improve after each retraining cycle, but online A/B test metrics (actual click-through rate, watch time) stagnate or decline. The model is accurately predicting engagement on the training distribution, but the training distribution does not match the serving distribution.
 

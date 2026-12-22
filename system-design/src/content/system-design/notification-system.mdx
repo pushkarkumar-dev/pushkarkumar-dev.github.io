@@ -9,7 +9,7 @@ companyFlavors: ["Meta", "Twitter/X", "LinkedIn", "Airbnb", "Uber"]
 prerequisites: []
 relatedQuestions: ["twitter-timeline", "distributed-rate-limiter", "web-crawler"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design a notification platform that routes events to push (FCM/APNs), email (SendGrid), and SMS (Twilio) channels — covering fanout strategies, exactly-once delivery semantics, user preference management, and rate limiting per channel."
 javaPackages: ["org.springframework.kafka:spring-kafka:3.2.0", "org.springframework.boot:spring-boot-starter:3.3.0", "com.sendgrid:sendgrid-java:4.10.2", "redis.clients:jedis:5.1.3"]
 ---
@@ -29,7 +29,7 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 - **Decouple event generation from delivery**: producers write to Kafka, channel workers (email, push, SMS) consume independently — allows retries per channel without re-processing the upstream event
 - **Exactly-once is a lie** — aim for at-least-once delivery + idempotency key on each notification (UUID stored in Redis with 24h TTL) to deduplicate on receipt
 - **Fanout-on-write for push** (few subscribers per event is fine); **fanout-on-read for email** (pull from user prefs at send time to get the freshest opt-out status)
-- **Rate limiting per user per channel**: max 1 marketing email/day, max 10 push/hour — enforced via Redis sliding window counter before queuing, not at delivery time
+- **Rate limiting per user per channel**: max 1 marketing email/day, max 10 push/hour — enforced via Redis fixed window counter before queuing, not at delivery time
 - **Channel priority**: push first (cheapest, fastest), fallback to email if device token is invalid, skip SMS unless explicitly opted in
 </Tldr>
 
@@ -71,8 +71,8 @@ The most important question is the rate limit question. If you enforce limits at
 ## Non-functional requirements
 
 - **Latency**: Transactional notifications delivered to push within 5 seconds end-to-end (event ingestion to FCM/APNs API call)
-- **Delivery rate**: 99.9% of transactional notifications delivered at least once; 0% duplicate delivery for a given (notificationId, userId) pair
-- **Throughput**: Sustain 1M notifications per minute at peak (roughly 16,667/sec)
+- **Delivery rate**: 99.9% of transactional notifications delivered at least once; no second send for a given (notificationId, userId) pair once the first is recorded as sent
+- **Throughput**: Sustain 3.5M notifications per minute at peak (roughly 58,000/sec)
 - **Preference freshness**: Opt-out changes must be honored within 60 seconds — no enqueued notifications may deliver after a confirmed opt-out
 - **Availability**: Notification API at 99.95% uptime; channel workers may lag during degradation but must not drop messages durably queued in Kafka
 - **Observability**: p50/p95/p99 delivery latency per channel, per priority tier; DLQ depth alerting; per-channel error rates
@@ -141,11 +141,11 @@ The notification API exposes five endpoints. Callers are internal services (orde
 
 ```
 POST /notifications
-  Body: { userId, type, priority, channelOverrides?, payload }
+  Body: { eventId, userId, type, priority, channelOverrides?, payload }
   Returns: { notificationId, status: "queued" }
 
 POST /notifications/bulk
-  Body: { userIds[], type, priority, payload, scheduledAt? }
+  Body: { eventId, userIds[], type, priority, payload, scheduledAt? }
   Returns: { batchId, count, status: "accepted" }
 
 PUT /users/{userId}/preferences
@@ -164,11 +164,11 @@ Key design decisions: `POST /notifications/bulk` is asynchronous — it returns 
 
 ## Data model
 
-**`notifications` table** — one row per notification per channel attempt:
+**`notifications` table** — one row per notification per channel:
 
 ```sql
 CREATE TABLE notifications (
-    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id            UUID PRIMARY KEY,             -- notificationId, made from event, user and channel
     user_id       BIGINT NOT NULL,
     type          VARCHAR(64) NOT NULL,         -- "order_confirmed", "marketing_weekly"
     channel       VARCHAR(16) NOT NULL,         -- "push", "email", "sms", "inapp"
@@ -225,7 +225,7 @@ Token staleness is a real problem: APNs returns a `410 Gone` when a token is unr
 
 <Mermaid caption="Notification system: event sources fan out through Kafka to per-channel workers, all delivery results flow to the tracker" diagram={`graph LR
   Events["Event Sources\nOrder · Auth · Marketing"] --> API["Notification API\nPOST /notifications"]
-  API --> PrefCheck["Preference Checker\n+ Rate Limiter\nRedis sliding window"]
+  API --> PrefCheck["Preference Checker\n+ Rate Limiter\nRedis fixed window"]
   PrefCheck --> Kafka["Kafka Topics\nper channel · per priority"]
   Kafka --> PushWorker["Push Worker\nFCM / APNs"]
   Kafka --> EmailWorker["Email Worker\nSendGrid"]
@@ -256,28 +256,28 @@ The fundamental question is: **when do you expand one event into N per-user mess
 
 True exactly-once delivery across a Kafka consumer, a network call to FCM/SendGrid, and a Postgres write is impossible without two-phase commit — which would destroy your throughput. The practical contract is **at-least-once with client-side deduplication**.
 
-The mechanism: before queuing to Kafka, assign a `notificationId` (UUID v4). Before the channel worker calls the provider API, execute:
+The mechanism: before queuing to Kafka, assign a `notificationId`, a UUID made from the event ID, the user and the channel, so the same event always gets the same ID. Before the channel worker calls the provider API, it claims the notification:
 
 ```
-SETNX notif:{notificationId}:{userId} 1 EX 86400
+SET notif:{notificationId}:{userId} sending NX EX 30
 ```
 
-If `SETNX` returns `0`, this notification was already sent — skip it. If it returns `1`, proceed with delivery and only acknowledge the Kafka offset after successful delivery. The 24-hour TTL covers Kafka consumer restarts, pod rescheduling, and transient network errors.
+If the reply is `OK`, proceed with delivery. When the provider accepts the message, run `SET ... sent EX 86400` and only then acknowledge the Kafka offset. If the call fails, `DEL` the key so the retry can send. If the key already exists, read it: `sent` means this is a repeat — skip it. `sending` means another worker is busy with it or died halfway — try again later, do not skip. The 24-hour TTL covers Kafka consumer restarts, pod rescheduling, and transient network errors.
 
-FCM provides an additional layer: the `message_id` field on the FCM API response is deduplicated by Google within a 4-week window if you send the same `message_id` twice. For APNs, the `apns-id` header provides similar semantics. Use your `notificationId` as the FCM `message_id` / APNs `apns-id` to get provider-level deduplication as a second backstop. Do not rely on it as the primary mechanism — provider dedup windows vary and are not guaranteed.
+The providers do not drop duplicates for you. What they offer for push is replacement: with the same `tag` on FCM (Android) or the same `apns-collapse-id` on APNs, a second notification takes the place of the first on the screen instead of adding another. Set both to your `notificationId` as a second backstop. Do not rely on it as the primary mechanism — the repeat is still sent, and email and SMS cannot be replaced.
 
 The Redis key structure for the idempotency store should include the channel to allow a notification to be delivered once per enabled channel:
 
 ```
-notif:{notificationId}:{userId}:push    → "1"  EX 86400
-notif:{notificationId}:{userId}:email   → "1"  EX 86400
+notif:{notificationId}:{userId}:push    → "sent"  EX 86400
+notif:{notificationId}:{userId}:email   → "sent"  EX 86400
 ```
 
 ### Rate limiting per channel
 
 Rate limiting must happen **before queuing to Kafka**, not at delivery time. Queuing a notification to Kafka and then discarding it at the worker wastes partition space, consumer CPU, and makes your Kafka consumer lag metrics meaningless. The dispatcher checks the rate limit for each `(userId, channel)` pair before publishing the Kafka message.
 
-Implementation: Redis sliding window counter per `(userId, channel, day)`. Marketing emails capped at 1/day. Push notifications capped at 10/hour. The counter key expires at end of the window:
+Implementation: Redis fixed window counter per `(userId, channel, day)`. Marketing emails capped at 1/day. Push notifications capped at 10/hour. The counter key expires at end of the window:
 
 ```
 rl:marketing:email:{userId}:{date}  → count, expires midnight UTC
@@ -290,7 +290,7 @@ Quiet hours are a special case of rate limiting: instead of discarding the notif
 
 ### Retry and dead letter
 
-Channel workers use **manual Kafka acknowledgment** (`enable.auto.commit=false`). The worker only calls `ack.acknowledge()` after a successful provider API response (HTTP 200/202). On failure, it does not acknowledge — Kafka redelivers the message to the same consumer group.
+Channel workers use **manual Kafka acknowledgment** (`enable.auto.commit=false`). The worker only calls `ack.acknowledge()` after a successful provider API response (HTTP 200/202). On failure, it throws, and the listener container goes back to the same record and delivers it again. Skipping the acknowledgment is not enough: the consumer would move on to the next record.
 
 Retry policy: exponential backoff with jitter. Retry attempts 1–5 at 1s, 2s, 4s, 8s, 16s intervals (capped at 30s). After 5 consecutive failures, the message is forwarded to a dead letter topic: `notifications.{channel}.dlq`. A separate DLQ processor runs hourly, attempts one final delivery, and on continued failure writes the notification to the `notifications` table with `status = 'failed'` and `failure_reason` populated.
 
@@ -312,6 +312,7 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.Jedis;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
 @Service
@@ -327,12 +328,13 @@ public class NotificationDispatcher {
         this.prefs = prefs;
     }
 
-    public void dispatch(long userId, String eventType, NotificationPayload payload) {
+    public void dispatch(String eventId, long userId, String eventType, NotificationPayload payload) {
         var channels = prefs.getEnabledChannels(userId, eventType);
         for (Channel channel : channels) {
             if (!checkRateLimit(userId, channel)) continue;
-            String notifId = UUID.randomUUID().toString();
-            if (!deduplicate(notifId, userId, channel)) continue;
+            // Same event, user and channel: same ID, so the worker recognises a repeat
+            String notifId = UUID.nameUUIDFromBytes((eventId + ":" + userId + ":" + channel)
+                                        .getBytes(StandardCharsets.UTF_8)).toString();
             var event = new NotificationEvent(notifId, userId, channel, payload);
             String topic = "notifications." + channel.name().toLowerCase()
                            + "." + payload.priority().name().toLowerCase();
@@ -346,15 +348,6 @@ public class NotificationDispatcher {
             long count = j.incr(key);
             if (count == 1) j.expire(key, channel.windowSeconds());
             return count <= channel.maxPerWindow();
-        }
-    }
-
-    private boolean deduplicate(String notifId, long userId, Channel channel) {
-        String key = "notif:" + notifId + ":" + userId + ":" + channel.name().toLowerCase();
-        try (Jedis j = jedis.getResource()) {
-            long result = j.setnx(key, "1");
-            if (result == 1L) j.expire(key, 86_400);
-            return result == 1L;
         }
     }
 
@@ -380,24 +373,36 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.stereotype.Component;
+import redis.clients.jedis.JedisPooled;
+import redis.clients.jedis.params.SetParams;
 import java.time.Instant;
 
 @Component
 public class EmailNotificationWorker {
     private final SendGrid sendGrid;
     private final NotificationRepository repo;
+    private final JedisPooled redis;
     private static final org.slf4j.Logger log =
         org.slf4j.LoggerFactory.getLogger(EmailNotificationWorker.class);
 
     public EmailNotificationWorker(@Value("${sendgrid.api-key}") String apiKey,
-                                    NotificationRepository repo) {
+                                    NotificationRepository repo, JedisPooled redis) {
         this.sendGrid = new SendGrid(apiKey);
         this.repo = repo;
+        this.redis = redis;
     }
 
     @KafkaListener(topics = "notifications.email.normal", groupId = "email-workers",
                    concurrency = "10")
     public void handle(NotificationEvent event, Acknowledgment ack) throws Exception {
+        String key = "notif:" + event.notifId() + ":" + event.userId() + ":email";
+        // Keep the HTTP timeout below these 30 seconds
+        if (redis.set(key, "sending", SetParams.setParams().nx().ex(30)) == null) {
+            if (!"sent".equals(redis.get(key)))
+                throw new IllegalStateException("Claimed by another worker");
+            ack.acknowledge();   // a repeat: already sent
+            return;
+        }
         try {
             Email to = new Email(event.userEmail());
             Content content = new Content("text/html", event.payload().htmlBody());
@@ -415,27 +420,30 @@ public class EmailNotificationWorker {
             req.setBody(mail.build());
 
             Response resp = sendGrid.api(req);
-            if (resp.getStatusCode() == 400) {
+            if (resp.getStatusCode() == 400 || resp.getStatusCode() == 401) {
                 log.error("Non-retriable SendGrid error for {}: {} {}",
                     event.notifId(), resp.getStatusCode(), resp.getBody());
-                repo.markFailed(event.notifId(), "SendGrid 400: " + resp.getBody());
+                repo.markFailed(event.notifId(), "SendGrid " + resp.getStatusCode() + ": " + resp.getBody());
                 ack.acknowledge();
                 return;
             }
-            if (resp.getStatusCode() >= 500) {
+            if (resp.getStatusCode() != 202) {
                 throw new RuntimeException("Retriable SendGrid error: " + resp.getStatusCode());
             }
 
+            redis.setex(key, 86_400, "sent");
             repo.markSent(event.notifId(), Instant.now());
             ack.acknowledge();
         } catch (Exception e) {
             log.error("Email delivery failed for {}: {}", event.notifId(), e.getMessage());
+            if (!"sent".equals(redis.get(key))) redis.del(key);   // let the retry send it
+            throw e;   // the container delivers the same record again
         }
     }
 }
 ```
 
-The critical detail: `ack.acknowledge()` is called only on success or a non-retriable failure (HTTP 400). On retriable failures — network timeouts, HTTP 5xx — the method exits without acknowledging. Kafka's consumer group will redeliver the message after `max.poll.interval.ms`. Combined with the Redis idempotency check in the dispatcher, this achieves at-least-once delivery with zero duplicates observable to users.
+The critical detail: `ack.acknowledge()` is called only on success, on a repeat, or on a non-retriable failure (HTTP 400 or 401). On retriable failures — network timeouts, HTTP 429 and 5xx — the method throws, and Spring Kafka's `DefaultErrorHandler` seeks back to the same record and delivers it again. Give it an `ExponentialBackOffWithMaxRetries(5)` for the waits and a `DeadLetterPublishingRecoverer` for the dead letter topic. If the method only logged the error, the email would be lost: the next acknowledgment commits an offset past the failed record. Combined with the Redis check in the worker, this achieves at-least-once delivery. A user sees a repeat only when SendGrid's answer gets lost: a timeout, or a worker that dies before it writes `sent`.
 
 <TradeoffTable title="Delivery channel comparison">
 
@@ -461,7 +469,7 @@ Always check preferences **as late as possible** — at the channel worker, not 
 
 Network timeouts are ambiguous: you don't know if the first SendGrid API call succeeded or failed at the TCP layer. If you retry without a deduplication check, you send the same push notification three times and the user uninstalls your app. If you don't retry, you risk a missed transactional notification (password reset, fraud alert).
 
-The solution is a two-layer idempotency check: (1) your Redis `SETNX` before sending, which prevents the worker from even attempting delivery on a retry, and (2) passing your `notificationId` as the FCM `message_id` / APNs `apns-id`, which lets the provider deduplicate at their layer. The Redis check is your primary defense. The provider dedup is a backstop for the case where your Redis `SETNX` succeeded but the Redis write of the result was lost before the response reached your worker.
+The solution has two layers: (1) your Redis check before sending, which stops a retry once the first try is recorded as `sent`, and (2) passing your `notificationId` as the FCM `tag` / APNs `apns-collapse-id`, so a repeated push replaces the first one on the screen. The Redis check is your primary defense. The replacement is a backstop for the case Redis cannot see: the provider accepted the message, but its answer never reached your worker. An email cannot be replaced, so there a rare double is the price of never losing a password reset.
 
 </Pitfall>
 
@@ -471,17 +479,17 @@ A single Kafka partition is ordered and single-consumer — at 10K messages/sec 
 
 The correct design is a two-stage fan-out with a dedicated high-throughput topic. Stage 1: a single `fanout.requests` Kafka message is published containing `{eventId, userId: celebrity, type: "new_tweet"}`. Stage 2: a **Fanout Service** reads this message and shards the 20M follower list from the social graph into batches of 10K users each (2000 batches). Each batch is published as a separate Kafka message to the `notifications.push.normal` topic. With 12 partitions and 12 consumer threads, each processing 10K-user batches, you can dispatch 120K FCM API calls per second — 20M notifications in under 3 minutes.
 
-For truly sub-10-second celebrity fanout, pre-shard the follower list and maintain it in Redis Sorted Sets (score = `follower_id`). At tweet time, the Fanout Service scans the sorted set in 10K-user `ZRANGE` pages in parallel across multiple instances. With 20 Fanout Service instances, each handling 1M followers, and each partition handling 10K messages/sec, you can fan out to 20M within 10 seconds. This is essentially how Twitter's push notification system worked at scale before the architecture changes in 2022.
+For truly sub-10-second celebrity fanout, the workers must send 2M pushes per second (20M ÷ 10 seconds). At 10K messages/sec per partition that takes 200 partitions with 200 consumer threads, so give these events their own topic instead of widening every push topic. Reading the followers must keep up too: pre-shard the follower list and maintain it in Redis Sorted Sets (score = `follower_id`). At tweet time, 20 Fanout Service instances, each handling 1M followers, scan it in 10K-user `ZRANGE` pages in parallel. The last limit is the provider: FCM allows 600,000 messages per minute per project by default, so both this rate and the 120K per second above need a higher quota, agreed with Google in advance.
 
 </Curveball>
 
 <Curveball question="A user reports they received the same marketing email three times in one hour. Walk me through how you would diagnose and fix the deduplication bug.">
 
-Start with the delivery tracking table: `SELECT * FROM notifications WHERE user_id = ? AND channel = 'email' AND created_at > now() - interval '2 hours'`. If there are three rows with `status = 'delivered'`, the deduplication failed at the Redis layer. If there is one row, the email was sent once from your system but SendGrid retried internally.
+Start with the delivery tracking table: `SELECT * FROM notifications WHERE user_id = ? AND channel = 'email' AND created_at > now() - interval '2 hours'`. If there are three rows with `status = 'delivered'`, the three emails have three different IDs, so Redis never saw a repeat. If there is one row, the worker sent the same ID more than once, or SendGrid retried internally.
 
-Check the Redis idempotency keys: `KEYS notif:*:{userId}:email` in the 24h window. If the keys exist with TTL intact, the `SETNX` check worked — the bug is upstream. If the keys don't exist, the Redis write succeeded but the TTL was not set (a race between `SETNX` and `EXPIRE`). Fix: use `SET key 1 NX EX 86400` (atomic set-with-expiry) instead of separate `SETNX` + `EXPIRE` calls.
+Check the Redis idempotency keys: `KEYS notif:*:{userId}:email` in the 24h window. If there are three keys with the value `sent`, the check worked — the bug is upstream. If there is no key, the worker sent the email but never recorded it, or Redis evicted the key. Fix: write `sent` right after SendGrid's answer, before any other work, and run this Redis with `noeviction`. Claim with one `SET key sending NX EX 30`, not with separate `SETNX` + `EXPIRE` calls: a crash between the two leaves a claim that never expires, and that email is never sent.
 
-Check the Kafka consumer group lag for the email worker: if a rebalance occurred mid-processing (pod restart, GC pause exceeding `max.poll.interval.ms`), the partition was reassigned and the uncommitted offset was redelivered. The new consumer would try `SETNX` — which should return 0 (already set) and skip delivery. If it returned 1, the TTL on the first `SETNX` expired too quickly — increase TTL from 24h to 72h for marketing emails. If the notification IDs in the three emails are different UUIDs, the dispatcher generated three separate `notificationId` values for the same campaign+user, meaning the dedup key space is wrong — it should be `notif:{campaignId}:{userId}:email`, not `notif:{randomUUID}:{userId}:email`.
+Check the Kafka consumer group lag for the email worker: if a rebalance occurred mid-processing (pod restart, GC pause exceeding `max.poll.interval.ms`), the partition was reassigned and the uncommitted offset was redelivered. The new consumer reads the key: `sent` means skip. If the first pod died after SendGrid accepted the email but before it wrote `sent`, the claim runs out and the email goes out again. The same happens when a SendGrid call takes longer than the 30-second claim — keep the HTTP timeout below it. If the notification IDs in the three emails are different UUIDs, the dispatcher generated three separate `notificationId` values for the same campaign+user, meaning the dedup key space is wrong — it should be `notif:{campaignId}:{userId}:email`, not `notif:{randomUUID}:{userId}:email`.
 
 </Curveball>
 
@@ -506,4 +514,4 @@ Immediate remediation: switch to a **warm subdomain** (e.g., `notifications2.you
 - [Firebase Cloud Messaging architecture](https://firebase.google.com/docs/cloud-messaging/concept-options) — Google's official FCM documentation covering message types, delivery semantics, and the difference between notification and data messages
 - [Apple Push Notification service (APNs) best practices](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns) — Apple's guide to APNs authentication, payload limits, and handling `410 Gone` for unregistered device tokens
 - [Twilio SMS best practices](https://www.twilio.com/docs/sms/best-practices) — Twilio's guide to opt-in/opt-out compliance (TCPA in the US, GDPR in the EU), carrier filtering, and short codes vs. long codes
-- [Slack's notification architecture at scale](https://slack.engineering/reducing-slacks-memory-footprint/) — Engineering blog post covering how Slack manages presence, push notification routing, and deduplication for millions of concurrent connections
+- [Tracing Notifications](https://slack.engineering/tracing-notifications/) — Slack's engineering blog post on following one notification from the trigger through the web app, the job queue and the push service to the client, with the notification ID as the trace ID

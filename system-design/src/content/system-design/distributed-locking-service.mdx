@@ -9,7 +9,7 @@ companyFlavors: ["Google Chubby", "etcd", "Apache ZooKeeper", "Redis Redlock", "
 prerequisites: ["consistent-hashing"]
 relatedQuestions: ["distributed-kv-store", "distributed-unique-id-generator", "distributed-rate-limiter"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design a distributed lock service that provides mutual exclusion across processes with lease-based expiry, fencing tokens to handle GC pauses, and Raft consensus for correctness — the primitives behind leader election, distributed coordination, and config management."
 javaPackages: ["io.etcd:jetcd-core:0.7.7", "org.redisson:redisson:3.29.0", "org.springframework.boot:spring-boot-starter:3.3.0"]
 ---
@@ -27,7 +27,7 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 
 <Tldr>
 - Locks need both **safety** (mutual exclusion — at most one holder) and **liveness** (progress — no deadlock if holder crashes). TTL-based leases give you liveness; fencing tokens give you safety.
-- **Fencing token**: a monotonically increasing counter returned with the lock. The protected resource rejects writes with a token ≤ its last seen token — this is the only correct solution to the GC pause problem where a client holds an expired lock and resumes writing after eviction.
+- **Fencing token**: a monotonically increasing counter returned with the lock. The protected resource rejects writes with a token lower than the last one it has seen — this is the only correct solution to the GC pause problem where a client holds an expired lock and resumes writing after eviction.
 - **Raft consensus** (etcd, Chubby) is the correct foundation — it guarantees linearizability. Redis Redlock does NOT (Martin Kleppmann proved it unsound under clock drift or GC pauses); treating Redlock as production-safe is a career-limiting assumption.
 - **Lease length**: 10–30 seconds. Too short → renewal overhead dominates and the lock service becomes a heartbeat sink; too long → recovery time after a crash is painful and blocks contending clients for the full TTL.
 - **Use cases**: leader election, distributed cron (exactly-once trigger), critical section across microservices, config management — any problem where "exactly one actor does this at a time" is a correctness requirement, not a performance preference.
@@ -37,7 +37,7 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 
 A lock on a single machine is straightforward: the OS kernel arbitrates access through mutexes or file locks, and the clock that measures timeouts is the same clock all threads share. Distribute the lock across a network and both of those assumptions shatter simultaneously. There is no shared clock — each node runs an independent quartz oscillator that drifts at different rates, and NTP corrections can move clocks forward or backward by tens of milliseconds at arbitrary moments. The network itself introduces unbounded delay: a packet that carries "release the lock" can sit in a queue for hundreds of milliseconds, arrive out of order, or never arrive at all.
 
-The GC pause problem is the most dangerous failure mode and the one candidates consistently underestimate. Imagine client A holds a lease on lock `inventory/item-42` with a 30-second TTL. At second 29, the JVM decides to run a stop-the-world garbage collection that takes 15 seconds. From the lock service's perspective, client A has gone silent for longer than the TTL; it marks the lease as expired and grants the lock to client B at second 32. Client B immediately starts writing to the inventory record. At second 44, client A's GC pause ends. From client A's perspective, no time has passed — it still believes it holds a valid lease, so it resumes writing. Both A and B are now writing to the same record concurrently. If the underlying resource has no awareness of lock ownership, the last writer wins, and you have silent data corruption with no error surfacing anywhere in your stack.
+The GC pause problem is the most dangerous failure mode and the one candidates consistently underestimate. Imagine client A holds a lease on lock `inventory/item-42` with a 30-second TTL. At second 5, the JVM decides to run a stop-the-world garbage collection that takes 39 seconds. From the lock service's perspective, client A has gone silent for longer than the TTL; it marks the lease as expired and grants the lock to client B at second 32. Client B immediately starts writing to the inventory record. At second 44, client A's GC pause ends. From client A's perspective, no time has passed — it still believes it holds a valid lease, so it resumes writing. Both A and B are now writing to the same record concurrently. If the underlying resource has no awareness of lock ownership, the last writer wins, and you have silent data corruption with no error surfacing anywhere in your stack.
 
 The second hard problem is split-brain during network partition. Suppose a 5-node Raft cluster partitions into a group of 3 and a group of 2. The group of 3 elects a new leader and continues accepting lock grants. The group of 2, meanwhile, contains the old leader — who may have been mid-lease when the partition occurred. The old leader cannot reach a quorum to renew its leadership, so Raft correctly strips it of authority. But clients connected to the minority side might briefly receive stale responses if they are reading from followers without linearizability guarantees. This is why lock operations must go through the Raft leader with full linearizable read semantics — a read from a stale follower that says "lock is free" when the leader says "lock is held" is a concurrency bug disguised as a performance optimization.
 
@@ -173,7 +173,7 @@ The protected resource (the service that the lock guards) maintains one addition
 ```
 Resource {
   ...its normal fields...
-  lastSeenFencingToken: int64   // rejects writes with token <= this value
+  lastSeenFencingToken: int64   // rejects writes with token < this value
 }
 ```
 
@@ -203,7 +203,7 @@ This field is the core of the fencing token mechanism. Without it, the lock serv
   Note over C,R: Client now holds lock — writes to protected resource
 
   C->>R: write(data, fencingToken=10042)
-  R->>R: check: 10042 > lastSeen(10041) → accept
+  R->>R: check: 10042 >= lastSeen(10041) → accept
   R-->>C: 200 OK, lastSeen updated to 10042
 
   Note over C,L: Client must renew before T+30s
@@ -217,7 +217,7 @@ This field is the core of the fencing token mechanism. Without it, the lock serv
   C->>L: acquire("inventory/item-42", ttl=30s)
   L-->>C: LockHandle { token=10044, expiresAt=T+90s }
   C->>R: write(data, fencingToken=10044)
-  R->>R: check: 10044 > lastSeen(10042) → accept
+  R->>R: check: 10044 >= lastSeen(10042) → accept
   R-->>C: 200 OK`} />
 
 ## Deep dives
@@ -232,11 +232,11 @@ For lock services specifically, Raft has an additional subtlety: reads must be l
 
 ### The GC pause problem and fencing tokens
 
-The attack scenario in full detail: client A acquires lock `orders/batch-export` with token 99 and a 30-second TTL. At second 25, the JVM triggers a full GC pause that lasts 18 seconds. The lock service, seeing no renewal heartbeat, expires the lease at second 30. Client B acquires the same lock at second 31, receiving token 100. Client B begins writing batch export data to S3 and to the orders database. At second 43, client A's GC pause ends. A does not know it was paused — it checks `System.currentTimeMillis()` and sees it is second 43, 18 seconds past its lease start, which is within the 30-second TTL from A's perspective (because A measured the TTL from before the pause). A proceeds to write to the orders database with token 99.
+The attack scenario in full detail: client A acquires lock `orders/batch-export` with token 99 and a 30-second TTL. At second 5, the JVM triggers a full GC pause that lasts 38 seconds, so it misses the renewal due at second 10. The lock service, seeing no renewal heartbeat, expires the lease at second 30. Client B acquires the same lock at second 31, receiving token 100. Client B begins writing batch export data to S3 and to the orders database. At second 43, client A's GC pause ends. A does not know it was paused. It had checked its lease at second 5, just before the pause, and saw 25 seconds left, so it does not check again. A proceeds to write to the orders database with token 99. (Checking the clock once more right before the write is no cure: the next pause can fall between that check and the write.)
 
 Without fencing token enforcement, both A and B are writing concurrently. Their writes interleave. The batch export is corrupt, but no exception was thrown anywhere — both clients received successful HTTP 200s from the database.
 
-With fencing tokens enforced by the protected resource: when client B acquired the lock, the orders database also stored `lastSeenFencingToken = 100`. When client A attempts to write with token 99, the database checks `99 <= 100` and rejects the write with a `409 Conflict` (stale fencing token). Client A receives an error, logs it, and aborts. Client B's writes are consistent and uncorrupted.
+With fencing tokens enforced by the protected resource: when client B made its first write, the orders database stored `lastSeenFencingToken = 100`. When client A attempts to write with token 99, the database checks `99 < 100` and rejects the write with a `409 Conflict` (stale fencing token). Client A receives an error, logs it, and aborts. Client B can go on writing, because its own token 100 is equal to the last one seen, not lower. Its writes are consistent and uncorrupted.
 
 The critical implementation point: the lock service alone cannot enforce fencing. The lock service has already expired A's lease and knows nothing about A anymore. Only the protected resource, which remembers the highest token it has accepted, can make this check. This means fencing tokens only work when you own or can modify the protected resource. For legacy databases or third-party systems that do not support fencing token columns, you are back to relying on TTL alone — a weaker guarantee that you should document explicitly.
 
@@ -250,7 +250,7 @@ Automatic lease expiry on the server side uses a background goroutine that perio
 
 ### Redis vs. etcd: correctness is not optional
 
-Redis Redlock is the most commonly proposed distributed lock algorithm that is also the most commonly misunderstood. The algorithm: acquire a lock with `SET NX EX` on N independent Redis nodes (N=5 is canonical), using a wall-clock timer to measure how long acquisition took. If a majority of nodes responded within TTL/2, you hold the lock. Otherwise, delete the keys from all nodes and retry.
+Redis Redlock is the most commonly proposed distributed lock algorithm that is also the most commonly misunderstood. The algorithm: acquire a lock with `SET NX EX` on N independent Redis nodes (N=5 is canonical), using a wall-clock timer to measure how long acquisition took. If a majority of nodes granted the lock and the total time spent is less than the TTL, you hold it for the time that is left. Otherwise, delete the keys from all nodes and retry.
 
 Martin Kleppmann's 2016 analysis identified the fundamental flaw: Redlock relies on the assumption that wall clocks across Redis nodes are synchronized and not subject to GC pauses or NTP jumps. Neither is true in practice. Scenario: a client acquires the lock on 3/5 nodes. Node 3 experiences a GC pause and its clock jumps forward by 10 seconds when it resumes. Node 3 now believes the lease has expired. A second client can now acquire the lock on nodes 3, 4, and 5 — a majority. Both clients believe they hold the lock. The lock service has failed at its only job.
 
@@ -304,7 +304,7 @@ public final class EtcdDistributedLock implements AutoCloseable {
         // KeepAlive renews the lease in the background every TTL/3 seconds
         var keepAlive = leaseClient.keepAlive(
             leaseId,
-            io.etcd.jetcd.support.CloseableClient.KEEP_ALIVE_OBSERVER
+            io.etcd.jetcd.support.Observers.observer(r -> {})
         );
 
         ByteSequence key = ByteSequence.from(lockName, StandardCharsets.UTF_8);
@@ -327,7 +327,7 @@ public final class EtcdDistributedLock implements AutoCloseable {
 
         var keepAlive = leaseClient.keepAlive(
             leaseId,
-            io.etcd.jetcd.support.CloseableClient.KEEP_ALIVE_OBSERVER
+            io.etcd.jetcd.support.Observers.observer(r -> {})
         );
 
         ByteSequence key = ByteSequence.from(lockName, StandardCharsets.UTF_8);
@@ -406,7 +406,7 @@ public class CriticalSectionService {
         String lockName = "inventory/" + productId;
         EtcdDistributedLock.LockHandle handle = locker.acquire(lockName);
         try {
-            // Pass fencing token into DB write — DB rejects writes where token <= lastSeenToken
+            // Pass fencing token into DB write — DB rejects writes where token < lastSeenToken
             repo.deductWithFence(productId, qty, handle.fencingToken());
         } finally {
             // Critical: always release in finally. An exception in the critical section
@@ -470,11 +470,11 @@ UPDATE inventory
 SET    quantity = quantity - :qty,
        last_fencing_token = :token
 WHERE  product_id = :productId
-  AND  :token > last_fencing_token
+  AND  :token >= last_fencing_token
   AND  quantity >= :qty;
 ```
 
-If the `UPDATE` affects 0 rows because `:token <= last_fencing_token`, the application code detects this via `rowsAffected == 0` and throws a `StaleLockException`. This is the resource-side enforcement that makes fencing tokens work — without this SQL clause, the lock service provides no safety guarantee against GC pauses.
+If the `UPDATE` affects 0 rows because `:token < last_fencing_token`, the application code detects this via `rowsAffected == 0` and throws a `StaleLockException` (after reading the row, since too little stock also gives 0 rows). This is the resource-side enforcement that makes fencing tokens work — without this SQL clause, the lock service provides no safety guarantee against GC pauses.
 
 <TradeoffTable title="Distributed locking implementation comparison">
 

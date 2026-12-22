@@ -8,7 +8,7 @@ tags: ["redis", "kafka", "optimistic-locking", "state-machine", "anti-sniping", 
 companyFlavors: ["eBay", "Sotheby's", "Christie's", "Google Shopping"]
 relatedQuestions: ["ticketmaster", "live-sports-scores", "stock-trading-exchange"]
 publishedAt: "2025-01-07"
-updatedAt: "2025-01-07"
+updatedAt: "2026-12-22"
 summary: "Model an auction as a state machine, prevent double-bidding and sniping, handle concurrent bids under high contention, and fan-out real-time bid updates to all watchers."
 ---
 
@@ -38,7 +38,7 @@ An auction system looks deceptively simple — highest bid wins — but under co
 | Question | Ideal Answer | Why It Matters |
 |---|---|---|
 | What auction types must be supported? | English (ascending price, highest bid wins at close) as the primary type; Dutch (descending price, first bid wins) and sealed-bid as stretch goals | The core bid acceptance logic, anti-sniping, and proxy bidding are all English-auction specific; Dutch and sealed-bid require substantially different flows |
-| Are there minimum bid increment rules? | Yes — a configurable minimum increment (e.g., $1, $5, $50) that each bid must exceed the current high bid by; sellers set this at auction creation | Minimum increments are validated in the atomic Lua script; without them a bidder can win by $0.01 and every proxy autobid cascade gets stuck in a tight loop |
+| Are there minimum bid increment rules? | Yes — a configurable minimum increment (e.g., \$1, \$5, $50) that each bid must exceed the current high bid by; sellers set this at auction creation | Minimum increments are validated in the atomic Lua script; without them a bidder can win by $0.01 and every proxy autobid cascade gets stuck in a tight loop |
 | What is the anti-sniping policy? | Extend the auction by N minutes (configurable per auction, default 5) when a bid arrives in the last N minutes | Determines whether `endsAt` is mutable after auction start; it is, and the mutable end time must live in Redis alongside current price, not only in PostgreSQL |
 | Is proxy (autobid) supported? | Yes — users submit a secret max amount; the system autobids on their behalf up to that max | Proxy bidding requires an asynchronous Kafka consumer that re-enters the bid acceptance path; you need idempotency on proxy-generated bids to avoid double-bidding |
 | Is payment pre-authorization required? | Yes — winners are charged at close; optionally, bidders may be pre-authorized to validate payment method | Pre-auth affects bid eligibility; a bidder whose pre-auth fails should be blocked from high bids above their validated limit |
@@ -49,7 +49,7 @@ An auction system looks deceptively simple — highest bid wins — but under co
 ## Functional requirements
 
 - **Auction creation**: sellers create auctions with title, starting price, reserve price, minimum increment, start time, end time, and anti-snipe configuration.
-- **Bid placement**: authenticated bidders place bids that must exceed `currentPrice + minIncrement`; the system returns acceptance or rejection with reason within 200ms p99.
+- **Bid placement**: authenticated bidders place bids that must be at least `currentPrice + minIncrement`; the system returns acceptance or rejection with reason within 200ms p99.
 - **Proxy bidding**: a bidder submits a secret `maxAmount`; the system autobids on their behalf up to that maximum whenever they are outbid.
 - **Anti-sniping**: if a bid arrives within the final `antiSnipeMins` window, the auction end time extends by `antiSnipeMins`; a hard cap prevents indefinite extension.
 - **Real-time feed**: all watchers of an auction receive bid events (new price, new end time, bid count) over WebSocket within one second of bid acceptance.
@@ -62,9 +62,9 @@ An auction system looks deceptively simple — highest bid wins — but under co
 - **Scale**: 10M active auctions, 1M concurrent bidders at peak; up to 50K accepted bids/sec across all auctions system-wide.
 - **Latency**: bid acceptance p99 < 200ms; WebSocket fan-out p99 < 1 second after acceptance.
 - **Correctness**: bid ordering is strictly serializable — no two bids can both be accepted as the new high bid simultaneously; exactly one winner per auction.
-- **Durability**: every accepted bid is durably written to PostgreSQL before the response is returned to the bidder (or via Kafka as an audit trail with at-least-once delivery).
+- **Durability**: every accepted bid is durably stored in Kafka (`acks=all`) before the response is returned to the bidder; PostgreSQL follows asynchronously.
 - **Availability**: 99.99% uptime; hot-standby Redis with sentinel or cluster mode; multi-AZ PostgreSQL with read replicas.
-- **Idempotency**: re-submitted bids with the same idempotency key return the same result without double-processing.
+- **Idempotency**: an accepted bid that is re-submitted with the same idempotency key returns the same result without double-processing; a rejected bid frees its key.
 
 <Capacity title="Auction System Capacity">
 
@@ -78,9 +78,9 @@ An auction system looks deceptively simple — highest bid wins — but under co
 
 A "hot" auction (sneaker drop, rare collectible, government contract closing time) concentrates bids in the final 60 seconds:
 
-$$\text{bids/sec per hot auction} = \frac{1{,}000 \text{ bids}}{60\text{s}} \approx 17 \text{ bids/sec}$$
+$$\text{bids/sec per hot auction} = \frac{60{,}000 \text{ bids}}{60\text{s}} = 1{,}000 \text{ bids/sec}$$
 
-Individually modest, but the atomic serialization bottleneck is per-auction. A single Redis key for that auction serializes all 17 bids/sec through a Lua script — well within Redis single-threaded throughput of $\sim$100K ops/sec per core.
+That is a lot for one database row, and the atomic serialization bottleneck is per-auction. A single Redis key for that auction serializes all 1,000 bids/sec through a Lua script — well within Redis single-threaded throughput of $\sim$100K ops/sec per core.
 
 **Fan-out amplification**
 
@@ -98,9 +98,9 @@ This $25\text{M}$ msg/sec is the dominant scaling concern — not bid write thro
 
 **Redis memory for live auction state**
 
-One HASH per active auction with 6 fields at $\sim$150 bytes each:
+One HASH per active auction with 9 fields, $\sim$200 bytes in total:
 
-$$10{,}000{,}000 \times 150 \text{ bytes} = 1.5\text{GB}$$
+$$10{,}000{,}000 \times 200 \text{ bytes} = 2\text{GB}$$
 
 Fits comfortably in a single Redis node's memory; but hot-auction sharding across a Redis Cluster is still required for throughput isolation.
 
@@ -174,12 +174,15 @@ Redis hot auction state — one HASH per live auction, keyed by `auction:{auctio
 
 ```text
 HASH auction:{auctionId}:live
-  currentPrice   → "1050.00"
-  highBidderId   → "user-456"
-  highBidId      → "bid-uuid-789"
-  endsAt         → "1704153600000"   (epoch ms)
-  originalEndsAt → "1704153000000"   (for extension cap enforcement)
-  version        → "42"
+  currentPrice     → "1050.00"
+  highBidderId     → "user-456"
+  highBidId        → "bid-uuid-789"
+  endsAt           → "1704153600000"   (epoch ms)
+  originalEndsAt   → "1704153000000"   (for extension cap enforcement)
+  version          → "42"
+  minIncrement     → "5.00"            (last three: copied from the auctions row at the start)
+  antiSnipeMins    → "5"
+  maxExtensionMins → "30"
 ```
 
 The Redis HASH is the canonical live state during an auction's ACTIVE/ENDING phases. PostgreSQL is the durable system of record. Discrepancies between them are resolved at close time by the scheduler service, which always trusts Redis for `endsAt` and `currentPrice`.
@@ -194,8 +197,8 @@ The Redis HASH is the canonical live state during an auction's ACTIVE/ENDING pha
     AG --> AS[Auction CRUD Service]
 
     BS -->|Redis EVALSHA Lua script| RC[(Redis Cluster\nauction live state)]
-    BS -->|async publish| KA[Kafka\nbid-events topic]
-    BS -->|durable write| PG[(PostgreSQL\nauctions + bids)]
+    BS -->|publish, wait for ack| KA[Kafka\nbid-events topic]
+    BS -->|async| PG[(PostgreSQL\nauctions + bids)]
 
     KA --> FO[Fan-out Service\nKafka consumer group]
     FO -->|Redis PUBLISH| RP[Redis Pub/Sub\nchannel per auction]
@@ -206,8 +209,8 @@ The Redis HASH is the canonical live state during an auction's ACTIVE/ENDING pha
 
     KA --> NF[Notification Service\nemail + push]
 
-    SCH[Auction Scheduler\ncron every 5s] -->|reads Redis endsAt| RC
-    SCH -->|transitions ACTIVE to CLOSED| PG
+    SCH[Auction Scheduler\ncron every 5s] -->|endsAt| RC
+    SCH -->|sets CLOSED| PG
     SCH -->|publishes close event| KAE[Kafka\nauction-events topic]
     KAE --> PAY[Payment Service\ncapture or release]
     KAE --> NF
@@ -215,7 +218,7 @@ The Redis HASH is the canonical live state during an auction's ACTIVE/ENDING pha
 
 **Key data flows:**
 
-1. Bidder POSTs a bid → API Gateway → Bid Service executes Lua script on Redis → on success, publishes to Kafka `bid-events` and writes to PostgreSQL, then returns `BidResult` to client.
+1. Bidder POSTs a bid → API Gateway → Bid Service executes Lua script on Redis → on success, publishes to Kafka `bid-events` and waits for the ack, then returns `BidResult` to client; PostgreSQL is written asynchronously.
 2. Kafka `bid-events` → Fan-out Service → Redis Pub/Sub channel for that auction → all WebSocket Server instances subscribed to that channel → push `BidEvent` to all connected clients.
 3. Kafka `bid-events` → Proxy Bid Engine: if the outbid bidder has a proxy with remaining headroom, the engine places a counter-bid through the Bid Service (same Lua path, idempotency key derived from the triggering bid).
 4. Auction Scheduler polls PostgreSQL for auctions whose DB `ends_at` is past, checks Redis for the true (potentially extended) `endsAt`, and closes only those whose Redis `endsAt` is also past.
@@ -233,14 +236,16 @@ Lua script logic (pseudocode):
 
   inputs: auctionKey, bidAmount, bidderId, nowMs, bidId
 
-  1. currentPrice, highBidderId, endsAt, originalEndsAt, version
-       = HGET auctionKey currentPrice highBidderId endsAt originalEndsAt version
+  1. currentPrice, highBidderId, endsAt, originalEndsAt, version,
+     minIncrement, antiSnipeMins, maxExtensionMins
+       = HMGET auctionKey currentPrice highBidderId endsAt originalEndsAt version
+                          minIncrement antiSnipeMins maxExtensionMins
 
   2. If endsAt == nil: return {"AUCTION_NOT_FOUND"}
 
   3. If nowMs >= endsAt: return {"AUCTION_ENDED"}
 
-  4. If bidAmount <= (currentPrice + minIncrement): return {"BID_TOO_LOW", currentPrice}
+  4. If bidAmount < (currentPrice + minIncrement): return {"BID_TOO_LOW", currentPrice}
 
   5. newEndsAt = endsAt
      If nowMs > (endsAt - antiSnipeMins * 60000):
@@ -258,13 +263,13 @@ Lua script logic (pseudocode):
 ```
 
 After the Lua script returns `ACCEPTED`, the Bid Service:
-1. Publishes a `BidEvent` to Kafka `bid-events` (the fan-out source of truth and audit log).
+1. Publishes a `BidEvent` to Kafka `bid-events` (the fan-out source of truth and audit log) and waits until all in-sync replicas have it (`acks=all`).
 2. Writes the bid record to PostgreSQL asynchronously. The Kafka event is the durable record; the PostgreSQL write completes the audit trail.
 3. Returns the `BidResult` to the caller.
 
 On rejection, the Bid Service deletes the idempotency key from Redis (if it was just set) so the caller can retry with a corrected amount.
 
-**Why Lua over a Kafka-based queue per auction?** A single-partition Kafka topic per auction would also serialize bids, but at ~5–10ms latency per bid vs. ~0.5ms for a Redis Lua call. For high-contention auctions in the final seconds, that 10× latency difference is significant. The Lua approach keeps the critical path fast; Kafka handles the durable fan-out asynchronously.
+**Why Lua over a Kafka-based queue per auction?** A single-partition Kafka topic per auction would also serialize bids, but at ~5–10ms latency per bid vs. ~0.5ms for a Redis Lua call. For high-contention auctions in the final seconds, that 10× latency difference is significant. The Lua approach keeps the serialized step fast: the reply still waits for Kafka's ack, but many bids wait at the same time instead of one after another, and the fan-out happens asynchronously.
 
 ## Deep dive: proxy (autobid) logic
 
@@ -274,17 +279,17 @@ When a user places a proxy bid with `maxAmount = $500`, the system does not simp
 2. The `maxAmount` is stored encrypted in the `bids` table, invisible to all other users.
 3. The bid is published to Kafka `bid-events` with the true accepted amount (not the max).
 
-The Proxy Bid Engine is a Kafka consumer group on `bid-events`. When it sees a `BidEvent` where the new `highBidderId` is not the outbid user but the outbid user has a stored proxy with `maxAmount > newCurrentPrice + minIncrement`, the engine immediately places a counter-bid:
+The Proxy Bid Engine is a Kafka consumer group on `bid-events`. When it sees a `BidEvent` where the new `highBidderId` is not the outbid user but the outbid user has a stored proxy with `maxAmount >= newCurrentPrice + minIncrement`, the engine immediately places a counter-bid:
 
 - It constructs a new `PlaceBidRequest` with `amount = newCurrentPrice + minIncrement` and an idempotency key derived deterministically from the triggering bid ID plus the proxy holder's user ID.
 - This request enters the same Bid Service → Lua script path. The engine does not bypass any validation.
 
-**Two-proxy collision:** If User A has max $500 and User B has max $600, and both place proxy bids simultaneously:
+**Two-proxy collision:** If User A has max \$500 and User B has max \$600, and both place proxy bids simultaneously:
 
 1. The Lua script accepts one of them first (say A at `startPrice + increment`).
 2. Kafka delivers the event; the Proxy Engine sees B was outbid and autobids B at `A's bid + increment`.
 3. Kafka delivers B's autobid event; the Proxy Engine sees A was outbid and autobids A — this continues until A's max is exhausted.
-4. Resolution: B wins at $501 (A's max + 1 increment), completing in O(max / increment) autobid cycles, all serialized through the Lua script.
+4. Resolution: B wins at \$501 (A's max + 1 increment) if A was the one to reach \$500, or at $500 if B got there first, completing in O(max / increment) autobid cycles, all serialized through the Lua script.
 
 The idempotency key on each proxy-generated bid ensures that if the Kafka consumer retries (at-least-once delivery), no duplicate bids are placed.
 
@@ -326,15 +331,19 @@ public class AuctionBidService {
     private final KafkaTemplate<String, BidEvent> kafka;
     private final BidRepository bidRepo;
     private final DefaultRedisScript<List> bidLuaScript;
+    private final Executor dbWriter;
 
     public BidResult placeBid(PlaceBidRequest req) {
         String auctionKey = "auction:%s:live".formatted(req.getAuctionId());
         String dedupKey = "bid:dedup:" + req.getIdempotencyKey();
 
         Boolean fresh = redis.opsForValue()
-            .setIfAbsent(dedupKey, "1", Duration.ofHours(24));
+            .setIfAbsent(dedupKey, "PENDING", Duration.ofHours(24));
         if (Boolean.FALSE.equals(fresh)) {
-            return BidResult.duplicate();
+            String saved = redis.opsForValue().get(dedupKey);
+            return saved == null || saved.equals("PENDING")
+                ? BidResult.inProgress()       // the first request has no answer yet
+                : BidResult.fromJson(saved);   // same key, same answer
         }
 
         long nowMs = Instant.now().toEpochMilli();
@@ -366,16 +375,20 @@ public class AuctionBidService {
             .status(BidStatus.ACCEPTED)
             .build();
 
+        // No reply before Kafka has the bid on all in-sync replicas (acks=all)
         kafka.send("bid-events", req.getAuctionId(),
-            BidEvent.from(bid, newPrice, newEndsAt));
+            BidEvent.from(bid, newPrice, newEndsAt)).orTimeout(2, TimeUnit.SECONDS).join();
 
-        bidRepo.save(bid);
-        return BidResult.accepted(newPrice, newEndsAt);
+        dbWriter.execute(() -> bidRepo.save(bid));
+
+        BidResult accepted = BidResult.accepted(newPrice, newEndsAt);
+        redis.opsForValue().set(dedupKey, accepted.toJson(), Duration.ofHours(24));
+        return accepted;
     }
 }
 ```
 
-**Design notes:** The idempotency check uses Redis `SET NX EX` (via `setIfAbsent`) as a 24-hour deduplication window. The Lua script is pre-loaded with `SCRIPT LOAD` and invoked via `EVALSHA` for efficiency — `DefaultRedisScript` handles the caching. PostgreSQL write happens after Kafka publish; if the DB write fails, the Kafka event is the durable record and an async reconciler can replay it.
+**Design notes:** The idempotency check uses Redis `SET NX EX` (via `setIfAbsent`) as a 24-hour deduplication window. The key first holds `PENDING` and then the saved result, so a repeated request gets the first answer again, and never `accepted` before Kafka has the bid. The Lua script is pre-loaded with `SCRIPT LOAD` and invoked via `EVALSHA` for efficiency — `DefaultRedisScript` handles the caching. PostgreSQL write happens after the Kafka ack and the reply does not wait for it; if the DB write fails, the Kafka event is the durable record and an async reconciler can replay it. If Kafka does not confirm within 2 seconds, the bidder gets an error instead of `accepted`. The bid may still lead in Redis, so the client reloads the auction before bidding again.
 
 ## Java integration — Part B: AuctionSchedulerService
 
@@ -470,7 +483,7 @@ Dutch auctions invert the entire bidding model: the auctioneer starts at a high 
 
 **Design changes:**
 
-The live Redis HASH now stores `currentPrice` and a `priceDropIntervalMs` and `priceDropAmount`. A scheduled job (or a server-side timer) decrements `currentPrice` on the schedule — this can be done with a Lua script invoked by a background thread or a Redis keyspace notification triggered by a TTL key. The Lua bid-acceptance script is inverted: instead of checking `bidAmount > currentPrice + minIncrement`, it checks that the bidder is accepting the current price and the auction is still ACTIVE. The first `ACCEPT` atomically sets `status = CLOSED` and records the winner.
+The live Redis HASH now stores `currentPrice` and a `priceDropIntervalMs` and `priceDropAmount`. A scheduled job (or a server-side timer) decrements `currentPrice` on the schedule — this can be done with a Lua script invoked by a background thread or a Redis keyspace notification triggered by a TTL key. The Lua bid-acceptance script is inverted: instead of checking `bidAmount >= currentPrice + minIncrement`, it checks that the bidder is accepting the current price and the auction is still ACTIVE. The first `ACCEPT` atomically sets `status = CLOSED` and records the winner.
 
 Anti-sniping does not apply — there is no time window to extend because the first acceptance wins. Proxy bidding also does not apply. Fan-out to watchers shows the current descending price, not competing bids. The primary real-time concern is that all watchers see the same price at the same time, which the WebSocket fan-out satisfies.
 

@@ -8,7 +8,7 @@ tags: ["rule-engine", "ml", "graph-fraud", "real-time", "kafka", "redis", "featu
 companyFlavors: ["Stripe", "PayPal", "Visa", "Uber", "Airbnb"]
 relatedQuestions: ["stripe-payment-gateway", "ml-inference-pipeline", "feature-store"]
 publishedAt: "2025-01-07"
-updatedAt: "2025-01-07"
+updatedAt: "2026-12-22"
 summary: "Build a layered fraud detection system combining synchronous rule engine for hard blocks, real-time ML scoring with velocity features, and an asynchronous graph-based fraud ring detection pipeline."
 ---
 
@@ -104,7 +104,7 @@ This fits in a sharded Redis cluster of 10 nodes at 64GB RAM each, with replicat
 
 **ML model size and inference:**
 
-XGBoost with 500 trees at depth 6: approximately 100MB model artifact. Loads entirely into memory — zero disk I/O at inference time. Inference latency for a single feature vector: 1–3ms on a single CPU core.
+XGBoost with 500 trees at depth 6: a model artifact of only a few MB. Loads entirely into memory — zero disk I/O at inference time. Inference latency for a single feature vector: 1–3ms on a single CPU core.
 
 **ML server count:**
 
@@ -185,14 +185,15 @@ POST /api/v1/graph/analyze
 
 ```sql
 CREATE TABLE fraud_evaluations (
-    transaction_id  VARCHAR(100) PRIMARY KEY,
+    transaction_id  VARCHAR(100) NOT NULL,
     user_id         UUID NOT NULL,
     decision        VARCHAR(10) NOT NULL,   -- APPROVE, REVIEW, BLOCK
     risk_score      FLOAT NOT NULL,
     rules_fired     JSONB,
     features        JSONB,                  -- snapshot of features at decision time
     model_version   VARCHAR(50),
-    evaluated_at    TIMESTAMPTZ NOT NULL
+    evaluated_at    TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (transaction_id, evaluated_at)  -- must include the partition column
 ) PARTITION BY RANGE (evaluated_at);
 
 CREATE INDEX idx_eval_user_time ON fraud_evaluations (user_id, evaluated_at DESC);
@@ -442,10 +443,11 @@ Union-Find runs in near-linear time on the entity_links table: $O(N \alpha(N))$ 
 ```text
 Batch graph fraud ring detection (runs hourly as a Spark/Python job):
 
-1. Load entity_links table: all (source_entity_id, target_entity_id) pairs
+1. Load entity_links table: all (source, target) pairs with their types
 2. Run Union-Find: union(source, target) for each link
    → Produces connected components: each account assigned a cluster root ID
-3. For each connected component:
+3. For each connected component (members are its accounts, type USER;
+   devices, emails and phones only connect them):
    a. Count total members
    b. Count members with decision='BLOCK' in fraud_evaluations (fraud flag)
    c. Compute fraud_rate = fraud_members / total_members
@@ -556,9 +558,12 @@ class UnionFind:
         self.parent = {}
     def find(self, x):
         self.parent.setdefault(x, x)
-        if self.parent[x] != x:
-            self.parent[x] = self.find(self.parent[x])
-        return self.parent[x]
+        root = x  # a loop, because recursion fails on a chain of about 1,000 nodes
+        while self.parent[root] != root:
+            root = self.parent[root]
+        while x != root:  # point everything on the way straight at the root
+            self.parent[x], x = root, self.parent[x]
+        return root
     def union(self, x, y):
         self.parent[self.find(x)] = self.find(y)
 
@@ -572,15 +577,21 @@ class GraphFraudAnalyzer:
 
     def run_batch_analysis(self):
         links = self.db.execute(
-            "SELECT source_entity_id, target_entity_id FROM entity_links"
+            "SELECT source_entity_id, source_type, target_entity_id, target_type "
+            "FROM entity_links"
         ).fetchall()
-        uf = UnionFind()
-        for source, target in links:
+        uf, accounts = UnionFind(), set()
+        for source, source_type, target, target_type in links:
             uf.union(source, target)
+            if source_type == "USER":
+                accounts.add(source)
+            if target_type == "USER":
+                accounts.add(target)
 
+        # Devices, emails and phones connect accounts, but only accounts are members
         clusters = defaultdict(list)
-        for entity_id in uf.parent:
-            clusters[uf.find(entity_id)].append(entity_id)
+        for account_id in accounts:
+            clusters[uf.find(account_id)].append(account_id)
 
         fraud_flags = self._load_fraud_flags()
         for root, members in clusters.items():
@@ -619,7 +630,7 @@ class GraphFraudAnalyzer:
 
 Blocking 99% of fraud sounds like an unambiguous win until you realize that at 50K TPS with a 1% false positive rate, you are blocking 500 legitimate transactions every second. Each is a lost sale, a potential customer support call, and a churn risk for a customer who did nothing wrong.
 
-The product team sets the acceptable false positive rate — say, 0.3% — as a hard business constraint before ML training begins. The ML team's job is to maximize fraud catch rate within that constraint, not to maximize raw AUC on a balanced test set. Train with asymmetric loss (`scale_pos_weight` in XGBoost, or a custom cost matrix), and calibrate decision thresholds on a validation set weighted by business impact: a blocked legitimate transaction at $5,000 should count much more heavily in the loss than one at $10.
+The product team sets the acceptable false positive rate — say, 0.3% — as a hard business constraint before ML training begins. The ML team's job is to maximize fraud catch rate within that constraint, not to maximize raw AUC on a balanced test set. Train with asymmetric loss (`scale_pos_weight` in XGBoost, or a custom cost matrix), and calibrate decision thresholds on a validation set weighted by business impact: a blocked legitimate transaction at \$5,000 should count much more heavily in the loss than one at \$10.
 
 Instrument both sides of the tradeoff in your dashboards. A fraud team that only tracks "fraud caught" without tracking "good customers impacted" will systematically overtighten thresholds over time until customer complaints force a crisis recalibration.
 

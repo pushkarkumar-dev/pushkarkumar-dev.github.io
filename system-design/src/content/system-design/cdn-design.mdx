@@ -9,7 +9,7 @@ companyFlavors: ["Cloudflare", "Akamai", "AWS CloudFront", "Fastly", "Bunny CDN"
 prerequisites: []
 relatedQuestions: ["api-gateway", "youtube-design", "distributed-logging-system"]
 publishedAt: "2026-05-07"
-updatedAt: "2026-05-07"
+updatedAt: "2026-12-22"
 summary: "Design a global CDN that serves static assets with < 20ms latency worldwide using Anycast routing, a multi-tier cache hierarchy, and intelligent cache purge propagation — covering PoP placement, origin shield, cache key design, and edge computing for dynamic content."
 javaPackages: ["org.springframework.boot:spring-boot-starter-web:3.3.0", "com.github.ben-manes.caffeine:caffeine:3.1.8"]
 ---
@@ -71,7 +71,7 @@ Lock down these eight questions before sketching any architecture. Each answer g
 - **Availability**: 99.99% globally; individual PoP failure must be transparent to users within 60 seconds via BGP failover
 - **Cache hit ratio**: > 95% for static assets after warm-up period; > 80% for API responses with proper cache key design
 - **Purge propagation**: cache tag purge must reach all PoPs globally in < 5 seconds
-- **Throughput**: 10 million requests per second per PoP during peak; CDN network aggregate in the hundreds of Tbps
+- **Throughput**: 10 million requests per second globally at peak (up to 250,000 at the busiest PoPs); about 8 Tbps across the network
 - **Durability of configuration**: cache rules and purge operations must be acknowledged and durable — a PoP that comes back online after a restart must not serve content that was purged before the restart
 
 ## Capacity estimation
@@ -266,7 +266,7 @@ Anycast is the mechanism that makes a CDN's IP address geography-aware without r
 
 The practical implications are significant. First, there is no DNS lookup involved in routing to the nearest PoP — the routing decision is made at the IP layer by routers along the path, not by a DNS resolver that might cache a stale geo-IP mapping. This eliminates the DNS TTL propagation delay that plagues traditional DNS-based geographic load balancing. Second, failover is automatic and handled by BGP: if a PoP goes offline or becomes unhealthy, the CDN withdraws its BGP announcement for that prefix from that location. BGP convergence across the internet typically takes 30–90 seconds, after which all traffic previously destined for the failed PoP is rerouted by ISPs to the next-closest announcing location. No DNS changes, no application layer intervention — the routing fabric handles it.
 
-The nuance that trips up interview candidates: Anycast routes TCP connections, not individual packets. Once a TCP connection is established between a user's client and a PoP, all packets for that connection stay on the same path — BGP routing cannot mid-flight redirect an established TCP stream to a different PoP without breaking the connection. This means that if a PoP fails mid-request, active TCP connections to that PoP are dropped and clients must reconnect (which will then be routed to the next PoP). Anycast provides connection-level routing, not packet-level routing for established flows. This is why CDNs complement Anycast with health-check-based circuit breakers at the BGP advertisement layer: the PoP's BGP daemon is configured to withdraw the announcement automatically when local health checks fail, before the PoP becomes fully unreachable.
+The nuance that trips up interview candidates: Anycast routes individual packets, and it knows nothing about TCP connections. All packets of a connection reach the same PoP only as long as the routes stay the same. Routes rarely change during a short web request, so this works well in practice. But if a route does change mid-connection, the next packets arrive at a different PoP, which has no state for that connection and resets it. A PoP failure has the same effect: active TCP connections to that PoP are dropped and clients must reconnect (which will then be routed to the next PoP). This is why CDNs complement Anycast with health-check-based circuit breakers at the BGP advertisement layer: the PoP's BGP daemon is configured to withdraw the announcement automatically when local health checks fail, before the PoP becomes fully unreachable.
 
 ### Cache hierarchy and origin shield
 
@@ -376,12 +376,12 @@ The 304 short-circuit on ETag match eliminates unnecessary body transfers for co
 
 ### Part B — Origin shield with Caffeine L2 cache
 
-The shield PoP runs a caching reverse proxy. In a Java service acting as a shield, Caffeine provides an in-process L2 cache that collapses concurrent origin fetches via its `get(key, mappingFunction)` method — Caffeine serializes concurrent requests for the same key so the mapping function runs exactly once.
+The shield PoP runs a caching reverse proxy. In a Java service acting as a shield, Caffeine provides an in-process L2 cache that collapses concurrent origin fetches via the `get(key, mappingFunction)` method of its `AsyncCache` — the mapping function runs once per key, and everyone who asks in the meantime gets the same future.
 
 ```java
 @Service
 public class OriginShieldService {
-    private final Cache<String, CachedResponse> l2Cache;
+    private final AsyncCache<String, CachedResponse> l2Cache;
     private final WebClient originClient;
 
     public OriginShieldService(WebClient.Builder builder,
@@ -390,25 +390,29 @@ public class OriginShieldService {
             .maximumSize(100_000)
             .expireAfterWrite(Duration.ofMinutes(60))
             .recordStats()
+            .buildAsync();
+        this.originClient = builder.baseUrl(originUrl)
+            .codecs(c -> c.defaultCodecs().maxInMemorySize(16 * 1024 * 1024)) // default: 256 KB
             .build();
-        this.originClient = builder.baseUrl(originUrl).build();
     }
 
     public Mono<CachedResponse> fetch(String path, HttpHeaders requestHeaders) {
-        CachedResponse cached = l2Cache.getIfPresent(cacheKey(path, requestHeaders));
-        if (cached != null && !cached.isExpired()) return Mono.just(cached);
+        String key = cacheKey(path, requestHeaders);
+        var cached = l2Cache.getIfPresent(key); // null, still loading, or done
+        if (cached != null && cached.isDone() && !cached.isCompletedExceptionally()
+                && cached.join().isExpired())
+            l2Cache.asMap().remove(key, cached);
 
-        return originClient.get()
+        // Only the first miss calls the origin; the rest wait for the same future.
+        // true: a client that hangs up must not cancel the fetch for the others
+        return Mono.fromFuture(l2Cache.get(key, (k, executor) -> originClient.get()
             .uri(path)
-            .headers(h -> h.addAll(requestHeaders))
+            .headers(h -> h.addAll(HttpHeaders.ACCEPT_ENCODING, // all others belong to one client
+                requestHeaders.getOrEmpty(HttpHeaders.ACCEPT_ENCODING)))
             .retrieve()
-            .toEntityFlux(byte[].class)
-            .next()
-            .map(resp -> {
-                var cr = new CachedResponse(resp.getBody(), resp.getHeaders(), Instant.now());
-                l2Cache.put(cacheKey(path, requestHeaders), cr);
-                return cr;
-            });
+            .toEntity(byte[].class)
+            .map(resp -> new CachedResponse(resp.getBody(), resp.getHeaders(), Instant.now()))
+            .toFuture()), true);
     }
 
     private String cacheKey(String path, HttpHeaders headers) {
@@ -484,9 +488,9 @@ The correct implementation has three parts. First, the variant assignment must b
 
 Walk through the full request lifecycle under this scenario. The 500 MB file was just uploaded; no PoP or shield has it cached. Within seconds, 10M users spread across all global PoPs issue GET requests for the file.
 
-**At L1 edge PoPs**: every request is a cache miss. Without an origin shield, all 10M requests would be forwarded to origin — a 500 MB file × 10M requests = 5 exabytes of outbound traffic from origin simultaneously, which is physically impossible. With a shield in place, edge PoPs forward L1 misses to their regional shield.
+**At L1 edge PoPs**: every request is a cache miss. Without an origin shield, all 10M requests would be forwarded to origin — a 500 MB file × 10M requests = 5 petabytes of outbound traffic from origin, far beyond what any origin can deliver. With a shield in place, edge PoPs forward L1 misses to their regional shield.
 
-**At regional shields**: the first request from any edge PoP in the region reaches the shield and is also a cache miss. The shield forwards a single GET request to origin. All subsequent requests from edge PoPs in the same region for the same key arrive at the shield while the origin fetch is in flight. Request collapse (`proxy_cache_lock on` in nginx, or equivalent) holds these requests in a queue. Origin serves the 500 MB file to the shield — at, say, 10 Gbps, this takes 400 ms. Once the shield has the full file, it simultaneously fans the response to all waiting edge PoPs. With 10 global shields, origin serves 10 parallel 500 MB streams — 5 GB total, not 5 exabytes.
+**At regional shields**: the first request from any edge PoP in the region reaches the shield and is also a cache miss. The shield forwards a single GET request to origin. All subsequent requests from edge PoPs in the same region for the same key arrive at the shield while the origin fetch is in flight. Request collapse (`proxy_cache_lock on` in nginx, or equivalent) holds these requests in a queue. Origin serves the 500 MB file to the shield — at, say, 10 Gbps, this takes 400 ms. Once the shield has the full file, it simultaneously fans the response to all waiting edge PoPs. With 10 global shields, origin serves 10 parallel 500 MB streams — 5 GB total, not 5 petabytes.
 
 **At origin**: 10 concurrent requests instead of 10 million. Each request is a standard HTTP GET. The origin streams the file to each of the 10 shields at full link speed. Origin infrastructure is unaffected.
 

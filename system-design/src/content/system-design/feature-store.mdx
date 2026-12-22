@@ -8,7 +8,7 @@ tags: ["feature-engineering", "point-in-time", "offline-online", "redis", "hive"
 companyFlavors: ["Uber", "Airbnb", "LinkedIn", "Twitter", "Lyft"]
 relatedQuestions: ["recommendation-engine", "ml-inference-pipeline", "fraud-detection"]
 publishedAt: "2025-01-07"
-updatedAt: "2025-01-07"
+updatedAt: "2026-12-22"
 summary: "Build a dual-store feature platform with an offline Hive/Spark store for point-in-time correct training data and a Redis online store for low-latency serving, bridged by a Kafka materialization pipeline."
 ---
 
@@ -118,6 +118,7 @@ POST /api/v1/feature-groups
     description: "7-day and 30-day purchase aggregations per user",
     source_type: "BATCH",
     freshness_sla: "PT24H",
+    online_ttl: "PT25H",
     schema: [
       { name: "7d_purchase_count", type: "INT64", description: "..." },
       { name: "30d_gmv_usd", type: "FLOAT64", description: "..." }
@@ -128,7 +129,7 @@ POST /api/v1/feature-groups
 
 GET /api/v1/feature-groups/{name}
   → { feature_group_id, name, owner, schema, source_type,
-      freshness_sla, lineage: { upstream_sources, downstream_models },
+      freshness_sla, online_ttl, lineage: { upstream_sources, downstream_models },
       current_version, created_at }
 
 GET /api/v1/feature-groups/{name}/stats
@@ -186,6 +187,7 @@ CREATE TABLE feature_groups (
     description     TEXT,
     source_type     VARCHAR(50) NOT NULL,
     freshness_sla   INTERVAL NOT NULL,
+    online_ttl      INTERVAL NOT NULL,   -- how long Redis keeps a value
     schema_def      JSONB NOT NULL,
     created_at      TIMESTAMPTZ DEFAULT NOW()
 );
@@ -241,23 +243,24 @@ hive://feature_store.user_purchase_stats/
     updated_at   TIMESTAMP
 
 Point-in-time join pattern (pseudo-SQL):
-SELECT
-    labels.entity_id,
-    labels.event_time,
-    labels.label,
-    features.7d_purchase_count,
-    features.30d_gmv_usd
-FROM labels
-LEFT JOIN (
-    SELECT *,
-           ROW_NUMBER() OVER (
-               PARTITION BY entity_id
-               ORDER BY updated_at DESC
-           ) AS rn
-    FROM hive://feature_store.user_purchase_stats
-    WHERE updated_at <= labels.event_time
-) features
-ON labels.entity_id = features.entity_id AND features.rn = 1
+SELECT entity_id, event_time, label, 7d_purchase_count, 30d_gmv_usd
+FROM (
+    SELECT
+        labels.entity_id,
+        labels.event_time,
+        labels.label,
+        features.7d_purchase_count,
+        features.30d_gmv_usd,
+        RANK() OVER (
+            PARTITION BY labels.entity_id, labels.event_time
+            ORDER BY features.updated_at DESC
+        ) AS rk
+    FROM labels
+    LEFT JOIN hive://feature_store.user_purchase_stats features
+      ON labels.entity_id = features.entity_id
+     AND features.updated_at <= labels.event_time
+) joined
+WHERE rk = 1
 ```
 
 Online store layout (Redis):
@@ -282,7 +285,7 @@ Example:
     }
 
 TTL: set per feature group based on freshness_sla (e.g., 25 hours for daily batch features,
-     10 minutes for 5-minute streaming window features)
+     6 minutes for 5-minute streaming window features)
 ```
 
 ## Architecture diagram
@@ -363,13 +366,14 @@ from pyspark.sql import functions as F
 from pyspark.sql.window import Window
 
 def point_in_time_join(labels_df, features_df, entity_col, timestamp_col):
+    # The time condition belongs in the join: a filter after it would drop
+    # labels that have no earlier feature value
     joined = labels_df.join(
         features_df,
-        on=[entity_col],
+        on=(labels_df[entity_col] == features_df[entity_col])
+           & (features_df["updated_at"] <= labels_df[timestamp_col]),
         how="left"
-    ).filter(
-        features_df["updated_at"] <= labels_df[timestamp_col]
-    )
+    ).drop(features_df[entity_col])
     w = Window.partitionBy(entity_col, timestamp_col).orderBy(
         F.col("updated_at").desc()
     )
@@ -532,7 +536,7 @@ from kafka import KafkaConsumer
 import redis
 import json
 import logging
-from datetime import datetime
+from typing import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -540,10 +544,10 @@ class FeatureMaterializationWriter:
     """Consumes feature-updates Kafka topic and writes to Redis online store."""
 
     def __init__(self, consumer: KafkaConsumer,
-                 redis_cluster: redis.RedisCluster, ttl_seconds: int = 604800):
+                 redis_cluster: redis.RedisCluster, ttl_for: Callable[[str], int]):
         self.consumer = consumer
         self.redis = redis_cluster
-        self.ttl = ttl_seconds
+        self.ttl_for = ttl_for  # feature group -> TTL in seconds, from the registry (cached)
 
     def run(self):
         for message in self.consumer:
@@ -569,7 +573,7 @@ class FeatureMaterializationWriter:
 
         with self.redis.pipeline() as pipe:
             pipe.hset(redis_key, mapping=mapping)
-            pipe.expire(redis_key, self.ttl)
+            pipe.expire(redis_key, self.ttl_for(group))
             pipe.execute()
 
         logger.debug("Materialized %d features for entity %s in group %s",
@@ -617,11 +621,11 @@ The only reliable fix is to define transformations as shared code that runs iden
 
 <Pitfall title="Setting a single long TTL on all online features regardless of staleness requirements">
 
-A common simplification that becomes dangerous is configuring Redis with a single system-wide TTL — say, 24 hours — for all feature groups. The reasoning is understandable: it avoids the complexity of per-group TTL configuration. But the consequences range from wasteful to incorrect.
+A common simplification that becomes dangerous is configuring Redis with a single system-wide TTL — say, 24 hours — for all feature groups. The reasoning is understandable: it avoids the complexity of per-group TTL configuration. But the consequences range from missing features to incorrect ones.
 
-A feature like `account:days_since_signup` changes by exactly 1 per day for active users. Setting a 1-hour TTL on this feature means it gets refreshed from the materialization pipeline 24 times per day when a daily refresh would suffice — wasting Redis write bandwidth and pipeline compute. Conversely, a feature like `fraud_signals:login_fail_count_5m` represents the number of failed login attempts in the last 5 minutes. This feature has a 5-minute semantic window. If you serve a value that was computed 23 hours ago because the TTL hasn't expired, you are telling the fraud model that a user who attempted 10 logins 23 hours ago is currently in an aggressive login attack. The model may apply a false positive block to an innocent user session.
+A feature like `account:days_since_signup` changes by exactly 1 per day, and the daily batch job writes it once a day. An expired key does not trigger a refresh, so with a system-wide TTL of 1 hour the feature would be missing for the other 23 hours of the day, and the model would get nulls. Conversely, a feature like `fraud_signals:login_fail_count_5m` represents the number of failed login attempts in the last 5 minutes. This feature has a 5-minute semantic window. If you serve a value that was computed 23 hours ago because the TTL hasn't expired, you are telling the fraud model that a user who attempted 10 logins 23 hours ago is currently in an aggressive login attack. The model may apply a false positive block to an innocent user session.
 
-The solution is per-feature-group TTL configuration stored in the registry alongside the `freshness_sla`. The materialization writer reads the TTL from the registry at startup (or caches it with periodic refresh) and applies the correct TTL when writing each Redis key. A daily batch feature gets TTL = 25 hours (daily SLA + 1 hour buffer for pipeline latency). A 5-minute sliding window feature gets TTL = 6 minutes (window size + 1 minute buffer). The TTL acts as a safety net: even if the materialization pipeline falls behind, stale values expire naturally rather than persisting indefinitely.
+The solution is per-feature-group TTL configuration stored in the registry (`online_ttl`) alongside the `freshness_sla`. The materialization writer reads the TTL from the registry at startup (or caches it with periodic refresh) and applies the correct TTL when writing each Redis key. A daily batch feature gets TTL = 25 hours (daily SLA + 1 hour buffer for pipeline latency). A 5-minute sliding window feature gets TTL = 6 minutes (window size + 1 minute buffer). The TTL acts as a safety net: even if the materialization pipeline falls behind, stale values expire naturally rather than persisting indefinitely.
 
 </Pitfall>
 

@@ -1,7 +1,7 @@
 {
   "one": "Finding friends of friends live is far too slow, so a nightly job prepares 1,000 suggestions per member and stores them.",
   "load": { "n": 50000, "unit": "new connections a second" },
-  "numbers": [["900 million", "members"], ["450 billion", "connections between them"], ["250,000", "lookups to find one member's suggestions"], ["1,000", "suggestions kept ready per member"]],
+  "numbers": [["900 million", "members"], ["450 billion", "list entries, two for each connection"], ["250,000", "lookups to find one member's suggestions"], ["1,000", "suggestions kept ready per member"]],
   "nodes": {
     "user": { "t": "LinkedIn member", "sub": "looks and connects", "k": "people", "at": [0, 1], "what": "Opens 'People You May Know', and accepts invitations." },
     "api": { "t": "API gateway", "sub": "does no graph search", "k": "door", "at": [1, 1], "what": "Reads ready answers and writes new connections. The heavy search is done elsewhere." },
@@ -32,14 +32,14 @@
     ] },
     { "name": "Rebuild every night", "share": 1, "steps": [
       ["spark", "store", "Every night, Spark reads the connections of all 900 million members.", { "later": true }],
-      ["store", "spark", "For each pair without a connection it counts the people they share. Blocked and hidden members are taken out."],
+      ["store", "spark", "For each pair without a connection it counts the people they share, except those who hide their list. Blocked pairs are removed."],
       ["spark", "pymk", "More shared people means a higher place. School, company and city count too. The best 1,000 are saved.", { "later": true }]
     ] }
   ],
   "breaks": {
-    "pymk": "Without ready lists, every visit would search 500 × 500 connections. That is 250,000 reads for one page, and no store survives that.",
+    "pymk": "Without ready lists, every visit would search 500 × 500 connections. That is 250,000 reads for one page, and no key-value store survives that.",
     "spark": "If a night fails, members still see the last good list. Suggestions that are a day old are fine.",
     "upd": "It keeps the lists fresh within seconds of a new connection. Without it, new contacts would only count after the next night.",
-    "store": "A graph database works well while the network fits in memory. 450 billion connections do not, so each member's list is one simple record."
+    "store": "Ready-made graph databases struggle with a network of this size, and LinkedIn built its own. This design keeps each member's list as one simple record."
   }
 }

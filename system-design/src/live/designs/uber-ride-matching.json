@@ -10,7 +10,7 @@
     "kafka": { "t": "Kafka", "sub": "trips and positions", "k": "queue", "at": [2, 1], "what": "Hands new trips to the matching service and driver positions to whoever needs them." },
     "match": { "t": "Matching service", "sub": "one offer at a time", "k": "app", "at": [3, 0], "cap": 8, "what": "Finds drivers nearby, sorts them by arrival time and asks them one after the other." },
     "eta": { "t": "ETA service", "sub": "minutes, not meters", "k": "app", "at": [4, 0], "cap": 5, "what": "Works out the real driving time. A 30-second cache saves 60 to 70% of the work." },
-    "geo": { "t": "Driver positions", "sub": "Redis, one set per city", "k": "cache", "at": [3, 1], "cap": 4, "what": "The latest position of every driver. Finding the ones nearby takes about a millisecond." },
+    "geo": { "t": "Driver positions", "sub": "Redis, one set per city", "k": "cache", "at": [3, 1], "cap": 4, "what": "The latest position of every free driver. Finding the ones nearby takes about a millisecond." },
     "loc": { "t": "Location service", "sub": "takes in every ping", "k": "app", "at": [3, 2], "cap": 12, "what": "Receives positions over a connection that stays open to every driver." },
     "car": { "t": "Driver app", "sub": "5 million on the road", "k": "people", "at": [4, 1], "what": "Sends its position every 4 seconds and receives trip offers." },
     "track": { "t": "Trip tracking", "sub": "the moving car", "k": "app", "at": [1, 2], "cap": 12, "what": "Picks out the positions that belong to a running trip and sends them to its rider." }
@@ -33,7 +33,7 @@
     ] },
     { "name": "See the car move", "share": 82, "steps": [
       ["car", "loc", "Every driver's phone reports its position every 4 seconds."],
-      ["loc", "geo", "The new position overwrites the old one, in the set of that city.", { "skip": true }],
+      ["loc", "geo", "If the driver is free, the new position overwrites the old one, in the set of that city.", { "skip": true }],
       ["loc", "kafka", "The same position is also published for everybody else who needs it."],
       ["kafka", "track", "The tracking service keeps only drivers who are on a trip."],
       ["track", "rider", "The rider's map gets the position, direction and speed, and moves the car smoothly until the next one."]

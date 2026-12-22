@@ -9,7 +9,7 @@ companyFlavors: ["NYSE", "NASDAQ", "Coinbase", "Robinhood"]
 prerequisites: ["distributed-unique-id-generator", "distributed-locking-service", "distributed-kv-store"]
 relatedQuestions: ["live-sports-scores", "online-auction", "distributed-unique-id-generator"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design a stock trading exchange: the order book data structure, price-time priority matching engine, FIX protocol order ingestion, market data fan-out, and the correctness guarantees that prevent phantom fills and duplicate executions at microsecond latency."
 javaPackages:
   - "org.springframework.boot:spring-boot-starter-web:3.3.0"
@@ -30,11 +30,11 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 <Bookmark slug="stock-trading-exchange" title="Design a Stock Trading Exchange" />
 
 <Tldr>
-- **Order book**: two sorted price levels — asks (ascending) and bids (descending); each price level is a FIFO queue of orders; matching is O(1) at the best bid/ask using a `TreeMap` keyed by price, where `bids.lastKey()` gives the highest bid and `asks.firstKey()` gives the lowest ask in constant time.
+- **Order book**: two sorted price levels — asks (ascending) and bids (descending); each price level is a FIFO queue of orders; matching only touches the best bid/ask, which a `TreeMap` keyed by price finds in O(log n): `bids.lastKey()` gives the highest bid and `asks.firstKey()` gives the lowest ask, about 10 steps for a few hundred price levels.
 - **Matching engine**: intentionally single-threaded per symbol — no locks needed because there is only one thread; processes orders from a sequencer queue in strict arrival order; price-time priority governs fill decisions — best price wins, ties broken by arrival sequence number (earlier sequence number fills first).
 - **Sequencer**: every incoming order is assigned a monotonically increasing sequence number before it enters the matching engine; this assignment is the linearization point of the entire system — no two orders ever share a sequence number, and the sequence number is the canonical "arrival time" for price-time priority purposes.
 - **Market data**: after each match or order book state change, the matching engine broadcasts Level 1 (best bid/ask + quantities) and Level 2 (top-10 price levels on each side) to subscribers via multicast UDP at co-location or WebSocket for internet clients; latency from trade execution to market data delivery is sub-millisecond.
-- **Correctness guarantees**: phantom fills are prevented by writing each trade atomically to an append-only write-ahead log with the sequence number as the primary key before acknowledging the match; duplicate executions are prevented downstream because the sequence number is the idempotency key for all Kafka consumers, PostgreSQL upserts, and risk management systems.
+- **Correctness guarantees**: phantom fills are prevented by writing each trade atomically to an append-only write-ahead log with the symbol and the trade's sequence number as the key before acknowledging the match; duplicate executions are prevented downstream because that pair is the idempotency key for all Kafka consumers, PostgreSQL upserts, and risk management systems.
 </Tldr>
 
 ## The scale of the problem
@@ -52,13 +52,13 @@ Lock down these eight questions in the first five minutes. Each one materially c
 | Question | Ideal Answer | Why It Matters |
 |---|---|---|
 | Which order types must be supported? | Limit and market orders are mandatory; stop orders are optional scope extension | Market orders have no price and must match immediately at the best available price; stop orders require a separate price monitoring trigger system — a third state machine layered on top of the order book |
-| What is the minimum tick size? | $0.01 for most US equities (SEC Rule 612) | Tick size determines the cardinality of the price level map: a $200 stock with $0.01 ticks can have up to 20,000 distinct price levels; this is still small enough to fit comfortably in L3 cache |
+| What is the minimum tick size? | \$0.01 for most US equities (SEC Rule 612) | Tick size determines the cardinality of the price level map: a \$200 stock with \$0.01 ticks can have up to 20,000 distinct price levels; this is still small enough to fit comfortably in L3 cache |
 | What are the trading hours? | 9:30 AM – 4:00 PM ET for regular session; 4:00 AM – 9:30 AM and 4:00 PM – 8:00 PM for extended hours | Extended hours have different rules (limit orders only, wider spreads, lower liquidity guarantees) and require a separate session-aware state machine |
-| Is settlement in scope? | No — T+2 settlement is handled by the Depository Trust & Clearing Corporation (DTCC), out of scope | Settlement involves netting, delivery-versus-payment, and nostro/vostro accounting — an entirely separate system from matching |
+| Is settlement in scope? | No — T+1 settlement is handled by the Depository Trust & Clearing Corporation (DTCC), out of scope | Settlement involves netting, delivery-versus-payment, and nostro/vostro accounting — an entirely separate system from matching |
 | Is short selling supported? | Yes — a seller can sell shares they do not currently own (borrowed from a broker) | Short selling requires an additional validation step: the order gateway must verify that the broker has a valid borrow locate before accepting the sell order; this is a pre-trade risk check |
-| Are circuit breakers required? | Yes — SEC Rule 80B mandates trading halts at 7%, 13%, and 20% market-wide price declines | Circuit breakers require a real-time price monitoring service and a halt/resume state machine that propagates across the order gateway, matching engine, and market data systems |
+| Are circuit breakers required? | Yes — exchange rules approved by the SEC (NYSE Rule 7.12, formerly 80B) require trading halts at 7%, 13%, and 20% market-wide price declines | Circuit breakers require a real-time price monitoring service and a halt/resume state machine that propagates across the order gateway, matching engine, and market data systems |
 | Are options or derivatives in scope? | No — equities only | Options introduce expiry dates, strike prices, put/call type, and the Black-Scholes pricing model; the matching logic is similar but the data model is substantially more complex |
-| What regulatory reporting is required? | Yes — FINRA CAT (Consolidated Audit Trail), OATS, and SEC Rule 606 for best execution reporting | Regulatory reporting requires a complete immutable audit trail of every order event with microsecond timestamps; this drives the WAL and event sourcing pattern described below |
+| What regulatory reporting is required? | Yes — FINRA CAT (Consolidated Audit Trail, which replaced OATS in 2021) and SEC Rule 605 for execution quality reporting | Regulatory reporting requires a complete immutable audit trail of every order event with microsecond timestamps; this drives the WAL and event sourcing pattern described below |
 
 ## Functional requirements
 
@@ -73,19 +73,19 @@ Lock down these eight questions in the first five minutes. Each one materially c
 
 - **Ingest throughput**: 100,000+ orders per second during peak trading; 60 billion market data events per day.
 - **Matching latency**: p99 matching latency below 100 microseconds for a software exchange (measured from sequencer receipt to trade record written); p99 order acknowledgment below 1 millisecond end-to-end from broker to exchange and back.
-- **Correctness**: zero phantom fills (every trade recorded corresponds to exactly one buy order and one sell order); zero duplicate executions (sequence number is the system-wide idempotency key); no two orders receive the same sequence number.
+- **Correctness**: zero phantom fills (every trade recorded corresponds to exactly one buy order and one sell order); zero duplicate executions (the symbol plus the trade's sequence number is the system-wide idempotency key); no two orders receive the same sequence number.
 - **Availability**: 99.999% (five nines) during trading hours — an exchange outage is a national news event and triggers regulatory review; planned maintenance windows are restricted to non-trading hours.
 - **Durability**: every order event and every trade must be persisted to durable storage before the matching engine acknowledges the outcome; no trade can be lost on a process crash.
 - **Regulatory compliance**: complete, immutable, microsecond-timestamped audit trail for every order lifecycle event, retained for seven years per SEC Rule 17a-4.
 
 <Capacity title="Stock Exchange Capacity Estimates">
-**Order ingest bandwidth**: $100{,}000 \text{ orders/s} \times 200 \text{ bytes/order} = 20 \text{ MB/s}$ inbound. This is trivial bandwidth — a single 1 Gbps NIC is 2% utilized. **Latency is the hard problem, not bandwidth.**
+**Order ingest bandwidth**: $100{,}000 \text{ orders/s} \times 200 \text{ bytes/order} = 20 \text{ MB/s}$ inbound. This is trivial bandwidth — a single 1 Gbps NIC is 16% utilized. **Latency is the hard problem, not bandwidth.**
 
-**Order book memory footprint**: $3{,}000 \text{ listed stocks} \times 200 \text{ avg price levels} \times 2 \text{ sides} \times 10 \text{ orders/level} \times 100 \text{ bytes/order} \approx 120 \text{ MB}$. The entire order book for all US-listed equities fits in L3 cache on a modern server (typically 32–64 MB L3). This is why in-memory matching is not just acceptable — it is the only correct architecture.
+**Order book memory footprint**: $3{,}000 \text{ listed stocks} \times 200 \text{ avg price levels} \times 2 \text{ sides} \times 10 \text{ orders/level} \times 100 \text{ bytes/order} \approx 1.2 \text{ GB}$. The entire order book for all US-listed equities fits easily in the RAM of one server, and the few best price levels of a busy stock, where almost all matching happens, stay in the CPU cache (typically 32–64 MB L3). This is why in-memory matching is not just acceptable — it is the only correct architecture.
 
 **Trade event volume**: $10{,}000{,}000 \text{ trades/day} \times 500 \text{ bytes/trade} = 5 \text{ GB/day}$ for the trade log. Market data: $60{,}000{,}000{,}000 \text{ events/day} \times 50 \text{ bytes} = 3 \text{ TB/day}$ for the raw market data feed — stored in cold storage (S3/GCS) for regulatory compliance and backtesting.
 
-**Sequence number capacity**: a 64-bit unsigned integer can store $\approx 9.2 \times 10^{18}$ values. At 100,000 orders per second, the sequence counter will exhaust after $\frac{9.2 \times 10^{18}}{100{,}000 \times 3{,}600 \times 24 \times 365} \approx 2.9 \times 10^{6}$ years. Wraparound is not a concern for any practical deployment.
+**Sequence number capacity**: a signed 64-bit integer (Java's `long`) counts up to $\approx 9.2 \times 10^{18}$. At 100,000 orders per second, the sequence counter will exhaust after $\frac{9.2 \times 10^{18}}{100{,}000 \times 3{,}600 \times 24 \times 365} \approx 2.9 \times 10^{6}$ years. Wraparound is not a concern for any practical deployment.
 
 **Market data subscriber connections**: $10{,}000 \text{ registered firms} \times 5 \text{ data feeds/firm} = 50{,}000$ persistent WebSocket or multicast UDP connections. Each L2 update is approximately 200 bytes × 50,000 connections = 10 MB per update event. At 3,000 symbols × 10 updates/second = 30,000 updates/second, total outbound bandwidth is $30{,}000 \times 10 \text{ MB} = 300 \text{ GB/s}$ — this is why multicast (send once, received by all) is mandatory for co-located subscribers. Internet-facing WebSocket delivery is symbol-specific (a subscriber requests only the symbols they care about), reducing per-connection bandwidth to a few KB/s.
 </Capacity>
@@ -169,8 +169,8 @@ Returns the current full order book snapshot (all price levels, all orders per l
 
 ```java
 // One instance per symbol, owned by the matching engine thread
-TreeMap<BigDecimal, Deque<Order>> bids; // descending: highest bid = bids.lastKey()
-TreeMap<BigDecimal, Deque<Order>> asks; // ascending:  lowest ask = asks.firstKey()
+TreeMap<BigDecimal, Deque<Order>> bids; // sorted by price: highest bid = bids.lastKey()
+TreeMap<BigDecimal, Deque<Order>> asks; // sorted by price: lowest ask = asks.firstKey()
 ```
 
 Each `Order` object in the deque:
@@ -223,14 +223,15 @@ CREATE TABLE trades (
     symbol          VARCHAR(8)    NOT NULL,
     quantity        INT           NOT NULL,
     price           NUMERIC(12,4) NOT NULL,
-    sequence_number BIGINT        NOT NULL UNIQUE,  -- idempotency key
-    trade_time      TIMESTAMPTZ   NOT NULL DEFAULT now()
+    sequence_number BIGINT        NOT NULL,  -- counted per symbol
+    trade_time      TIMESTAMPTZ   NOT NULL DEFAULT now(),
+    UNIQUE (symbol, sequence_number)         -- idempotency key
 );
 
 CREATE INDEX idx_trades_symbol_time ON trades (symbol, trade_time DESC);
 ```
 
-The `UNIQUE` constraint on `sequence_number` in the trades table is the database-level guard against duplicate executions. If the matching engine crashes and replays events, the insert on replay will fail with a unique constraint violation — which the consumer treats as "already processed, skip."
+The `UNIQUE` constraint on `(symbol, sequence_number)` in the trades table is the database-level guard against duplicate executions. If the matching engine crashes and replays events, the insert on replay will fail with a unique constraint violation — which the consumer treats as "already processed, skip."
 
 **Redis — market data cache:**
 
@@ -247,15 +248,14 @@ New WebSocket subscribers fetch the L2 snapshot from Redis first (with its seque
 
 <Mermaid diagram={`flowchart TD
     B[Broker / FIX Session] -->|FIX 4.4 or REST| GW[Order Gateway]
-    GW -->|pre-trade risk check| RS["Risk Service<br/>(buying power, borrow locate)"]
-    RS -->|reject| GW
+    GW <-->|pre-trade risk check, pass or reject| RS["Risk Service<br/>(buying power, borrow locate)"]
     GW -->|assign sequence number| SQ[Sequencer\\nAtomicLong.incrementAndGet]
     SQ -->|enqueue with seqNum| RB[Ring Buffer\\nper-symbol FIFO\\nDisruptor pattern]
     RB -->|single consumer| ME[Matching Engine\\nsingle-threaded per symbol]
-    ME -->|no match| OB[Update Order Book\\nin-memory TreeMap]
-    ME -->|match found| TR[Write Trade to WAL\\nappend-only FileChannel]
-    TR --> OB
-    OB --> KF[Kafka\\ntrades + order-events topics]
+    ME --> OB[Update Order Book\\nin-memory TreeMap]
+    OB -->|match found| TR[Write Trade to WAL\\nappend-only FileChannel]
+    OB -->|no match| KF[Kafka\\ntrades + order-events topics]
+    TR --> KF
     KF --> DB[PostgreSQL Writer\\nasync consumer]
     KF --> MD[Market Data Publisher]
     MD -->|multicast UDP| COLO[Co-located HFT Firms]
@@ -272,10 +272,10 @@ The diagram captures the critical ordering guarantee: sequence number assignment
 
 ### Order book data structure
 
-The order book is a pair of sorted maps, one for bids and one for asks, where each key is a price level and each value is a FIFO queue of orders at that price. The data structure invariant that enables O(1) best-price access:
+The order book is a pair of sorted maps, one for bids and one for asks, where each key is a price level and each value is a FIFO queue of orders at that price. The data structure invariant that gives fast access to the best price:
 
-- `bids` is a `TreeMap` iterated in descending key order: `bids.lastKey()` returns the highest bid price in O(log n) — but since TreeMap maintains a reference to the last entry, `lastEntry()` is O(1) in practice.
-- `asks` is a `TreeMap` iterated in ascending key order: `asks.firstKey()` returns the lowest ask price, also O(1) via `firstEntry()`.
+- `bids` is a `TreeMap` iterated in descending key order: `bids.lastKey()` returns the highest bid price in O(log n). A `TreeMap` keeps no reference to its last entry, so it walks down from the root, about 10 steps for 200 price levels.
+- `asks` is a `TreeMap` iterated in ascending key order: `asks.firstKey()` returns the lowest ask price, also in O(log n). If you need O(1), keep the best level of each side in a field and update it when a level is added or becomes empty.
 
 A match is possible whenever `bids.lastKey() >= asks.firstKey()`. The trade executes at the price of the resting order — the order already sitting in the book before the incoming order arrived. This is the price-time priority rule: the resting order set the price it was willing to transact at, and the incoming aggressive order is accepting that price.
 
@@ -293,7 +293,9 @@ private List<Trade> match() {
         Order bid = bestBidEntry.getValue().peekFirst();
         Order ask = bestAskEntry.getValue().peekFirst();
 
-        BigDecimal tradePrice = ask.price(); // resting order sets the price
+        // the resting order (lower sequence number) sets the price
+        BigDecimal tradePrice = bid.sequenceNumber() < ask.sequenceNumber()
+                ? bid.price() : ask.price();
         int tradedQty = Math.min(bid.remainingQty(), ask.remainingQty());
 
         Trade trade = new Trade(generateTradeId(), bid.exchangeOrderId(),
@@ -326,7 +328,7 @@ private void applyFill(Order order, int qty, Deque<Order> level,
 }
 ```
 
-MARKET orders are handled by setting the price to `BigDecimal.ZERO` for a market sell (willing to sell at any price) or `new BigDecimal("999999.99")` for a market buy (willing to buy at any price). This makes them naturally aggressive against all resting limit orders without special-casing the match condition.
+MARKET orders are handled by setting the price to `BigDecimal.ZERO` for a market sell (willing to sell at any price) or `new BigDecimal("999999.99")` for a market buy (willing to buy at any price). This makes them naturally aggressive against all resting limit orders without special-casing the match condition. Whatever a market order cannot fill right away is cancelled: if it stayed in the book, its stand-in price would become the trade price of the next order.
 
 Time-in-force semantics are enforced after the match loop. IOC (Immediate or Cancel) orders: any remaining quantity after the match loop completes is cancelled. FOK (Fill or Kill) orders: before matching, check whether the full quantity can be filled against existing resting orders; if not, reject without touching the book. DAY orders: any unmatched remainder rests in the book and is cancelled at 4:00 PM market close.
 
@@ -390,7 +392,7 @@ Market data is the exchange's most broadcast-heavy output. A single trade in AAP
 
 ### Circuit breakers and trading halts
 
-Circuit breakers are a regulatory requirement and a systems design challenge. The SEC's Regulation SCI (Rule 80B) mandates market-wide circuit breakers at three levels: Level 1 (7% decline in S&P 500 from prior-day close → 15-minute halt), Level 2 (13% decline → 15-minute halt), and Level 3 (20% decline → halt for remainder of trading day). Individual stocks also have Limit Up-Limit Down (LULD) bands — trading is paused for five minutes if the price moves more than a band-specific percentage from the reference price.
+Circuit breakers are a regulatory requirement and a systems design challenge. Exchange rules approved by the SEC (NYSE Rule 7.12, formerly Rule 80B) set market-wide circuit breakers at three levels: Level 1 (7% decline in S&P 500 from prior-day close → 15-minute halt), Level 2 (13% decline → 15-minute halt), and Level 3 (20% decline → halt for remainder of trading day). Individual stocks also have Limit Up-Limit Down (LULD) bands — trading is paused for five minutes if the price moves more than a band-specific percentage from the reference price.
 
 Implementation requires a Price Monitoring Service that subscribes to the trade event Kafka topic, maintains a rolling price window per symbol (and for the S&P 500 index composite), and publishes halt events when thresholds are breached.
 
@@ -425,9 +427,9 @@ public final class MatchingEngine {
 
     private final String symbol;
     private final TreeMap<BigDecimal, Deque<Order>> bids =
-            new TreeMap<>(Comparator.reverseOrder());
+            new TreeMap<>();                 // highest bid = lastKey()
     private final TreeMap<BigDecimal, Deque<Order>> asks =
-            new TreeMap<>();
+            new TreeMap<>();                 // lowest ask = firstKey()
     private final WriteAheadLog wal;
     private final AtomicLong tradeSeq = new AtomicLong(0);
 
@@ -444,6 +446,9 @@ public final class MatchingEngine {
         }
         addToBook(incoming);
         List<Trade> trades = match();
+        if (incoming.type() == OrderType.MARKET) {   // cancel what was not filled
+            (incoming.side() == Side.BUY ? bids : asks).remove(incoming.price());
+        }
         trades.forEach(wal::appendTrade);
         return trades;
     }
@@ -462,7 +467,8 @@ public final class MatchingEngine {
             Map.Entry<BigDecimal, Deque<Order>> askEntry = asks.firstEntry();
             Order bid = bidEntry.getValue().peekFirst();
             Order ask = askEntry.getValue().peekFirst();
-            BigDecimal tradePrice = ask.price();
+            BigDecimal tradePrice = bid.sequenceNumber() < ask.sequenceNumber()
+                    ? bid.price() : ask.price();   // resting order's price
             int qty = Math.min(bid.remainingQty(), ask.remainingQty());
             trades.add(new Trade(UUID.randomUUID().toString(),
                     bid.exchangeOrderId(), ask.exchangeOrderId(),
@@ -567,13 +573,13 @@ public class OrderGatewayController {
 </Pitfall>
 
 <Pitfall>
-**Matching at the wrong price — incoming order price vs. resting order price.** Price-time priority dictates that the trade executes at the price of the resting order (the order that was already sitting in the book), not the incoming aggressive order. Consider a market buy order hitting a resting sell limit at $185.50: the trade executes at $185.50, not at "market price" or the buyer's price. If you match at the incoming order's price, a market buy (which has no price, or equivalently `price = MAX_VALUE` in our implementation) would execute at an absurd price. If you match at an average of the two prices, you violate price-time priority and create an artificial price that neither party agreed to. The rule is simple but easy to confuse under interview pressure: **the resting order's price is the trade price**. The incoming order crosses the spread to reach the resting order; it accepts whatever price the resting order was advertising.
+**Matching at the wrong price — incoming order price vs. resting order price.** Price-time priority dictates that the trade executes at the price of the resting order (the order that was already sitting in the book), not the incoming aggressive order. Consider a market buy order hitting a resting sell limit at \$185.50: the trade executes at \$185.50, not at "market price" or the buyer's price. If you match at the incoming order's price, a market buy (which has no price, or equivalently `price = MAX_VALUE` in our implementation) would execute at an absurd price. If you match at an average of the two prices, you violate price-time priority and create an artificial price that neither party agreed to. The rule is simple but easy to confuse under interview pressure: **the resting order's price is the trade price**. The incoming order crosses the spread to reach the resting order; it accepts whatever price the resting order was advertising.
 </Pitfall>
 
 <Curveball>
 **"The matching engine process crashes mid-match — a buy order was partially filled, then the crash happened before the sell order status was updated. How do you recover to a consistent state?"**
 
-This is the core durability argument for the write-ahead log. The WAL entry for a trade is written atomically (the WAL append is a sequential write to a memory-mapped file — either the full entry is written or nothing is) before the matching engine updates the in-memory order book or publishes to Kafka. On restart, the watchdog reads the WAL from the last confirmed checkpoint. If the WAL contains a trade entry for the buy order's partial fill but the sell order update hasn't been written yet, it means the crash happened between the two WAL writes — but in our design, both sides of a single match are written to the WAL in a single atomic batch (one `FileChannel.write()` call with the full trade record containing both order IDs and quantities). The sell order status update is derived by downstream Kafka consumers reading the trade record; the matching engine itself doesn't write order statuses — it writes trades. So partial state is impossible: either the trade is in the WAL (both sides are recoverable from a single record) or it is not. On replay, the sequence number uniqueness constraint on the trades table ensures that replayed trade inserts are idempotent — a trade that was already persisted before the crash produces a unique constraint violation that the consumer silently ignores.
+This is the core durability argument for the write-ahead log. The WAL entry for a trade is written atomically (the WAL append is a sequential write to a memory-mapped file — either the full entry is written or nothing is) before the matching engine publishes the trade to Kafka or reports it to a broker. The in-memory order book was already updated at that point, but it is lost in the crash anyway and is rebuilt from the log. On restart, the watchdog reads the WAL from the last confirmed checkpoint. If the WAL contains a trade entry for the buy order's partial fill but the sell order update hasn't been written yet, it means the crash happened between the two WAL writes — but in our design, both sides of a single match are written to the WAL in a single atomic batch (one `FileChannel.write()` call with the full trade record containing both order IDs and quantities). The sell order status update is derived by downstream Kafka consumers reading the trade record; the matching engine itself doesn't write order statuses — it writes trades. So partial state is impossible: either the trade is in the WAL (both sides are recoverable from a single record) or it is not. On replay, the uniqueness constraint on symbol and sequence number in the trades table ensures that replayed trade inserts are idempotent — a trade that was already persisted before the crash produces a unique constraint violation that the consumer silently ignores.
 </Curveball>
 
 <Curveball>

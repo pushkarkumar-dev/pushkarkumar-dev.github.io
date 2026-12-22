@@ -9,7 +9,7 @@ companyFlavors: ["Facebook/Meta", "LinkedIn", "Twitter/X"]
 prerequisites: ["twitter-timeline", "design-a-cache", "distributed-unique-id-generator"]
 relatedQuestions: ["twitter-timeline", "instagram", "linkedin-connections"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design Facebook's News Feed at 3 B MAU — from EdgeRank's original graph-walk model to modern ML ranking with thousands of signals. Tackle write amplification, story deduplication, and privacy-aware feed generation."
 javaPackages:
   - "io.lettuce:lettuce-core:6.3.2.RELEASE"
@@ -149,10 +149,10 @@ POST /v2/edges
   "privacy": { "audience": "FRIENDS" }
 }
 
-Response 202: { "edge_id": "e_789", "status": "queued" }
+Response 202: { "edge_id": "e_789", "status": "accepted" }
 ```
 
-Returns 202 Accepted — the edge is durably queued in Kafka. The fan-out to friends' feed caches happens asynchronously. The actor sees their own action immediately (local optimistic update on the client); other users see it within the fan-out SLA window.
+Returns 202 Accepted — the edge is saved in TAO and published to Kafka. The fan-out to friends' feed caches happens asynchronously. The actor sees their own action immediately (local optimistic update on the client); other users see it within the fan-out SLA window.
 
 **`DELETE /v2/edges/{edgeId}`**
 
@@ -189,7 +189,7 @@ Implicit feedback signals — scroll depth, time-spent on a story, video watch p
 ```sql
 CREATE TABLE edges (
   id1          BIGINT,
-  edge_type    VARCHAR(32),
+  edge_type    TEXT,
   id2          BIGINT,
   timestamp    BIGINT,
   data         BLOB,
@@ -246,11 +246,11 @@ Stores friend lists, block lists, restricted lists, and per-post audience overri
 ```sql
 CREATE TABLE engagement_signals (
   viewer_id     BIGINT,
-  story_id      BIGINT,
-  signal_type   VARCHAR(32),
+  story_id      TEXT,
+  signal_type   TEXT,
   duration_ms   INT,
   event_ts      BIGINT,
-  feed_session  VARCHAR(64),
+  feed_session  TEXT,
   PRIMARY KEY ((viewer_id), event_ts, story_id)
 ) WITH CLUSTERING ORDER BY (event_ts DESC);
 ```
@@ -303,10 +303,10 @@ A raw edge event is atomic: user A liked post P. But the feed should not show 47
 The aggregator consumes the `edge-created` topic and maintains a 60-second tumbling window keyed by `(object_id, edge_type)`. All edges touching the same object with the same action type within a 60-second window are candidates for aggregation into a single story. The story deduplication key is:
 
 ```text
-dedup_key = SHA256(object_id + ":" + edge_type + ":" + window_start_epoch)
+dedup_key = story_id = "s_" + object_id + "_" + edge_type + "_" + window_start_epoch
 ```
 
-On receiving an edge event, the aggregator executes `SETNX story:{dedup_key} {story_id} EX 90` in Redis. If `SETNX` returns 1 (new key), this is a new story: publish a `story-created` event to Kafka and initialize the actor list in Redis. If `SETNX` returns 0 (key exists), this edge is an addition to an existing story: append the actor to the Redis actor list (`RPUSH story:{dedup_key}:actors {actor_id}`) and skip the Kafka publish. At the end of the 60-second window, the Fan-out Service reads the final actor list and materializes the aggregated story for fan-out.
+On receiving an edge event, the aggregator executes `SET story:{dedup_key} {story_id} NX EX 90` in Redis. If Redis answers `OK` (new key), this is a new story: publish a `story-created` event to Kafka and initialize the actor list in Redis. If it answers `nil` (key exists), this edge is an addition to an existing story: append the actor to the Redis actor list (`RPUSH story:{dedup_key}:actors {actor_id}`) and skip the Kafka publish. At the end of the 60-second window, the Fan-out Service reads the final actor list and materializes the aggregated story for fan-out.
 
 The deduplication reduces fan-out events by 10–100× depending on content virality. A post receiving 1,000 likes within a 60-second burst generates one story-created event, not 1,000. The Fan-out Service fans that single story out to the liker's friends once — not 1,000 times. Without this layer, the fan-out at Facebook's edge volume would be physically impossible.
 
@@ -388,8 +388,8 @@ public class EdgeAggregatorService {
     public void onEdgeCreated(ConsumerRecord<String, EdgeEvent> record) {
         EdgeEvent edge = record.value();
         StoryKey key = StoryKey.of(edge.objectId(), edge.edgeType(), currentWindowStart());
-        String dedupeKey = "story:" + key.hash();
-        String actorListKey = "story:" + key.hash() + ":actors";
+        String dedupeKey = "story:" + key.storyId();
+        String actorListKey = dedupeKey + ":actors";
 
         Boolean isNew = redis.opsForValue()
                 .setIfAbsent(dedupeKey, key.storyId(), Duration.ofSeconds(DEDUP_TTL_SECONDS));
@@ -418,9 +418,6 @@ public class EdgeAggregatorService {
         public static StoryKey of(long objectId, String edgeType, long windowStart) {
             String storyId = "s_" + objectId + "_" + edgeType + "_" + windowStart;
             return new StoryKey(objectId, edgeType, windowStart, storyId);
-        }
-        public String hash() {
-            return Integer.toHexString((objectId + ":" + edgeType + ":" + windowStart).hashCode());
         }
     }
 }

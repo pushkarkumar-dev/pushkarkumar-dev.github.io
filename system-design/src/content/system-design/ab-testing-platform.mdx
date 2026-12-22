@@ -8,7 +8,7 @@ tags: ["experiment", "assignment", "statistical-significance", "SRM", "Bayesian"
 companyFlavors: ["Netflix", "LinkedIn", "Airbnb", "Booking.com", "Uber"]
 relatedQuestions: ["ml-inference-pipeline", "recommendation-engine", "feature-store"]
 publishedAt: "2025-01-07"
-updatedAt: "2025-01-07"
+updatedAt: "2026-12-22"
 summary: "Design an experiment platform that assigns users to A/B test variants deterministically, collects and aggregates metric events, detects Sample Ratio Mismatch, and performs statistical significance tests with variance reduction."
 ---
 
@@ -40,7 +40,7 @@ An A/B testing platform is the scientific instrument of the product organization
 | What is the experiment unit? | User by default, but also session, device, or request depending on the experiment type | User-level experiments require consistent assignment across sessions; request-level experiments allow faster iteration but cannot measure session-level metrics like revenue per user |
 | How many concurrent active experiments? | Up to 1,000 at any given time | Drives the design of the assignment layer — 1,000 experiments means every page load may trigger up to 1,000 hash computations; in-memory evaluation is required |
 | What metric types must we support? | Binary (click/no-click), continuous (revenue, session duration), and ratio metrics (click-through rate = clicks / impressions) | Binary metrics use proportion tests; continuous use t-tests; ratio metrics require the delta method for variance estimation — three different statistical paths |
-| What is the minimum detectable effect we need to power for? | Typically 0.5% relative lift for conversion rate, 1% for revenue | MDE determines the required sample size per variant — smaller MDE requires larger samples and longer experiments |
+| What is the minimum detectable effect we need to power for? | Typically 0.5 percentage points for conversion rate (5.0% to 5.5%), 1% for revenue | MDE determines the required sample size per variant — smaller MDE requires larger samples and longer experiments |
 | Frequentist or Bayesian statistical testing? | Frequentist (fixed-horizon t-test) as the default; Bayesian as an optional mode | Frequentist requires committing to a sample size before peeking; Bayesian allows continuous monitoring without inflating false positive rate, but requires priors and has different interpretation |
 | Should the platform support automatic stopping? | Yes — both early stopping for SRM and optional sequential testing for statistically valid peeking | Automatic SRM stopping is mandatory; sequential testing for early wins is a power feature that requires special statistical machinery |
 | What are guardrail metrics? | Metrics that must not regress even if the primary metric improves (e.g., p99 latency, crash rate) | Guardrail metrics must be tracked alongside primary metrics; a statistically significant primary improvement paired with a guardrail regression is a ship-stopper |
@@ -104,9 +104,9 @@ $$n \geq \frac{2(z_{\alpha/2} + z_\beta)^2 \sigma^2}{\delta^2}$$
 
 For click-through rate baseline $p = 0.05$, minimum detectable effect $\delta = 0.005$ (0.5 pp), $\alpha = 0.05$ (so $z_{\alpha/2} = 1.96$), power = 80% ($z_\beta = 0.84$), and $\sigma^2 = p(1-p) = 0.0475$:
 
-$$n \geq \frac{2(1.96 + 0.84)^2 \times 0.0475}{(0.005)^2} \approx 25{,}000 \text{ users per variant}$$
+$$n \geq \frac{2(1.96 + 0.84)^2 \times 0.0475}{(0.005)^2} \approx 29{,}800 \text{ users per variant}$$
 
-At 50M DAU with 100% traffic allocation, 25K users per variant requires less than 1 hour of traffic. For niche features with 5% traffic allocation, this stretches to 20 hours — still under 1 day.
+At 50M DAU with 100% traffic allocation, 30K users per variant requires less than 1 hour of traffic. For niche features with 5% traffic allocation (2.5M users a day), it is still under 1 hour. The minimum detectable effect decides this: a 0.5% relative lift (5.0% to 5.025%) would need about 12 million users per variant.
 
 </Capacity>
 
@@ -151,8 +151,9 @@ CREATE TABLE experiments (
     experiment_id   UUID PRIMARY KEY,
     name            VARCHAR(200) UNIQUE NOT NULL,
     status          VARCHAR(20) NOT NULL,
-    traffic_percent INT NOT NULL,
+    traffic_percent INT NOT NULL,              -- width of its slice of the layer
     layer_id        INT NOT NULL,
+    layer_start     INT NOT NULL,              -- first bucket of its slice (0 to 9999)
     primary_metric  VARCHAR(100) NOT NULL,
     started_at      TIMESTAMPTZ,
     concluded_at    TIMESTAMPTZ
@@ -169,8 +170,8 @@ CREATE TABLE metric_snapshots (
     experiment_id   UUID NOT NULL,
     variant_name    VARCHAR(50) NOT NULL,
     metric_name     VARCHAR(100) NOT NULL,
-    snapshot_date   DATE NOT NULL,
-    user_count      BIGINT NOT NULL,
+    snapshot_date   DATE NOT NULL,             -- covers the start of the experiment up to this day
+    user_count      BIGINT NOT NULL,           -- each user counted once
     sum_value       DOUBLE PRECISION NOT NULL,
     sum_sq_value    DOUBLE PRECISION NOT NULL,
     PRIMARY KEY (experiment_id, variant_name, metric_name, snapshot_date)
@@ -186,7 +187,7 @@ CREATE TABLE srm_checks (
 );
 ```
 
-The `metric_snapshots` table stores sufficient statistics — `sum_value`, `sum_sq_value`, and `user_count` — rather than raw individual observations. From these three numbers you can compute the mean, variance, and run Welch's t-test for any date range by summing across daily snapshots: $\bar{x} = \frac{\sum \text{sum\_value}}{\sum \text{user\_count}}$. This design avoids storing billions of raw event rows in PostgreSQL; the raw events live in the data lake.
+The `metric_snapshots` table stores sufficient statistics — `sum_value`, `sum_sq_value`, and `user_count` — rather than raw individual observations. From these three numbers you can compute the mean, variance, and run Welch's t-test from the latest snapshot, which covers all days so far: $\bar{x} = \frac{\text{sum\_value}}{\text{user\_count}}$. This design avoids storing billions of raw event rows in PostgreSQL; the raw events live in the data lake.
 
 ## Architecture diagram
 
@@ -242,7 +243,7 @@ The `metric_snapshots` table stores sufficient statistics — `sum_value`, `sum_
   Snapshots --> StatEngine
   StatEngine --> ResultsAPI
 
-  Snapshots --> SRMJob
+  Redis -->|"users per variant"| SRMJob
   SRMJob --> SRMAlert
 `} />
 
@@ -271,8 +272,10 @@ Assignment has two logical phases. First, eligibility: is this user in the traff
 
 ```python
 def get_variant(user_id: str, experiment: dict) -> str | None:
-    eligibility_bucket = compute_bucket(user_id, experiment["id"] + ":eligibility")
-    if eligibility_bucket >= experiment["traffic_percent"] * 100:
+    # one bucket per user and layer; each experiment owns a slice of the layer
+    eligibility_bucket = compute_bucket(user_id, f"layer_{experiment['layer_id']}")
+    start = experiment["layer_start"]
+    if not start <= eligibility_bucket < start + experiment["traffic_percent"] * 100:
         return None
 
     assignment_bucket = compute_bucket(user_id, experiment["id"])
@@ -294,33 +297,33 @@ The layer model handles this with a simple rule: experiments within the same lay
 
 ```text
 Layer 1 (Recommendations):
-  Exp A (50% traffic): user → control or treatment_ranking_v2
-  Exp B (30% traffic): user → control or treatment_recs_model_v3
+  Exp A (50% traffic, buckets 0-4999): user → control or treatment_ranking_v2
+  Exp B (30% traffic, buckets 5000-7999): user → control or treatment_recs_model_v3
   (A and B are mutually exclusive — a user can only be in one)
 
 Layer 2 (Checkout):
-  Exp C (80% traffic): user → control or treatment_new_checkout_flow
+  Exp C (80% traffic, buckets 0-7999): user → control or treatment_new_checkout_flow
   (A user in Exp A can also be in Exp C — different layers, independent)
 ```
 
-The hash salt for layer eligibility is `f"{user_id}:layer_{layer_id}"`. Experiments within a layer share this eligibility bucket — the first experiment claims the top N% of eligible users, the second claims the next M%, and so on. Users in none of the active experiments in a layer see the default experience.
+The hash salt for layer eligibility is `f"{user_id}:layer_{layer_id}"`. Experiments within a layer share this eligibility bucket — the first experiment claims the first N% of the buckets, the second claims the next M%, and so on. `layer_start` records where each slice begins, and the platform rejects a new experiment that does not fit into the free buckets of its layer. Users in none of the active experiments in a layer see the default experience.
 
 **Holdout groups**
 
-A permanent holdout is a fixed slice of hash space that is never assigned to any experiment. Before running any experiment eligibility check, the assignment service computes `holdout_bucket = compute_bucket(user_id, "global_holdout")`. If `holdout_bucket < 1000` (i.e., bottom 10%), the user is a holdout and receives the default experience unconditionally. After 6 months, compare holdout users (no experiments ever) to non-holdout users to measure the cumulative improvement from all shipped experiments.
+A permanent holdout is a fixed slice of hash space that is never assigned to any experiment. Before running any experiment eligibility check, the assignment service computes `holdout_bucket = compute_bucket(user_id, "global_holdout_v1")`. If `holdout_bucket < 1000` (i.e., bottom 10%), the user is a holdout and receives the default experience unconditionally. After 6 months, compare holdout users (no experiments ever) to non-holdout users to measure the cumulative improvement from all shipped experiments.
 
 ## Deep dive: Metric computation and CUPED
 
 **Sufficient statistics storage**
 
-Each nightly Spark job reads the raw event logs from Kafka's S3 compaction for the past 24 hours and produces one row per `(experiment_id, variant_name, metric_name, date)` in the `metric_snapshots` table. The row stores `user_count`, `sum_value`, and `sum_sq_value` — the minimum sufficient statistics to compute mean, variance, and run hypothesis tests:
+Each nightly Spark job reads the raw event logs from Kafka's S3 compaction for the past 24 hours, adds them to a running total per user, and produces one row per `(experiment_id, variant_name, metric_name, date)` in the `metric_snapshots` table. The row covers the experiment from its start to that date. It stores `user_count`, `sum_value`, and `sum_sq_value` of the per-user totals — the minimum sufficient statistics to compute mean, variance, and run hypothesis tests:
 
 ```python
 mean = sum_value / user_count
 variance = (sum_sq_value / user_count) - mean ** 2
 ```
 
-Accumulating across days is simple addition: `sum(sum_value)`, `sum(sum_sq_value)`, `sum(user_count)`. This means you can compute the statistical test for any date range (day 1–7, day 1–14, the full experiment) by summing a few database rows, rather than reprocessing billions of raw events.
+Rows of separate days could not simply be added up: a user who comes back on 14 days would count as 14 independent users, and the test would report winners that are not there. With one running total per user, you can compute the statistical test up to any day (day 1–7, day 1–14, the full experiment) by reading one row per variant, rather than reprocessing billions of raw events.
 
 **Welch's t-test**
 
@@ -492,8 +495,12 @@ class AssignmentService:
         if experiment is None or experiment["status"] != "RUNNING":
             return None
 
-        eligibility_bucket = self._bucket(user_id, experiment_id + ":eligibility")
-        if eligibility_bucket >= experiment["traffic_percent"] * 100:
+        if self._bucket(user_id, "global_holdout_v1") < 1000:  # the 10% holdout
+            return None
+
+        eligibility_bucket = self._bucket(user_id, f"layer_{experiment['layer_id']}")
+        start = experiment["layer_start"]
+        if not start <= eligibility_bucket < start + experiment["traffic_percent"] * 100:
             return None
 
         assignment_bucket = self._bucket(user_id, experiment_id)
@@ -554,7 +561,7 @@ The disciplined fix is to commit to the experiment's sample size before it start
 
 The temptation is understandable: you have been running an experiment for three weeks, the SRM is mild (a 47/53 split instead of 50/50), and the primary metric shows a beautiful statistically significant improvement. The PM is excited. Why not ship?
 
-Because the 47/53 split is not random variation — it is evidence that the assignment or measurement pipeline is broken in a way that systematically excluded 6% of treatment users. Those 6% are not missing at random. If they were missing at random, you would not see a statistically significant SRM. They are missing because some property of the treatment experience (a redirect, a bot filter, a caching behavior) caused them to fail to log an exposure event. The treatment population you are analyzing is therefore a biased subset: it is the subset of treatment users who successfully navigated whatever obstacle the treatment introduced.
+Because the 47/53 split is not random variation — it is evidence that the assignment or measurement pipeline is broken in a way that systematically excluded about 11% of treatment users (47 were seen for every 53 expected). Those 11% are not missing at random. If they were missing at random, you would not see a statistically significant SRM. They are missing because some property of the treatment experience (a redirect, a bot filter, a caching behavior) caused them to fail to log an exposure event. The treatment population you are analyzing is therefore a biased subset: it is the subset of treatment users who successfully navigated whatever obstacle the treatment introduced.
 
 The measured treatment effect is a combination of the true feature effect and the selection effect of excluding the harder-to-retain users. In practice, SRM experiments disproportionately exclude users who are struggling with the new experience — they are the ones who bounce before triggering the exposure event. This means SRM experiments systematically overstate treatment performance by removing the users most likely to have a bad experience.
 
@@ -610,7 +617,7 @@ A practical consideration: after a major product redesign (new navigation, new p
 
 ## Further reading
 
-Ronny Kohavi's book "Trustworthy Online Controlled Experiments: A Practical Guide to A/B Testing" (Cambridge University Press, 2020) is the definitive reference for this domain — Kohavi ran experimentation at Microsoft, Amazon, and Airbnb, and the book contains decades of hard-won lessons on SRM, peeking, metric design, and experiment culture. Netflix uses interleaving experiments for ranking tasks rather than traditional A/B splits: instead of showing user A the old ranking and user B the new ranking, interleaving shows each user a merged list that alternates items from both algorithms, and measures which algorithm's items get clicked more — this eliminates between-user variance entirely and requires far fewer users to detect ranking quality differences. LinkedIn's CUPED paper ("Improving the Sensitivity of Online Controlled Experiments by Utilizing Pre-Experiment Data," KDD 2013) introduced the covariate adjustment technique described in this article and is required reading for anyone building a production experimentation platform. Booking.com published "Three Key Checklists and Remedies for Trustworthy Analysis of Online Controlled Experiments at Scale" (KDD 2019), which systematically catalogs the ways experiment analysis goes wrong in practice — SRM, novelty effects, interaction effects, and multiple testing — and provides concrete remedies for each. Airbnb's engineering blog post "Experiment Reporting Framework" describes how Airbnb built a self-serve experiment analysis platform that automatically checks for SRM, computes CUPED-adjusted metrics, and surfaces guardrail metric regressions, giving product teams statistically rigorous results without requiring a data scientist to be involved in every experiment analysis.
+Ronny Kohavi's book "Trustworthy Online Controlled Experiments: A Practical Guide to A/B Testing" (Cambridge University Press, 2020) is the definitive reference for this domain — Kohavi ran experimentation at Microsoft, Amazon, and Airbnb, and the book contains decades of hard-won lessons on SRM, peeking, metric design, and experiment culture. Netflix uses interleaving experiments for ranking tasks rather than traditional A/B splits: instead of showing user A the old ranking and user B the new ranking, interleaving shows each user a merged list that alternates items from both algorithms, and measures which algorithm's items get clicked more — this eliminates between-user variance entirely and requires far fewer users to detect ranking quality differences. Microsoft's CUPED paper ("Improving the Sensitivity of Online Controlled Experiments by Utilizing Pre-Experiment Data," WSDM 2013) introduced the covariate adjustment technique described in this article and is required reading for anyone building a production experimentation platform. Fabijan et al., "Three Key Checklists and Remedies for Trustworthy Analysis of Online Controlled Experiments at Scale" (ICSE SEIP 2019), condenses the practice of companies that run thousands of experiments a year into three checklists for designing, running, and analyzing an experiment (with checks for SRM and novelty effects, among others) and adds remedies for common problems. Airbnb's engineering blog post "Experiment Reporting Framework" describes how Airbnb built a self-serve experiment analysis platform that automatically checks for SRM, computes CUPED-adjusted metrics, and surfaces guardrail metric regressions, giving product teams statistically rigorous results without requiring a data scientist to be involved in every experiment analysis.
 
 <RelatedQuestions items={[
   { slug: "ml-inference-pipeline", title: "Design an ML Model Serving Infrastructure", difficulty: "staff" },

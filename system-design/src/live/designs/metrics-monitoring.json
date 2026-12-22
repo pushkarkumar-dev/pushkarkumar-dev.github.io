@@ -1,7 +1,7 @@
 {
   "one": "One server visits every service every 15 seconds, notes its numbers in very little memory, and calls you when they look bad.",
   "load": { "n": 5000000, "unit": "samples a second" },
-  "numbers": [["5 M", "samples a second"], ["1.37 bytes", "per sample instead of 16"], ["10 M", "different series at the same time"], ["15 s", "between two visits to a service"]],
+  "numbers": [["5 M", "samples a second it is built for"], ["1.37 bytes", "per sample instead of 16"], ["10 M", "different series at the same time"], ["15 s", "between two visits to a service"]],
   "nodes": {
     "eng": { "t": "Engineer", "sub": "on call", "k": "people", "at": [0, 1], "what": "Looks at dashboards, and gets a page when something breaks." },
     "gra": { "t": "Grafana", "sub": "dashboards", "k": "door", "at": [1, 1], "what": "Draws the charts. It stores nothing itself and asks for the numbers it needs." },

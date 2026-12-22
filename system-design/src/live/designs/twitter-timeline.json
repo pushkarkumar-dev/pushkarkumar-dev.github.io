@@ -40,7 +40,7 @@
     ] }
   ],
   "breaks": {
-    "tl": "If all lists vanish at once, 120 M people rebuild theirs at the same time. The follower graph would go down within seconds.",
+    "tl": "If all lists vanish at once, 300 M people need a new one, and every visit becomes a rebuild. The databases would go down within seconds.",
     "fan": "On an election night the workers can fall hours behind. Nothing is lost, the tweets wait in Kafka, but timelines are old until they catch up.",
     "tweets": "Celebrity tweets are read from here by everybody, so they are loaded ahead of time and kept for 24 h.",
     "graph": "Building a timeline from the graph at every visit means one lookup for each account you follow. The ready lists exist to avoid that."

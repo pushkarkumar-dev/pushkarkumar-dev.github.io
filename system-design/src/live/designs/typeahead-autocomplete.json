@@ -1,7 +1,7 @@
 {
   "one": "Nothing is searched while you type. For every beginning of a word, the 10 best suggestions already sit in memory.",
   "load": { "n": 50000000, "unit": "lookups a second" },
-  "numbers": [["50M", "lookups a second"], ["50ms", "at most for every answer"], ["100M", "word beginnings prepared"], ["20 GB", "of memory for all lists"]],
+  "numbers": [["50M", "lookups a second"], ["50ms", "at most for every answer"], ["100M", "word beginnings prepared"], ["40 GB", "of memory for all lists"]],
   "nodes": {
     "user": { "t": "Search box", "sub": "someone types", "k": "people", "at": [0, 1], "what": "Waits until you pause for 150ms before it asks, and drops answers that come too late." },
     "api": { "t": "Suggest API", "sub": "one lookup, one merge", "k": "app", "at": [1, 1], "what": "Reads the ready list, adds your own searches and removes banned words. It keeps the hottest lists for 30 seconds." },
@@ -27,7 +27,7 @@
       ["kafka", "count", "Every hour a job counts all searches of the last 7 days."],
       ["count", "freq", "The new totals are saved."],
       ["freq", "trie", "They go into a tree of letters. Each branch keeps its 10 most common searches."],
-      ["trie", "redis", "All lists are replaced together, so nobody sees a mix of old and new."]
+      ["trie", "redis", "All new lists go live with one small write, so nobody ever sees a half-finished set."]
     ] }
   ],
   "breaks": {

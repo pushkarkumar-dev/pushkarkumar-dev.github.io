@@ -9,7 +9,7 @@ companyFlavors: ["YouTube", "Netflix", "TikTok", "Vimeo", "Twitch"]
 prerequisites: ["cdn-design", "photo-storage-haystack", "s3-object-storage"]
 relatedQuestions: ["netflix", "tiktok-reels", "twitch-live-streaming"]
 publishedAt: "2025-01-15"
-updatedAt: "2025-01-15"
+updatedAt: "2026-12-22"
 summary: "Design YouTube end-to-end: video ingestion and transcoding pipeline, adaptive bitrate streaming with HLS/DASH, global CDN delivery, the watch-next recommendation system, and the engineering trade-offs behind serving 1 billion hours of video daily."
 javaPackages:
   - "software.amazon.awssdk:s3:2.25.0"
@@ -30,20 +30,20 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 <Bookmark slug="youtube-design" title="Design YouTube" />
 
 <Tldr>
-- **Upload pipeline**: raw video is chunked and uploaded directly to S3 via pre-signed resumable URLs; a Kafka `video-uploaded` event triggers a transcoding orchestrator that fans out parallel FFmpeg jobs to produce HLS and DASH manifests at five resolutions (144p to 1080p/4K); finished segments are pushed to the CDN origin before the video is marked ready.
+- **Upload pipeline**: raw video is chunked and uploaded directly to S3 via pre-signed resumable URLs; a Kafka `video-uploaded` event triggers a transcoding orchestrator that fans out parallel FFmpeg jobs to produce HLS and DASH manifests at up to seven resolutions (144p to 1080p, plus 4K for eligible videos); finished segments are pushed to the CDN origin before the video is marked ready.
 - **Adaptive bitrate streaming (ABR)**: the client player downloads a master manifest (`.m3u8` or `.mpd`), then fetches 6-second segments; a throughput estimator (BOLA or SQUAD) switches quality levels at segment boundaries so quality degrades gracefully under bandwidth pressure rather than buffering.
 - **CDN hierarchy**: three tiers — edge PoP, regional cache, S3 origin; the top 1% of videos account for roughly 99% of traffic and are always hot at the edge; long-tail videos are fetched from origin on first request, cached regionally for 7 days; viral spikes are handled by proactive pre-warm pushed to the top-50 edge PoPs.
-- **Metadata and recommendations**: video metadata lives in Cloud Spanner for global consistency; watch-next is a two-stage pipeline — two-tower neural retrieval narrows a corpus of 800M videos to 500 candidates, a ranking DNN scores them on predicted watch time and CTR; 70% of all watch time is recommendation-driven.
+- **Metadata and recommendations**: video metadata lives in MySQL, eventually consistent across regions; watch-next is a two-stage pipeline — two-tower neural retrieval narrows a corpus of 800M videos to 500 candidates, a ranking DNN scores them on predicted watch time and CTR; 70% of all watch time is recommendation-driven.
 - **View count**: deliberately eventually consistent — each view fires a Redis `INCR` (O(1), atomic); a background worker batch-writes accumulated counts to MySQL every five minutes; the displayed count is rounded above 10K ("1.2M views"), eliminating false precision expectations.
 </Tldr>
 
 ## The scale of the problem
 
-YouTube is the largest video platform on Earth by virtually every measure: 2 billion logged-in users visit every month, creators upload 500 hours of video every single minute, and users collectively watch 1 billion hours of video every day. To make those numbers concrete — if every person on Earth watched YouTube simultaneously, each would need to sustain roughly 770 hours of content per day. The platform is not just large; it is categorically different in engineering character from any text-based or image-based social network.
+YouTube is the largest video platform on Earth by virtually every measure: 2 billion logged-in users visit every month, creators upload 500 hours of video every single minute, and users collectively watch 1 billion hours of video every day. To make those numbers concrete — shared out over every person on Earth, that is more than 7 minutes of video each, every day. The platform is not just large; it is categorically different in engineering character from any text-based or image-based social network.
 
 The first difference is file size. A single 1080p 60fps video at H.264 encoding runs 3–5 GB per hour. A 4K HDR video at the same duration can reach 20–30 GB in the raw form creators upload. Images are kilobytes; text is bytes; video is gigabytes. The storage footprint and the upload infrastructure must be designed around this from the start. You cannot accept a 10 GB file through an API gateway the way you might accept a 5 MB image — the chunked resumable upload protocol exists specifically because raw TCP connections at that scale are brittle, creators' connections drop, and retry-from-scratch would be intolerable.
 
-The second difference is transcoding cost. A photo can be resized in milliseconds with ImageMagick. Transcoding a two-hour 4K video at six quality levels with three codecs takes compute hours on GPU or CPU clusters. YouTube's transcoding farm is one of the largest FFmpeg deployments in the world. The fundamental insight every interviewer is testing: transcoding must be fully decoupled from the upload response. Return a job ID immediately; let the pipeline finish asynchronously; the creator sees a "processing" state until segments are ready.
+The second difference is transcoding cost. A photo can be resized in milliseconds with ImageMagick. Transcoding a two-hour 4K video at seven quality levels with three codecs takes compute hours on GPU or CPU clusters. YouTube's transcoding farm is one of the largest FFmpeg deployments in the world. The fundamental insight every interviewer is testing: transcoding must be fully decoupled from the upload response. Return a job ID immediately; let the pipeline finish asynchronously; the creator sees a "processing" state until segments are ready.
 
 The third difference is delivery semantics. Serving an image means returning a blob. Serving a video means sustaining a stateful byte-range stream for the next hour while the viewer's network fluctuates between 50 Mbps and 1 Mbps. Adaptive bitrate streaming with HLS or DASH solves this at the protocol level, but only if the CDN cache-hit ratio stays above 99% for popular content — because a cache miss under load sends a tsunami of origin-fetch requests to S3 that no object-store cluster can absorb. The majority of the engineering challenge in YouTube's architecture lives in the CDN and transcoding pipeline, not in the metadata database.
 
@@ -103,15 +103,15 @@ $$
 30{,}000 \text{ hr/hr} \times 7 \text{ resolutions} \div 20\text{× average transcode factor} \approx 10{,}500 \text{ CPU-core-hours of compute per hour}
 $$
 
-This requires a farm of approximately 3,000 dedicated transcoding cores running at 100% utilization continuously — in practice, GPU-accelerated NVENC handles H.264/H.265 at 10–30× speedup over CPU, so the actual footprint is closer to a few hundred GPU workers.
+This requires a farm of approximately 10,500 dedicated transcoding cores running at 100% utilization continuously — in practice, GPU-accelerated NVENC handles H.264/H.265 at 10–30× speedup over CPU, so the actual footprint is closer to 350–1,050 GPU workers.
 
 **Storage at scale (5-year cumulative)**
 
 $$
-30{,}000 \frac{\text{hr}}{\text{hr}} \times 24 \frac{\text{hr}}{\text{day}} \times 365 \frac{\text{day}}{\text{yr}} \times 5 \text{ yr} \times 3 \frac{\text{GB}}{\text{hr}} \times 7 \text{ variants} \approx 8.2 \text{ exabytes}
+30{,}000 \frac{\text{hr}}{\text{hr}} \times 24 \frac{\text{hr}}{\text{day}} \times 365 \frac{\text{day}}{\text{yr}} \times 5 \text{ yr} \times 3 \frac{\text{GB}}{\text{hr}} \times 7 \text{ variants} \approx 27.6 \text{ exabytes}
 $$
 
-This is consistent with publicly reported estimates of YouTube's storage footprint distributed across Google's Colossus / GCS infrastructure.
+This is a rough ceiling for one codec: the sizes below 1080p need far less than 3 GB per hour, and only eligible videos get a 4K version. The files are distributed across Google's Colossus / GCS infrastructure.
 
 **Streaming bandwidth**
 
@@ -122,10 +122,10 @@ $$
 At an average adaptive bitrate of 2 Mbps:
 
 $$
-41.7 \times 10^6 \times 2 \text{ Mbps} = 83 \text{ Pbps CDN egress (theoretical)}
+41.7 \times 10^6 \times 2 \text{ Mbps} = 83 \text{ Tbps CDN egress (theoretical)}
 $$
 
-In practice, a 99%+ CDN cache-hit ratio means the origin (S3) sees only 1–2% of this as cache-miss origin-fetch traffic, or roughly $830 \text{ Tbps}$ to $1.7 \text{ Pbps}$ of origin load — still enormous, which is why multi-region S3 replication and origin shielding are non-negotiable.
+In practice, a 99%+ CDN cache-hit ratio means the origin (S3) sees only 1–2% of this as cache-miss origin-fetch traffic, or roughly $830 \text{ Gbps}$ to $1.7 \text{ Tbps}$ of origin load — still a lot of traffic, which is why multi-region S3 replication and origin shielding are non-negotiable.
 
 **Metadata storage**
 
@@ -133,7 +133,7 @@ $$
 800 \text{ million videos} \times 5 \text{ KB metadata/video} = 4 \text{ TB}
 $$
 
-Metadata storage is not the hard problem. The challenge is write throughput: 500 uploads per minute plus view-count increments at 41.7 million concurrent streams means roughly 40–50 million write events per second against the view-count layer, which is why Redis absorbs those writes rather than MySQL.
+Metadata storage is not the hard problem. The challenge is write throughput: if a view lasts 5–10 minutes on average, 1 billion hours a day means roughly 70,000–140,000 increments per second against the view-count layer, which is why Redis absorbs those writes rather than MySQL.
 
 </Capacity>
 
@@ -566,11 +566,11 @@ View count is a fascinating case study in deliberate eventual consistency. YouTu
 
 **Why exact real-time counts are impossible**
 
-At 41.7 million concurrent streams, view events arrive at roughly 5–15 million per second during peak (accounting for the 30-second minimum watch time filter). A synchronous MySQL write per view event would require a sharded write cluster capable of millions of transactions per second — prohibitively expensive and fragile. Even with sharding, hot videos (a single viral video might have 500,000 concurrent viewers) would create hot-shard problems regardless of the sharding key.
+At 41.7 million concurrent streams and 5–10 minutes per view, view events arrive at roughly 70,000–140,000 per second on average, and more at peak. A synchronous MySQL write per view event would require a sharded write cluster capable of hundreds of thousands of transactions per second — prohibitively expensive and fragile. Even with sharding, hot videos (a single viral video might have 500,000 concurrent viewers) would create hot-shard problems regardless of the sharding key.
 
 **Redis INCR layer**
 
-Every confirmed view event (30 seconds of watch time, deduped per session) fires a Redis `INCR views:{video_id}` command. Redis processes this at approximately 100,000 to 500,000 INCR operations per second per node. For the hottest videos, a Redis cluster with consistent hashing across 20 nodes provides 10 million INCR/s capacity — sufficient for the entire platform.
+Every confirmed view event (30 seconds of watch time, deduped per session) fires a Redis `INCR views:{video_id}` command. Redis processes this at approximately 100,000 to 500,000 INCR operations per second per node. A Redis cluster of 5 nodes, with the counters spread across them by `video_id`, provides at least 500,000 INCR/s — sufficient for the entire platform, peak included.
 
 The background flush worker runs every 5 minutes. For each `views:{video_id}` key modified since the last flush:
 
@@ -583,11 +583,11 @@ Using `GETSET` (or `GETDEL` in Redis 6.2+) is critical — it atomically reads a
 
 **Display rounding**
 
-YouTube rounds displayed view counts above 10,000 to one decimal place of the most significant unit:
+YouTube shortens displayed view counts above 10,000:
 
 ```text
 < 10,000    → exact ("9,847 views")
-< 1,000,000 → rounded to hundreds ("87,200 views" shows as "87K views")
+< 1,000,000 → rounded to thousands ("87,200 views" shows as "87K views")
 ≥ 1,000,000 → one decimal place ("1.2M views")
 ```
 
@@ -732,7 +732,7 @@ public class VideoController {
         var session = redis.hgetall("upload:session:" + req.uploadId());
         String videoId = session.get("videoId");
         String s3Key   = session.get("s3Key");
-        videoRepo.updateStatus(videoId, VideoStatus.UPLOADING);
+        videoRepo.updateStatus(videoId, VideoStatus.PROCESSING);
         kafka.send("video-uploaded", videoId, new VideoUploadedEvent(videoId, s3Key, null, 0));
         return ResponseEntity.accepted().body(new UploadCompleteResponse(videoId, "processing"));
     }
@@ -801,7 +801,7 @@ public class VideoController {
 
 This is a multi-layer problem. On the transcoding side: pre-negotiated "priority upload" for major events — the video is flagged at the `/upload/initiate` call as `priority: critical`, which places its transcoding jobs at the head of the Kafka `transcoding-jobs` queue and allocates a dedicated GPU worker pool reserved for high-priority encodes. Lower resolutions (360p, 480p, 720p) are encoded first in parallel and marked ready before 1080p and 4K are done. This gives a watchable video within 5 minutes for 90% of viewers.
 
-On the CDN side: as soon as `video-ready` events for the initial quality tiers arrive, a CDN pre-warm job fires. It issues synthetic fetch requests for each segment of each ready quality tier against the internal cache-fill endpoints of the top-200 edge PoPs globally (prioritized by estimated viewership from Super Bowl geo-distribution data). Each PoP fetches from the nearest S3 replica via origin shield. At 50,000 segments per quality tier across 200 PoPs, this is 10 million cache-fill requests in parallel — well within CDN infrastructure capacity when spread across 10–15 minutes of pre-warm time. By airtime, the cache-hit ratio for the first wave of viewers is above 95%.
+On the CDN side: as soon as `video-ready` events for the initial quality tiers arrive, a CDN pre-warm job fires. It issues synthetic fetch requests for each segment of each ready quality tier against the internal cache-fill endpoints of the top-200 edge PoPs globally (prioritized by estimated viewership from Super Bowl geo-distribution data). Each PoP fetches from the nearest S3 replica via origin shield. At 6 seconds each, a 15-minute show has 150 segments per quality tier. Across 200 PoPs that is 30,000 cache-fill requests per tier — at most 50 per second when spread across 10–15 minutes of pre-warm time. By airtime, the cache-hit ratio for the first wave of viewers is above 95%.
 </Curveball>
 
 <Curveball>

@@ -5,7 +5,7 @@
   "nodes": {
     "user": { "t": "Maps app", "sub": "looks, asks, drives", "k": "people", "at": [0, 1], "what": "Shows the map, asks for routes and reports its position while you drive." },
     "cdn": { "t": "CDN", "sub": "map pictures nearby", "k": "edge", "at": [1, 0], "what": "Holds the small square pictures, called tiles, that make up the map." },
-    "tiles": { "t": "Tile store", "sub": "about 1.8 PB", "k": "files", "at": [2, 0], "what": "Every tile drawn in advance, one file per place and zoom level." },
+    "tiles": { "t": "Tile store", "sub": "up to 1.8 PB", "k": "files", "at": [2, 0], "what": "Every tile drawn in advance, one file per place and zoom level." },
     "gen": { "t": "Tile generator", "sub": "draws map pictures", "k": "worker", "at": [3, 0], "cap": 6, "what": "Turns raw map data into pictures. It draws busy areas in advance and rare ones when someone asks." },
     "api": { "t": "Routing API", "sub": "from A to B", "k": "app", "at": [1, 1], "what": "Takes the question and returns the route with its turns and the time of arrival." },
     "ch": { "t": "Routing engine", "sub": "all roads in memory", "k": "app", "at": [2, 1], "what": "Holds the road network with ready-made shortcuts, so it can skip small streets. Prepared offline, about once a week." },
