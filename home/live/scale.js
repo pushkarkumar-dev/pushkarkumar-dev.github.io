@@ -20,7 +20,7 @@ const STREAMS = [                                               // light along t
   [[990, 314], [930, 326], [880, 350], [838, 392], [822, 440], [838, 490], [866, 522]], [[748, 440], [752, 482], [790, 540], [838, 592]], [[1252, 130], [1290, 82], [1330, 20], [1342, 0]],
 ];
 
-export default async function scale(gl, picture) {
+export default async function scale(gl, picture, tell) {
   const [plate, person, cut] = await Promise.all(['5-plate.webp', '5-person.webp', '5-boxes.webp'].map(image));
   const patch = createPatch(gl, texture(gl, plate), [700, 0, 1536, 560]), him = texture(gl, person), atlas = texture(gl, cut, { premultiply: true }), W = cut.naturalWidth, H = cut.naturalHeight;
   const glows = createGlows(gl, 160, { mask: him, picture }), lines = createLines(gl, 420, { mask: him });
@@ -46,7 +46,7 @@ export default async function scale(gl, picture) {
       t += dt;
       for (const k of packs) {
         k.p += dt * k.b.pace;
-        if (k.seen < 0 && k.p > k.b.check) { k.seen = 0; checked += 1; k.bad = force > 0 || Math.random() < 0.13; if (k.bad) { flagged += 1; force = 0; } }
+        if (k.seen < 0 && k.p > k.b.check) { k.seen = 0; checked += 1; k.bad = force > 0 || Math.random() < 0.13; if (k.bad) { flagged += 1; force = 0; } if (k.i < 2) tell(k.bad ? 'flagged' : 'scored'); }
         if (k.seen >= 0) k.seen += dt;
         const end = k.b.at.length - 1; if (k.p >= end) { k.p -= Math.ceil(end / k.b.gap) * k.b.gap; if (k.p < 0) k.p = 0; k.seen = -1; k.bad = false; }
       }

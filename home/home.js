@@ -4,6 +4,7 @@
 //   nav, Lenis and anchors
 //   the stage: a topic or a question -> which picture, and how much noise (home/noise.js draws it)
 //   the question box (home/ask: engine, search, drawing), and the same search as a tool for agents
+//   sound (home/sound.js), off until it is asked for
 //   metric counters, the gateway diagram, the experience line, print
 //
 // Query switches, for checks and captures:
@@ -154,11 +155,12 @@ const meterValue = $('#meterValue');
 const meterLive = $('#meterLive');
 const topics = $$('#topics button');
 
-let mind = null;
+let mind = null, sound = null;
 const stage = { i: 0, s: noise ? 1 : 0, live: stepEls[0], turn: 0 };
 function show(i, s) {
   stage.i = i; stage.s = s;
   if (noise) noise.set(i, s); else showStill(i);
+  sound?.noise(i, s);
   window.__stage = { t: i, i, s };
   meterBar.style.transform = `scaleX(${(1 - s).toFixed(3)})`;
   meterValue.textContent = `${Math.round(s * 100)}%`;
@@ -207,7 +209,7 @@ setInterval(() => {
   meterLive.hidden = !text; meterBar.parentElement.hidden = meterValue.parentElement.hidden = !!text;
   if (text && meterLive.textContent !== text) meterLive.textContent = text;
 }, 200);
-$('#noise').addEventListener('click', () => { if (stage.s < 0.2) noise?.poke(); });
+$('#noise').addEventListener('click', () => { if (stage.s < 0.2) { sound?.touched(); noise?.poke(); } });
 
 // The opening: the portrait forms by itself once it has loaded.
 reveal(stepEls[0]);
@@ -218,6 +220,11 @@ if (noise) {
     fade(0, 2200, stage.turn);
   });
   window.addEventListener('load', () => { for (let i = 1; i < PICTURES.length; i++) noise.load(i); });
+  // the Sound button appears once its code is here, so the first press works at once
+  window.addEventListener('load', async () => {
+    try { sound = (await import('./sound.js')).createStageSound($('#sound'), flow); } catch (err) { console.warn('no sound:', err.message); return; }
+    noise.hear(sound.scene); $('#sound').hidden = false; root.classList.add('has-sound'); window.__sound = sound;
+  });
   // every picture is live (home/live). The numbers are how near his face is in each: that depth stays still.
   const LIVE = [['portrait', 0.996], ['gateway', 0.894], ['serving', 0.933], ['agents', 0.902], ['academy', 0.922], ['scale', 0.965]];
   const wake = async (i) => { try { await noise.live(i, (await import(`./live/${LIVE[i][0]}.js`)).default, LIVE[i][1]); } catch (err) { console.warn(`${LIVE[i][0]} stays still:`, err.message); } };
@@ -299,6 +306,7 @@ async function ask(question) {
   askForm.classList.remove('is-busy');
   if (late() || turn !== stage.turn) return;
   fill(question, a);
+  if (a.best) sound?.found();
   await go(answerEl, { picture: a.best ? a.best.scene : 0 });
 }
 

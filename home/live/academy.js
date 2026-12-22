@@ -42,7 +42,7 @@ function createNet() {
   return net;
 }
 
-export default async function academy(gl, picture) {
+export default async function academy(gl, picture, tell) {
   const mask = texture(gl, await image('4-person.webp')), glows = createGlows(gl, 120, { mask, picture }), lines = createLines(gl, 260, { mask });
   let net = createNet(), at = 0, shown = null, owed = 0, rest = 0, t = 0;
   const ask = () => { const { x, y } = net.all[Math.floor(Math.random() * 16)], a = net.forward(x); shown = { a, y, d: net.back(a, y), w: net.w.map((m) => m.map((r) => [...r])) }; };
@@ -51,8 +51,11 @@ export default async function academy(gl, picture) {
   const wave = (x) => Math.exp(-x * x);
   return {
     step(dt) {
+      const before = at, busy = rest === 0;
       t += dt; at += dt;
       if (net.error > 0.004 && net.step < 1500) { owed += dt * 15; while (owed >= 1) { owed -= 1; net.train(); } } else rest += dt;
+      if (before < 0.85 && at >= 0.85) tell('answer', 1 - Math.abs(shown.a[3][0] - shown.y));     // the signal reaches the last node
+      if (busy && rest > 0 && net.error <= 0.004) tell('learnt');
       if (rest > 7) { rest = 0; net = createNet(); at = CYCLE; }
       if (at >= CYCLE) { at %= CYCLE; ask(); }
     },

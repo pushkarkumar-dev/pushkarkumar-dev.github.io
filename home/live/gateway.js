@@ -104,7 +104,7 @@ function ribbons() {
 }
 
 // the jobs
-function createJobs(paths) {
+function createJobs(paths, tell) {
   const of = (kind) => paths.filter((p) => p.kind === kind);
   const ins = of('in'), gpus = ['a', 'b', 'c'].map((k) => ({ cables: of(k), free: 0 })), top = of('top');
   const pick = (list) => list[Math.floor(Math.random() * list.length)];
@@ -134,6 +134,7 @@ function createJobs(paths) {
         }
         if (t < j.leave) { inside += 1; return true; }
         if (t < j.there) { inside += Math.max(0, 1 - (t - j.leave) * 3); add(j.out, (t - j.leave) * SPEED, 210, 1); return true; }
+        if (!j.on) { j.on = true; tell('start', gpus.indexOf(j.gpu)); }
         if (t < j.done) { add(j.out, j.out.length, 46, 0.55 + 0.25 * Math.sin((t - j.there) * 11)); return true; }     // working
         if (t < j.home) { add(j.out, j.out.length - (t - j.done) * SPEED, -210, 0.95); return true; }
         const back = (t - j.home - 0.2) * SPEED;
@@ -151,9 +152,9 @@ function createJobs(paths) {
   };
 }
 
-export default async function gateway(gl) {
+export default async function gateway(gl, picture, tell) {
   const mask = texture(gl, await image('1-wires.webp'));
-  const { verts, paths } = ribbons(), jobs = createJobs(paths), data = new Float32Array(MAX * 4);
+  const { verts, paths } = ribbons(), jobs = createJobs(paths, tell), data = new Float32Array(MAX * 4);
   const prog = program(gl, VS, FS), buf = buffer(gl, prog, [['aAt', 4], ['aPath', 1]], { data: verts });
   let now = { lights: [], vents: 0 };
   for (let i = 0; i < 90; i++) jobs.step(1 / 30);          // already at work when the picture forms

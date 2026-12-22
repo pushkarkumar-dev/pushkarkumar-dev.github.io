@@ -180,7 +180,10 @@ a:hover { text-decoration-thickness: 2px; }
 /* ============================================================
    THE STAGE: one screen, one picture and its copy at a time
 ============================================================ */
-.flow-world { position: relative; display: grid; background: var(--night); color: var(--on-night); }
+.flow-world {
+  position: relative; display: grid; background: var(--night); color: var(--on-night);
+  --side: max(0px, (100% - 2 * var(--stage-h)) / 2);       /* ultrawide: what is left beside the 2:1 picture frame (as in noise.js) */
+}
 .flow-world :focus-visible { outline-color: var(--signal); }
 
 .stage { display: none; }
@@ -188,7 +191,6 @@ a:hover { text-decoration-thickness: 2px; }
   display: block; grid-area: 1 / 1;
   position: absolute; inset: 0;
   overflow: hidden; background: var(--night);
-  --side: max(0px, (100% - 2 * var(--stage-h)) / 2);       /* ultrawide: what is left beside the 2:1 picture frame (as in noise.js) */
   --frame: min(100%, 2 * var(--stage-h));
 }
 #noise { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -218,7 +220,7 @@ a:hover { text-decoration-thickness: 2px; }
 
 /* how much noise is left in the picture right now */
 .meter {
-  position: absolute; right: max(var(--gutter), var(--side)); bottom: 28px;
+  position: absolute; right: max(var(--gutter), var(--side)); top: calc(100svh - 61px);      /* on the first screen, also when the stage is taller */
   display: flex; align-items: center; gap: 12px;
   padding: 8px 12px; border-radius: 4px; background: var(--plate);
   font-size: 0.875rem; line-height: 1.2; color: var(--on-plate-2);
@@ -228,6 +230,20 @@ a:hover { text-decoration-thickness: 2px; }
 .meter-live { color: var(--on-night); font-variant-numeric: tabular-nums; }
 .meter-bar { width: 120px; height: 4px; border-radius: 2px; background: var(--plate-edge); overflow: hidden; }
 .meter-bar i { display: block; height: 100%; background: var(--signal); transform: scaleX(0); transform-origin: 0 50%; }
+
+/* off until it is pressed; the same switch as on the study pages */
+.sound {
+  position: absolute; z-index: 1; right: max(var(--gutter), var(--side)); top: calc(100svh - 65px);
+  display: inline-flex; align-items: center; gap: 8px; height: 41px; padding: 0 14px;
+  font: inherit; font-size: 0.9375rem; font-weight: 600; color: var(--on-night); background: var(--plate);
+  border: 1px solid #5B6976; border-radius: 4px; cursor: pointer; pointer-events: auto;
+}
+.sound[hidden] { display: none; }
+.sound::before { content: ''; width: 10px; height: 10px; border: 2px solid currentColor; border-radius: 50%; }
+.sound:hover { border-color: var(--signal); }
+.sound[aria-pressed="true"] { color: var(--ink); background: var(--paper); border-color: var(--paper); }
+.sound[aria-pressed="true"]::before { background: currentColor; }
+.has-sound .meter { right: calc(max(var(--gutter), var(--side)) + 6.75rem); }
 
 /* --- steps ---------------------------------------------------- */
 .steps { grid-area: 1 / 1; position: relative; z-index: 2; min-width: 0; }
@@ -346,7 +362,7 @@ h1 {
   /* under the picture: the topics in one row that slides, the copy, then the question box */
   .js .steps { grid-template: auto auto auto / minmax(0, 1fr); padding: 39svh var(--gutter) 28px; row-gap: 16px; align-content: start; }
   .dock:not([hidden]), .dock > .wrap, .dock-in { display: contents; }
-  .js .topics { grid-row: 1; flex-wrap: nowrap; margin: 0 calc(-1 * var(--gutter)); padding: 0 var(--gutter); overflow-x: auto; scrollbar-width: none; pointer-events: auto; }
+  .js .topics { grid-area: 1 / 1; flex-wrap: nowrap; margin: 0 calc(-1 * var(--gutter)); padding: 0 var(--gutter); overflow-x: auto; scrollbar-width: none; pointer-events: auto; }
   .topics button { flex: none; }
   .js .ask { grid-row: 3; width: 100%; max-width: 40em; margin: 0 auto; pointer-events: auto; }
   .js .step { grid-row: 2; }
@@ -362,6 +378,8 @@ h1 {
   .is-reading .step.is-live { visibility: hidden; }
   .stage-still { height: 54%; transform: none; object-position: var(--face, 50%) 35%; -webkit-mask-image: linear-gradient(#000 88%, transparent); mask-image: linear-gradient(#000 88%, transparent); }
   .meter { display: none; }
+  .sound { grid-area: 1 / 1; justify-self: end; position: relative; inset: auto; height: 44px; margin: -54px 0 54px; }      /* the picture's lower corner, over the topics */
+  @media (max-height: 600px) { .sound { height: 38px; margin: -44px 0 44px; } }                                                       /* clear of his face */
 }
 @media (max-width: 520px) {
   h1 { font-size: 15.5vw; }
@@ -947,7 +965,7 @@ footer :focus-visible { outline-color: var(--signal); }
   main { display: flex; flex-direction: column; }
   .flow-world, .steps { display: contents; }
   .step--hero { order: 1; }
-  .dock, #answer { display: none !important; }
+  .dock, #answer, .sound { display: none !important; }
   #ai { order: 2; } #serving { order: 3; } #agents { order: 4; }
   #academy, #scale { display: none !important; }
   #ai .metrics, #serving .metrics, #agents .metrics, #ai .stack, #serving .stack, #agents .stack, #ai .case-meta, #serving .case-meta, #agents .case-meta { display: none !important; }

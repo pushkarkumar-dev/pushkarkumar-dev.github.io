@@ -1,6 +1,7 @@
-/* Sounds for the DSA and system design pages, made in the browser: no files. Off until someone asks for them.
+/* Sounds for the DSA and system design pages and the home page, made in the browser: no files. Off until someone asks for them.
    step(v, kind)  a soft mallet note, v 0..1 from low to high        yes() no() win()   answers
-   hit()          a cache had it        off() add()  a box switched off, a copy added        hum(level)  0..1, a system in trouble */
+   hit()          a cache had it        off() add()  a box switched off, a copy added        hum(level)  0..1, a system in trouble
+   note([i, ...], { vol, long })  short notes of your own (home/sound.js) */
 const KEY = 'study-sound', SCALE = [0, 2, 4, 7, 9], LOW = 196;
 const freq = (i) => LOW * 2 ** ((SCALE[((i % 5) + 5) % 5] + 12 * Math.floor(i / 5)) / 12);
 
@@ -45,6 +46,7 @@ export function createSound() {
       if (!drone) { const g = ctx.createGain(), f = ctx.createBiquadFilter(); f.type = 'lowpass'; g.gain.value = 0; f.connect(g).connect(out); drone = { g, f, o: [98, 98.9, 147.4].map((h) => { const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = h; o.connect(f); o.start(); return o; }) }; }
       drone.g.gain.setTargetAtTime(.01 + v * .028, ctx.currentTime, .25); drone.f.frequency.setTargetAtTime(200 + v * 420, ctx.currentTime, .3);
     },
+    note(list, o = {}) { if (free(.03)) list.forEach((i, k) => mallet(i, { ...o, at: k * .1 })); },
     quiet() { api.hum(0); },
     destroy() { api.hum(0); removeEventListener('pointerdown', wake); removeEventListener('keydown', wake); document.removeEventListener('visibilitychange', seen); if (ctx) { const c = ctx; ctx = null; setTimeout(() => c.close(), 400); } },
     /* for tests: what has been made so far */

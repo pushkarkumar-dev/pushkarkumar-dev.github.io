@@ -12,7 +12,7 @@ const RATE = 51, FALL = 5.6, MAX = 360;                         // cubes a secon
 const UNDER = [[742, 214], [975, 62], [1330, 176], [1090, 262]];  // the underside of the big cube
 const NECK = [1004, 566], INTO = [1046, 742];
 
-export default async function serving(gl, picture) {
+export default async function serving(gl, picture, tell) {
   const [plate, person, box] = await Promise.all(['2-plate.webp', '2-person.webp', '2-box.webp'].map(image));
   const patch = createPatch(gl, texture(gl, plate), [690, 0, 1500, 760]), head = texture(gl, person), edge = texture(gl, box);
   const glows = createGlows(gl, 260, { mask: head, picture });
@@ -64,6 +64,7 @@ export default async function serving(gl, picture) {
       while (owed >= 1) { owed -= 1; if (cubes.length < MAX) cubes.push(cube()); }
       let hits = 0;
       cubes = cubes.filter((c) => { c.age += dt; if (c.age < c.life) return true; hits += 1; return false; });
+      if (hits) tell('token', hits);
       landed += hits; glow += (Math.min(1.5, hits * 0.12 + 0.75) - glow) * Math.min(1, dt * 9);
       n = 0; for (const c of cubes) data.set(place(c), n++ * 8);
     },

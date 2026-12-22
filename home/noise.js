@@ -16,6 +16,7 @@
 //   stage.set(i, s)      picture i at noise level s (0 clean, 1 pure noise)
 //   stage.live(i, make)  brings picture i to life: make(gl, picture) -> a scene (see live/gl.js)
 //   stage.status()       what the live picture is doing, in words, or ''
+//   stage.hear(fn)       fn(what, value) each time something happens in the live picture on screen
 //   stage.ready(i)       true once picture i can be shown
 // ============================================================
 
@@ -164,7 +165,7 @@ export function createNoise(canvas, urls, faces) {      // faces: [x in the pict
   }
 
   const now = { i: 0, s: 1 }, pointer = { x: 0, y: 0, tx: 0, ty: 0, seen: -1e9 };
-  let dead = false, clock = 0;
+  let dead = false, clock = 0, heard = null;
   function draw(dt = 0) {
     if (dead) return;
     const p = pics[now.i], has = !!(p && p.tex), live = has && p.scene && now.s < 0.97 && !tired;
@@ -236,7 +237,7 @@ export function createNoise(canvas, urls, faces) {      // faces: [x in the pict
     const img = new Image(); img.src = `home/media/live/${i}-depth.webp`;
     await Promise.all([img.decode(), load(i)]);
     if (dead || p.scene) return;
-    const scene = await p.make(gl, p.tex);
+    const scene = await p.make(gl, p.tex, (what, v) => { if (heard && p.scene && now.i === i && now.s < 0.05) heard(what, v); });
     if (dead) return;
     p.depth = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, p.depth);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
@@ -284,6 +285,7 @@ export function createNoise(canvas, urls, faces) {      // faces: [x in the pict
     live(i, make, focus) { pics[i].make = make; pics[i].focus = focus; return wake(i); },
     poke() { pics[now.i].scene?.poke?.(); },                // a click on the picture
     status: () => (tired ? '' : pics[now.i].scene?.status?.() || ''),
+    hear(fn) { heard = fn; },
     ready: (i) => !!(pics[i] && pics[i].tex),
     set(i, s) {
       if (i === now.i && Math.abs(s - now.s) < 0.0005) return;

@@ -31,7 +31,7 @@ function solve(arm, target) {          // the two joint angles that put the tool
   return { a: a1 - Math.atan2(e[1] - s[1], e[0] - s[0]), b: a2 - Math.atan2(t[1] - e[1], t[0] - e[0]), elbow };
 }
 
-export default async function agents(gl, picture) {
+export default async function agents(gl, picture, tell) {
   const [plate, cut] = await Promise.all(['3-plate.webp', '3-arms.webp'].map(image));
   const patch = createPatch(gl, texture(gl, plate), [1120, 100, 1536, 880]), atlas = texture(gl, cut, { premultiply: true }), size = [cut.naturalWidth, cut.naturalHeight];
   const glows = createGlows(gl, 420, { picture }), lines = createLines(gl, 160);
@@ -59,7 +59,7 @@ export default async function agents(gl, picture) {
 
   function next() {
     step += 1; turn += 1;
-    if (turn % 3 === 2) { const w = WORKERS[order++ % WORKERS.length]; calls.push({ worker: w, at: 0, stage: 'go' }); plan = { kind: 'wait', until: Infinity, spot: plan.spot }; said = 'calling a tool'; } else if (turn % 3 === 0) { plan = { kind: 'check', until: t + 1.5, spot: 0 }; said = 'checking the result'; } else { plan = { kind: 'work', until: t + rand(1.5, 2.3), spot: (plan.spot + 1 + Math.floor(rand(3))) % SPOTS.length }; said = 'working'; }
+    if (turn % 3 === 2) { const w = WORKERS[order++ % WORKERS.length]; calls.push({ worker: w, at: 0, stage: 'go' }); tell('call'); plan = { kind: 'wait', until: Infinity, spot: plan.spot }; said = 'calling a tool'; } else if (turn % 3 === 0) { plan = { kind: 'check', until: t + 1.5, spot: 0 }; said = 'checking the result'; } else { plan = { kind: 'work', until: t + rand(1.5, 2.3), spot: (plan.spot + 1 + Math.floor(rand(3))) % SPOTS.length }; said = 'working'; }
   }
 
   return {
@@ -73,7 +73,7 @@ export default async function agents(gl, picture) {
 
       for (const c of calls) {                                    // a tool call: out to a black arm, its work, and back
         c.at += dt; const w = arms[c.worker];
-        if (c.stage === 'go' && c.at > 0.75) { c.stage = 'do'; c.at = 0; w.busy = 1; } else if (c.stage === 'do' && c.at > 1.7) { c.stage = 'back'; c.at = 0; w.busy = 0; } else if (c.stage === 'back' && c.at > 0.75) { c.stage = 'done'; plan.until = 0; }
+        if (c.stage === 'go' && c.at > 0.75) { c.stage = 'do'; c.at = 0; w.busy = 1; } else if (c.stage === 'do' && c.at > 1.7) { c.stage = 'back'; c.at = 0; w.busy = 0; } else if (c.stage === 'back' && c.at > 0.75) { c.stage = 'done'; plan.until = 0; tell('back'); }
       }
       calls = calls.filter((c) => c.stage !== 'done');
 
@@ -91,7 +91,7 @@ export default async function agents(gl, picture) {
       flash += ((down ? rand(0.55, 1.35) : 0) - flash) * Math.min(1, dt * 26);
       sparks = sparks.filter((p) => { p.age += dt; p.vy += 620 * dt; p.x += p.vx * dt; p.y += p.vy * dt; if (p.y > p.floor && p.vy > 0) { p.vy *= -0.38; p.vx *= 0.6; p.y = p.floor; } return p.age < p.life; });
     },
-    poke() { spray(lead.tool, 90, WARM, 1.35); flash = 2.2; },
+    poke() { spray(lead.tool, 90, WARM, 1.35); flash = 2.2; tell('sparks'); },
     status: () => `Simulated agent run, step ${step}: ${said}`,
     paint() {
       patch.draw();

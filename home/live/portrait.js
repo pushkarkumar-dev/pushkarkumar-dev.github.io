@@ -44,7 +44,7 @@ function globe() {
   return out;
 }
 
-export default async function portrait(gl) {
+export default async function portrait(gl, picture, tell) {
   const mask = texture(gl, await image('0-person.webp')), shapes = [attention(), chip(), globe()];
   const data = new Float32Array(N * 16);
   for (let i = 0; i < N; i++) data.set([...shapes[0][i], ...shapes[1][i], ...shapes[2][i], gauss(), gauss(), gauss(), Math.random()], i * 16);
@@ -76,7 +76,9 @@ export default async function portrait(gl) {
   let s = 1;
   return {
     step(dt, pointer) {
+      const before = at;
       t += dt; at += dt;
+      if (before < IN && at >= IN) tell('formed', i);
       const span = IN + HOLD + OUT;
       if (at > span) { at -= span; i = (i + 1) % 3; }
       s = at < IN ? 1 - smooth(0, 1, at / IN) : at < IN + HOLD ? 0 : smooth(0, 1, (at - IN - HOLD) / OUT);
