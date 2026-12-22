@@ -44,6 +44,7 @@ vec2 gauss(vec2 cell, float k) {
 void main() {
   vec2 px = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
   float side = max(0.0, uRes.x - 2.0 * uRes.y) * 0.5;       // ultrawide: the picture keeps a 2:1 frame in the middle
+  vec2 cell = floor(px / uPx);                              // from the real screen position: never negative
   px.x -= side;
   vec2 area = vec2(uRes.x - 2.0 * side, uRes.y * uBand);
   float k = max(area.x / uPicRes.x, area.y / uPicRes.y);
@@ -64,7 +65,6 @@ void main() {
   if (side > 0.0) pic = mix(pic, night, smoothstep(0.87, 1.0, uv.x));
   if (uBand < 0.999) pic = mix(pic, night, smoothstep(0.62, 1.0, px.y / area.y));
 
-  vec2 cell = floor(px / uPx);
   vec2 a = gauss(cell, 1.0), b = gauss(cell, 2.0);
   vec3 n = vec3(a.x) * 0.82 + vec3(a.y, b.x, b.y) * 0.34;      // mostly luminance, a little colour
   float mean = 0.17;                                           // pure noise is dark enough to read over
