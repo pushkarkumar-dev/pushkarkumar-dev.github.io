@@ -308,19 +308,22 @@ if (!reduced && 'IntersectionObserver' in window) {
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
       seen.unobserve(entry.target);
-      $$('.metrics dd', entry.target).forEach(countUp);
+      $$('.metrics dd:not(.grow):not(.dots)', entry.target).forEach(countUp);
+      entry.target.classList.add('is-seen');
     }
   }, { threshold: 0.35 });
   $$('.panel, .paper-case').forEach((p) => seen.observe(p));
 }
 
 // ============================================================
-// THE GATEWAY DIAGRAM: its jobs move only while it is on screen
+// THE LAB DEMOS: loaded when the lab is close
 // ============================================================
 (() => {
-  const gw = $('#gw');
-  if (!gw || reduced || !('IntersectionObserver' in window)) return;
-  new IntersectionObserver(([e]) => gw.classList.toggle('is-live', e.isIntersecting), { threshold: 0.1 }).observe(gw);
+  const sim = $('#sim'), race = $('#race');
+  const load = () => import('./lab.js').then((m) => { m.initRace(race); return m.initGateway(sim); }).catch(() => {});
+  if (!('IntersectionObserver' in window)) { load(); return; }
+  const io = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) { io.disconnect(); load(); } }, { rootMargin: '1200px 0px' });
+  io.observe($('#lab'));
 })();
 
 // ============================================================

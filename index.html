@@ -230,50 +230,27 @@
             Generation runs behind one gateway that queues jobs across the three RTX 5090s and exposes more than 100 workflows to coding agents over MCP.
           </p>
 
-          <!-- The sentence above as a picture: who calls, what queues, what runs. Every word in it is
-               from this section. The spans marked aria-hidden are the wires and the moving jobs;
-               jobs move only while the figure is on screen (home.js adds .is-live). -->
-          <figure class="gw" id="gw" aria-labelledby="runsTitle" aria-describedby="runsNote">
-            <ol class="gw-flow" role="list">
-              <li class="gw-step gw-step--agents">
-                <div class="gw-node">
-                  <span class="gw-name">Coding agents</span>
-                  <span class="gw-meta">over MCP</span>
-                </div>
-                <span class="gw-wire gw-wire--in" aria-hidden="true"></span>
-              </li>
-              <li class="gw-step gw-step--gateway">
-                <div class="gw-node gw-node--built">
-                  <span class="gw-name">Gateway</span>
-                  <span class="gw-queue" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-                  <span class="gw-meta">queues jobs across the three GPUs</span>
-                </div>
-                <span class="gw-wire gw-wire--fan" aria-hidden="true"><i></i><i></i><i></i><b></b><b></b><b></b></span>
-              </li>
-              <li class="gw-step gw-step--gpus">
-                <ul class="gw-gpus" role="list">
-                  <li class="gw-node"><span class="gw-name">RTX 5090</span> <span class="gw-meta">desktop</span></li>
-                  <li class="gw-node"><span class="gw-name">RTX 5090</span> <span class="gw-meta">desktop</span></li>
-                  <li class="gw-node"><span class="gw-name">RTX 5090</span> <span class="gw-meta">laptop</span></li>
-                </ul>
-                <span class="gw-wire gw-wire--join" aria-hidden="true"><i></i><i></i><i></i></span>
-              </li>
-              <li class="gw-step gw-step--out">
-                <div class="gw-group">
-                  <span class="gw-meta">more than 100 workflows</span>
-                  <ul class="gw-families" role="list">
-                    <li>Images</li>
-                    <li>Video</li>
-                    <li>Speech</li>
-                    <li>Music</li>
-                    <li>3D</li>
-                    <li>Checks</li>
-                  </ul>
-                </div>
-              </li>
-            </ol>
-          </figure>
+          <!-- home/lab.js fills this from home/media/lab/batch.json and unhides it. Without
+               JavaScript the sentence above and the list below still say it all. -->
+          <div class="sim" id="sim" role="group" aria-label="Replay of a real batch" hidden>
+            <div class="sim-left">
+              <p class="sim-title">Send a job</p>
+              <div class="sim-jobs"></div>
+              <div class="sim-board">
+                <p class="sim-bar-title"><span>The three cards</span> <span class="sim-clock">0 s</span></p>
+                <div class="sim-lanes" aria-hidden="true"></div>
+              </div>
+              <p class="sim-why" aria-live="polite"></p>
+            </div>
+            <div class="sim-right">
+              <div class="sim-out"><div class="sim-media"></div><canvas class="sim-noise" aria-hidden="true"></canvas></div>
+              <p class="sim-cap"></p>
+            </div>
+            <p class="sim-note"></p>
+          </div>
 
+          <details class="all-runs">
+            <summary>Everything the gateway can run</summary>
           <dl class="skills">
             <dt>Images</dt><dd>Text to image, editing with up to eight reference images, layer splitting, pose and depth control, upscaling.</dd>
             <dt>Video</dt><dd>Text and image to video with sound, first-and-last-frame shots, motion transfer from a driving video, lip sync, character replacement, upscaling.</dd>
@@ -282,6 +259,38 @@
             <dt>3D</dt><dd>Meshes and Gaussian splats from a single image, and retexturing.</dd>
             <dt>Checks</dt><dd>A vision model describes and verifies results, so an agent can check its own output.</dd>
           </dl>
+          </details>
+        </div>
+
+        <div class="runs" id="benchmark">
+          <h3 class="sub-title">Feel the difference</h3>
+          <p class="prose">
+            A coding agent sends a very long prompt on every turn, and nothing comes back until the model has read it. Both servers here run Qwen3.8-Flash-Next on the same DGX Spark and get the same 32k-token prompt. The clock is real time, so the slower one takes a full minute.
+          </p>
+          <div class="race" id="race" hidden data-end="Same box, same model family. My vLLM setup starts answering about 50 seconds sooner, on every long turn.">
+            <div class="race-rows">
+              <div class="race-row" data-read="3024" data-write="51.0" data-mine="1">
+                <p class="race-name"><strong>vLLM</strong> <span>my setup</span></p>
+                <p class="race-time">0.0 s</p>
+                <canvas aria-hidden="true"></canvas>
+                <p class="race-state">Ready</p>
+              </div>
+              <div class="race-row" data-read="541" data-write="55.5">
+                <p class="race-name"><strong>llama.cpp</strong> <span>GGUF build</span></p>
+                <p class="race-time">0.0 s</p>
+                <canvas aria-hidden="true"></canvas>
+                <p class="race-state">Ready</p>
+              </div>
+            </div>
+            <div class="race-foot">
+              <button class="btn race-go" type="button">Start the race</button>
+              <button class="btn race-skip" type="button" hidden>Skip to the end</button>
+              <p class="race-say" aria-live="polite"></p>
+            </div>
+          </div>
+          <p class="race-src">
+            Replayed from measured speeds: 3,024 against 541 tokens read per second, 51.0 against 55.5 written. Method and raw files are in <a href="https://github.com/pushkarkumar-dev/qwen3.8-flash-spark-opencode">the benchmark repository</a>.
+          </p>
         </div>
 
         <div class="runs">
@@ -318,9 +327,9 @@
                     I led a team of 7 engineers building the logistics integrations behind TikTok Shop's US shipping: labels, cancellations, rates, real-time tracking and customer returns. I designed a generic integration interface that cut carrier onboarding from weeks to days, and built the allocation engine that picks the carrier for every return.
                   </p>
                   <dl class="metrics">
-                    <div><dt>carrier integrations in 12 months</dt><dd>2 → 15+</dd></div>
-                    <div><dt>real-time tracking coverage</dt><dd>20% → 99%</dd></div>
-                    <div><dt>proof-of-delivery coverage</dt><dd>30% → 97%</dd></div>
+                    <div><dt>carrier integrations in 12 months</dt><dd>2 → 15+</dd><dd class="dots" aria-hidden="true"><i class="was"></i><i class="was"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></dd></div>
+                    <div><dt>real-time tracking coverage</dt><dd>20% → 99%</dd><dd class="grow" aria-hidden="true" style="--a:20%;--b:99%"></dd></div>
+                    <div><dt>proof-of-delivery coverage</dt><dd>30% → 97%</dd><dd class="grow" aria-hidden="true" style="--a:30%;--b:97%"></dd></div>
                     <div><dt>return shipping cost</dt><dd>−14%</dd></div>
                   </dl>
                   <p class="stack">Go, Java, microservices, REST APIs.</p>
@@ -382,7 +391,7 @@
                   <dl class="metrics">
                     <div><dt>reads and writes per day</dt><dd>10⁹+</dd></div>
                     <div><dt>legacy SQL tables retired</dt><dd>26</dd></div>
-                    <div><dt>engineers on the team</dt><dd>1 → 6</dd></div>
+                    <div><dt>engineers on the team</dt><dd>1 → 6</dd><dd class="dots" aria-hidden="true"><i class="was"></i><i></i><i></i><i></i><i></i><i></i></dd></div>
                   </dl>
                   <p class="stack">Java, Google Guice, DynamoDB, SQS and SNS, EC2, S3, trie-based caching.</p>
             </div>

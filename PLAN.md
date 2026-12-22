@@ -11,4 +11,6 @@ Concept: the page behaves like a diffusion model. Noise becomes a portrait; scro
 
 Pictures: GPT Image 2 from one reference photo.
 
+Below the pictures: a replay of a real gateway batch, a real-time benchmark race, and before/after bars on the production systems.
+
 Possible later: short motion loops from the same pictures.

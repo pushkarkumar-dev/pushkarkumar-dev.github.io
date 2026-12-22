@@ -365,133 +365,106 @@ h1 {
 .runs { margin-top: 72px; padding-top: 40px; border-top: 1px solid var(--rule); }
 .runs .prose { margin-bottom: 32px; }
 
-/* The gateway diagram: agents, the gateway and its queue, three GPUs, the workflow families.
-   Wide: left to right, the wires sit in the column gaps. Narrow: top to bottom, like the old flow.
-   --gw-h and --gw-g (a GPU node's height and the gap between two) place the wires as well as the nodes. */
-.gw { --gw-gap: clamp(48px, 6vw, 72px); --gw-h: 60px; --gw-g: 14px; --gw-pitch: calc(var(--gw-h) + var(--gw-g)); margin: 0 0 44px; }
-.gw ol, .gw ul { list-style: none; margin: 0; padding: 0; }
-.gw-flow {
-  display: grid; align-items: center; column-gap: var(--gw-gap);
-  grid-template-columns: minmax(0, .9fr) minmax(0, 1.2fr) minmax(0, .95fr) minmax(0, 1.3fr);
-}
-.gw-step { position: relative; }
-.gw-step--gateway, .gw-step--out { align-self: stretch; }
-
-.gw-node {
-  display: flex; flex-direction: column; justify-content: center; gap: 2px;
-  padding: 12px 14px; border: 1.5px solid var(--ink); border-radius: 4px;
-}
-.gw-name { font-weight: 600; font-size: 1.0625rem; line-height: 1.2; }
-.gw-meta { font-size: 0.875rem; line-height: 1.3; color: var(--ink-2); }
-.gw-node--built { height: 100%; justify-content: space-between; gap: 12px; background: var(--signal); }
-.gw-node--built .gw-name { font-weight: 800; font-variation-settings: 'wdth' 112; }
-.gw-node--built .gw-meta { color: var(--ink); }
-.gw-queue { display: flex; gap: 4px; align-self: flex-end; }   /* five slots, three jobs waiting, the head nearest the way out */
-.gw-queue i { width: 14px; height: 14px; border: 1.5px solid var(--ink); border-radius: 2px; }
-.gw-queue i:nth-last-child(-n+3) { background: var(--ink); }
-
-.gw-gpus { display: grid; row-gap: var(--gw-g); }
-.gw-gpus .gw-node {
-  height: var(--gw-h); padding: 6px 12px;
-  flex-direction: row; flex-wrap: wrap; align-items: baseline; align-content: center; justify-content: space-between; gap: 0 10px;
-}
-
-.gw-group { display: flex; flex-direction: column; justify-content: space-between; gap: 10px; height: 100%; padding: 12px 14px; border: 1.5px solid var(--ink); border-radius: 4px; }
-.gw-families { display: grid; grid-template-columns: 1fr 1fr; column-gap: 16px; }
-.gw-families li { padding: 10px 0; border-top: 1px solid var(--rule); font-weight: 600; font-size: 1rem; line-height: 1.25; }
-
-/* wires: each lies in the gap after its step. Lines are 1.5px ink; an arrowhead is a square's corner. */
-.gw-wire { position: absolute; left: 100%; top: 0; width: var(--gw-gap); height: 100%; pointer-events: none; }
-.gw-wire::before, .gw-wire--fan::after, .gw-wire i { content: ''; position: absolute; background: var(--ink); }
-.gw-wire--in::after, .gw-wire--fan i::after, .gw-wire--join i:nth-of-type(2)::after {
-  content: ''; position: absolute; right: 1.5px; top: 50%; width: 8px; height: 8px; margin-top: -4px;
-  border: solid var(--ink); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg);
-}
-.gw-wire i { height: 1.5px; margin-top: -0.75px; top: 50%; }
-.gw-wire i:nth-of-type(1) { top: calc(50% - var(--gw-pitch)); }
-.gw-wire i:nth-of-type(3) { top: calc(50% + var(--gw-pitch)); }
-/* agents to gateway: one line */
-.gw-wire--in::before { left: 0; right: 0; top: 50%; height: 1.5px; margin-top: -0.75px; }
-/* gateway to GPUs: a trunk, a spine, three branches */
-.gw-wire--fan::before { left: 0; width: 50%; top: 50%; height: 1.5px; margin-top: -0.75px; }
-.gw-wire--fan::after  { left: 50%; width: 1.5px; margin-left: -0.75px; top: calc(50% - var(--gw-pitch) - 0.75px); height: calc(2 * var(--gw-pitch) + 1.5px); }
-.gw-wire--fan i { left: 50%; right: 0; }
-/* GPUs to the workflows: three stubs, a spine, one line on */
-.gw-wire--join::before { left: 50%; width: 1.5px; margin-left: -0.75px; top: calc(50% - var(--gw-pitch) - 0.75px); height: calc(2 * var(--gw-pitch) + 1.5px); }
-.gw-wire--join i { left: 0; width: 50%; }
-.gw-wire--join i:nth-of-type(2) { width: 100%; }
-
-/* jobs: small ink squares that leave the gateway and turn off to a GPU, like the parcels above */
-.gw-wire b { position: absolute; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; background: var(--ink); border-radius: 1px; opacity: 0; }
-.gw-wire b:nth-of-type(1) { --gw-to: calc(50% - var(--gw-pitch)); }
-.gw-wire b:nth-of-type(3) { --gw-to: calc(50% + var(--gw-pitch)); }
+/* The gateway replay: a night panel on the paper. Yellow = the job the visitor picked. */
+.sim { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 420px); gap: 28px 40px; padding: 32px; background: var(--night); color: var(--on-night); border-radius: 4px; }
+.sim[hidden], .race[hidden] { display: none; }
+.sim p { margin: 0; }
+.sim-left { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
+.sim-title { font-weight: 700; font-size: var(--t-md); font-variation-settings: 'wdth' 106; line-height: 1.2; }
+.sim-jobs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.sim-job { display: flex; flex-direction: column; gap: 2px; min-height: 64px; padding: 10px 14px; text-align: left; font: inherit; color: var(--on-night); background: var(--night-2); border: 1.5px solid #3A4754; border-radius: 4px; cursor: pointer; }
+.sim-job strong { font-weight: 700; line-height: 1.25; }
+.sim-job span { font-size: 0.875rem; line-height: 1.3; color: var(--on-plate-2); }
+.sim-job:hover { border-color: var(--on-night-2); }
+.sim-job[aria-pressed="true"] { background: var(--signal); border-color: var(--signal); color: var(--ink); }
+.sim-job[aria-pressed="true"] span { color: var(--ink); }
+.sim :focus-visible { outline: 2px solid var(--on-night); outline-offset: 3px; }
+.sim-bar-title { display: flex; justify-content: space-between; font-size: 0.9375rem; color: var(--on-night-2); }
+.sim-clock { font-variant-numeric: tabular-nums; color: var(--on-night); }
+.sim-lanes { --label: 112px; position: relative; display: grid; gap: 8px; margin-top: 10px; }
+.sim-lane { display: grid; grid-template-columns: var(--label) minmax(0, 1fr); align-items: center; }
+.sim-gpu { display: flex; flex-direction: column; font-size: 0.8125rem; line-height: 1.25; color: var(--on-plate-2); }
+.sim-gpu strong { color: var(--on-night); font-size: 0.9375rem; }
+.sim-track { position: relative; height: 40px; background: var(--night-2); border-radius: 2px; }
+.sim-bar { position: absolute; top: 5px; bottom: 5px; overflow: hidden; border: 1px solid #4A5866; border-radius: 2px; }
+.sim-bar i { position: absolute; inset: 0; background: #3A4754; transform: scaleX(0); transform-origin: left; }
+.sim-bar span { position: relative; display: block; padding: 0 6px; font-size: 0.8125rem; line-height: 28px; white-space: nowrap; }
+.sim-bar { container-type: inline-size; }
+@container (max-width: 40px) { .sim-bar span { display: none; } }
+.sim-bar.is-picked { border-color: var(--signal); }
+.sim-bar.is-picked i { background: var(--signal); }
+.sim-bar.is-picked.is-done span { color: var(--ink); }
+.sim-bar.is-picked:not(.is-done) span { width: max-content; margin: 4px; padding: 0 4px; line-height: 20px; background: var(--night); border-radius: 2px; }
+.sim-head { position: absolute; top: -4px; bottom: -4px; left: calc(var(--label) + (100% - var(--label)) * var(--t, 0)); width: 1.5px; background: var(--on-night); }
+.sim-why { min-height: 4.6em; line-height: 1.5; }
+.sim-out { position: relative; aspect-ratio: 1; overflow: hidden; background: #05080D; border-radius: 4px; }
+.sim-media, .sim-noise { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sim-noise { image-rendering: pixelated; transition: opacity 0.5s; pointer-events: none; }
+.sim-media > img, .sim-media > video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.sim[data-state="waiting"] .sim-media, .sim[data-state="running"] .sim-media { visibility: hidden; }
+.sim[data-state="running"] .sim-media:has(img, video) { visibility: visible; }
+.sim-media:has(.sim-wave) { display: flex; flex-direction: column; justify-content: center; gap: 24px; padding: 32px; }
+.sim-wave { display: flex; align-items: center; gap: 3px; height: 96px; }
+.sim-wave i { flex: 1; background: #4A5866; border-radius: 1px; }
+.sim-wave i.is-past { background: var(--signal); }
+.sim-quote { font-size: 1.0625rem; line-height: 1.5; }
+.sim-play { align-self: flex-start; min-height: 44px; padding: 0 20px; font: inherit; font-weight: 700; color: var(--ink); background: var(--signal); border: 0; border-radius: 4px; cursor: pointer; }
+.sim-play:hover { background: var(--signal-deep); }
+.sim-cap { margin-top: 12px !important; min-height: 3em; font-size: 0.9375rem; line-height: 1.5; color: var(--on-plate-2); font-variant-numeric: tabular-nums; }
+.sim-note { grid-column: 1 / -1; padding-top: 16px; border-top: 1px solid #2A3642; font-size: 0.875rem; line-height: 1.5; color: var(--on-night-2); }
+/* the split picture: its layers slide apart in depth */
+.sim-stack { position: absolute; inset: 0; perspective: 1100px; }
+.sim-stack div { position: absolute; inset: 14%; transform-style: preserve-3d; transform: rotateX(8deg) rotateY(-38deg); }
+.sim-stack img { position: absolute; inset: 0; width: 100%; height: 100%; outline: 1px solid rgba(154, 166, 178, 0.45); transform: translateZ(calc((var(--k) - 2) * 74px)); }
 @media (prefers-reduced-motion: no-preference) {
-  .gw.is-live .gw-wire b { animation: gw-job 2.8s linear infinite; }
-  .gw.is-live .gw-wire b:nth-of-type(2) { animation-name: gw-job-mid; animation-delay: 0.9s; }
-  .gw.is-live .gw-wire b:nth-of-type(3) { animation-delay: 1.8s; }
+  .sim-stack div { animation: sim-turn 7s ease-in-out infinite alternate; }
+  .sim-stack img { animation: sim-split 7s ease-in-out infinite alternate; }
 }
-@keyframes gw-job {
-  0%   { left: 0;    top: 50%; opacity: 0; }
-  6%   { opacity: 1; }
-  25%  { left: 50%;  top: 50%; }
-  75%  { left: 50%;  top: var(--gw-to); }
-  94%  { opacity: 1; }
-  100% { left: 100%; top: var(--gw-to); opacity: 0; }
+@keyframes sim-turn { 0%, 12% { transform: none; } 70%, 100% { transform: rotateX(8deg) rotateY(-38deg); } }
+@keyframes sim-split { 0%, 12% { transform: none; outline-color: transparent; } 70%, 100% { transform: translateZ(calc((var(--k) - 2) * 74px)); } }
+@media (max-width: 960px) {
+  .sim { grid-template-columns: minmax(0, 1fr); padding: 20px; }
+  .sim-right { order: -1; width: 100%; max-width: 480px; }
+  .sim-lanes { --label: 104px; }
 }
-@keyframes gw-job-mid {
-  0%   { left: 0;    top: 50%; opacity: 0; }
-  6%   { opacity: 1; }
-  44%  { opacity: 1; }
-  50%, 100% { left: 100%; top: 50%; opacity: 0; }
-}
+.all-runs { margin-top: 28px; }
+.all-runs summary { width: max-content; min-height: 44px; display: flex; align-items: center; font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1.5px; }
+.all-runs .skills { margin-top: 16px; }
 
-@media (max-width: 899.98px) {
-  .gw { --gw-gap: 40px; --gw-cg: 10px; --gw-x: calc((100% - 2 * var(--gw-cg)) / 6); max-width: 480px; }
-  .gw-flow { grid-template-columns: minmax(0, 1fr); row-gap: var(--gw-gap); }
-  .gw-node { flex-direction: row; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; padding: 12px 16px; }
-  .gw-node--built { align-items: center; }
-  .gw-node--built .gw-meta { flex-basis: 100%; }
-  .gw-gpus { grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: var(--gw-cg); row-gap: 0; }
-  .gw-gpus .gw-node { height: auto; padding: 10px 12px; flex-direction: column; flex-wrap: nowrap; align-items: flex-start; gap: 2px; }
-  .gw-families { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .gw-families li { padding: 7px 0; }
-  .gw-queue { align-self: center; }
+/* The race: one square = 32 tokens of the prompt */
+.race-rows { display: grid; grid-template-columns: 1fr 1fr; gap: 32px 48px; }
+.race-row { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 10px 16px; min-width: 0; }
+.race-row p { margin: 0; }
+.race-name { display: flex; flex-direction: column; line-height: 1.3; }
+.race-name strong { font-size: var(--t-md); font-variation-settings: 'wdth' 106; }
+.race-name span, .race-state { color: var(--ink-2); font-size: 0.9375rem; }
+.race-time { font-size: 3rem; font-weight: 700; font-variation-settings: 'wdth' 72; line-height: 1; font-variant-numeric: tabular-nums; }
+.race-row canvas { grid-column: 1 / -1; width: 100%; height: auto; display: block; }
+.race-state { grid-column: 1 / -1; min-height: 1.5em; font-variant-numeric: tabular-nums; }
+.race-row.is-done .race-state { color: var(--ink); font-weight: 600; }
+.race-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-top: 24px; min-height: 48px; }
+.race-foot p { margin: 0; flex: 1 1 320px; font-weight: 600; }
+.race-foot [hidden] { display: none; }
+.race-src { margin: 20px 0 0; max-width: 44em; font-size: 0.9375rem; color: var(--ink-2); }
+@media (max-width: 760px) { .race-rows { grid-template-columns: 1fr; } }
 
-  /* the wires turn: down the gap under each step, the three columns at 1/6, 1/2 and 5/6 */
-  .gw-wire { left: 0; top: 100%; width: 100%; height: var(--gw-gap); }
-  .gw-wire--in::after, .gw-wire--fan i::after, .gw-wire--join i:nth-of-type(2)::after {
-    right: auto; top: auto; left: 50%; bottom: 1.5px; margin: 0 0 0 -4px; transform: rotate(135deg);
-  }
-  .gw-wire i { width: 1.5px; height: 50%; margin: 0 0 0 -0.75px; top: 50%; left: 50%; right: auto; }
-  .gw-wire i:nth-of-type(1) { top: 50%; left: var(--gw-x); }
-  .gw-wire i:nth-of-type(3) { top: 50%; left: calc(100% - var(--gw-x)); }
-  .gw-wire--in::before { left: 50%; right: auto; top: 0; width: 1.5px; height: 100%; margin: 0 0 0 -0.75px; }
-  .gw-wire--fan::before { left: 50%; top: 0; width: 1.5px; height: 50%; margin: 0 0 0 -0.75px; }
-  .gw-wire--fan::after  { left: calc(var(--gw-x) - 0.75px); right: calc(var(--gw-x) - 0.75px); width: auto; top: 50%; height: 1.5px; margin: -0.75px 0 0; }
-  .gw-wire--join::before { left: calc(var(--gw-x) - 0.75px); right: calc(var(--gw-x) - 0.75px); width: auto; top: 50%; height: 1.5px; margin: -0.75px 0 0; }
-  .gw-wire--join i { top: 0; width: 1.5px; }
-  .gw-wire--join i:nth-of-type(1), .gw-wire--join i:nth-of-type(3) { top: 0; }
-  .gw-wire--join i:nth-of-type(2) { width: 1.5px; height: 100%; }
-
-  .gw-wire b:nth-of-type(1) { --gw-to: var(--gw-x); }
-  .gw-wire b:nth-of-type(3) { --gw-to: calc(100% - var(--gw-x)); }
-  .gw.is-live .gw-wire b { animation-name: gw-job-down; }
-  .gw.is-live .gw-wire b:nth-of-type(2) { animation-name: gw-job-down-mid; }
+/* before and after, drawn under the numbers */
+.metrics dd { order: 2; }
+.metrics dd.grow, .metrics dd.dots { order: 1; margin-top: 8px; }
+.metrics dd.grow { position: relative; width: 132px; height: 8px; background: #D3D8DC; border-radius: 1px; }
+.metrics dd.grow::before, .metrics dd.grow::after { content: ''; position: absolute; inset: 0 auto 0 0; border-radius: 1px; }
+.metrics dd.grow::before { width: var(--b); background: var(--signal); }
+.metrics dd.grow::after { width: var(--a); background: var(--ink); }
+.metrics dd.dots { display: flex; flex-wrap: wrap; gap: 3px; width: 132px; }
+.metrics dd.dots i { width: 13px; height: 13px; background: var(--signal); border-radius: 1px; }
+.metrics dd.dots i.was { background: var(--ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .js .paper-case .grow::before { width: var(--a); transition: width 1.1s cubic-bezier(.2,.7,.2,1) .2s; }
+  .js .paper-case.is-seen .grow::before { width: var(--b); }
+  .js .paper-case .dots i:not(.was) { opacity: 0; transition: opacity .8s .3s; }
+  .js .paper-case.is-seen .dots i { opacity: 1; }
 }
-@keyframes gw-job-down {
-  0%   { left: 50%; top: 0; opacity: 0; }
-  8%   { opacity: 1; }
-  22%  { left: 50%; top: 50%; }
-  78%  { left: var(--gw-to); top: 50%; }
-  92%  { opacity: 1; }
-  100% { left: var(--gw-to); top: 100%; opacity: 0; }
-}
-@keyframes gw-job-down-mid {
-  0%   { left: 50%; top: 0; opacity: 0; }
-  8%   { opacity: 1; }
-  38%  { opacity: 1; }
-  44%, 100% { left: 50%; top: 100%; opacity: 0; }
-}
+@media print { .metrics dd.grow, .metrics dd.dots { display: none !important; } }
 
 /* --- lab: repositories --------------------------------------- */
 .repos { display: grid; grid-template-columns: 1fr 1fr; column-gap: 64px; }
