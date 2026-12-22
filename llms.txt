@@ -8,11 +8,15 @@ Contact: pushkarkumar1005@gmail.com. LinkedIn: https://www.linkedin.com/in/pushk
 
 I built the scheduler that runs my GPUs. It sends each job to the card that will finish it soonest, reuses models that are already loaded, retries and fails over, and offers every workflow to coding agents as a tool over MCP.
 
+Numbers: 100+ workflows agents can call; 3 RTX 5090s behind it.
+
 https://pushkarkumar-dev.github.io/#lab
 
 ## Model serving
 
 I run Qwen3.8-Flash-Next on a single DGX Spark with vLLM, building on the open Blazux recipe, and use it as a private coding agent. I benchmarked it against llama.cpp: long prompts are read about five times faster, so the first token of a 32k prompt takes about 11 seconds instead of 60. Smaller models run on three GPUs behind a load balancer I wrote.
+
+Numbers: 51 tokens per second; 262k tokens of context; 5× faster prompt reading than llama.cpp.
 
 https://pushkarkumar-dev.github.io/#serving
 
@@ -25,6 +29,8 @@ https://pushkarkumar-dev.github.io/#agents
 ## AI Infra Academy
 
 I founded AI Infra Academy to turn model tests, benchmarks and working code into lessons: Claude Code and MCP, retrieval, and fine-tuning. The written lessons are free, and I mentor engineers one-on-one.
+
+Numbers: 23 free lessons; 3 learning paths.
 
 https://pushkarkumar-dev.github.io/#teaching
 
@@ -56,11 +62,15 @@ https://pushkarkumar-dev.github.io/#lab
 
 I led a team of 7 engineers building the logistics integrations behind TikTok Shop's US shipping: labels, cancellations, rates, real-time tracking and customer returns. I designed a generic integration interface that cut carrier onboarding from weeks to days, and built the allocation engine that picks the carrier for every return.
 
+Numbers: 2 → 15+ carrier integrations in 12 months; 20% → 99% real-time tracking coverage; 30% → 97% proof-of-delivery coverage; −14% return shipping cost.
+
 https://pushkarkumar-dev.github.io/#case-logistics
 
 ## Amazon, fraud detection
 
 I led a team of 4 engineers building a real-time fraud detection system from scratch. I owned the architecture, database schema and third-party integrations, and worked with research scientists to run their ML models for live inference. It shipped to production and now safeguards Amazon Business against millions in fraud each month.
+
+Numbers: $600M+ fraud exposure protected in 2022; $500K+ infrastructure cost saved; 4 engineers led.
 
 https://pushkarkumar-dev.github.io/#case-fraud
 
@@ -73,6 +83,8 @@ https://pushkarkumar-dev.github.io/#case-inventory
 ## Amazon, delivery delays
 
 If you've ever had a “your package is delayed” email from Amazon, this is the system that noticed. I designed and built it from scratch: a NoSQL schema taking billions of reads and writes a day, and an async framework that turns millions of package signals into delay predictions within minutes. Along the way I moved 26 legacy SQL tables off the critical path. It started as a one-person project and grew into a team of 6.
+
+Numbers: 10⁹+ reads and writes per day; 26 legacy SQL tables retired; 1 → 6 engineers on the team.
 
 https://pushkarkumar-dev.github.io/#case-delay
 

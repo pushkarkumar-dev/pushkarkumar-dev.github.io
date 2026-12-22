@@ -307,6 +307,7 @@ function fill(question, a) {
   $('#answerAsked').textContent = question;
   $('#answerText').textContent = a.best ? a.best.text : "That isn't on this page, and I won't guess. Email me and I'll answer it myself.";
   $('#answerText').classList.toggle('is-long', !!a.best && a.best.text.length > 260);
+  $('#answerFacts').replaceChildren(...(a.best?.facts || []).map((f) => { const li = document.createElement('li'); li.textContent = f; if (f === a.best.fact) li.className = 'is-hit'; return li; }));
   $('#answerFrom').replaceChildren(a.best ? link(a.best, `From ${a.best.from}`) : Object.assign(document.createElement('a'), { href: 'mailto:pushkarkumar1005@gmail.com', textContent: 'Email me' }));
   $('#answerRun').textContent = a.run
     ? `Read by a 22.7 million parameter model on your ${a.gpu ? `${a.gpu} ` : ''}GPU in ${a.run.ms.toFixed(1)} ms. The engine is WebGPU code written for this page, with no AI library.`
@@ -331,7 +332,7 @@ if (window.toolManager?.registerTool) {
     },
     execute: async ({ question }) => {
       const a = await (await import('./ask/ask.js')).search(String(question).slice(0, 300), { model: false });
-      return JSON.stringify([a.best, ...a.more].filter(Boolean).map((p) => ({ text: p.text, source: p.from, link: new URL(p.href, location.href).href })));
+      return JSON.stringify([a.best, ...a.more].filter(Boolean).map((p) => ({ text: p.text, numbers: p.facts, source: p.from, link: new URL(p.href, location.href).href })));
     },
   }).catch((err) => console.info('agent tool not registered:', err.message));
 }

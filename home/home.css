@@ -331,6 +331,10 @@ h1 {
 .answer-asked { font-size: 1rem; color: #C9D1D8; text-shadow: var(--edge); }
 .answer-text { margin: 12px 0 0; font-size: 1.625rem; font-weight: 600; font-variation-settings: 'wdth' 104; line-height: 1.32; letter-spacing: -0.005em; text-shadow: var(--edge); }
 .answer-text.is-long { font-size: 1.25rem; line-height: 1.42; font-weight: 500; }
+/* the project's published numbers; the one that matched the question is marked */
+.answer-facts { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 14px; font-size: 1rem; line-height: 1.4; font-weight: 600; text-shadow: var(--edge); }
+.answer-facts:empty { display: none; }
+.answer-facts .is-hit { padding: 0 8px; margin: 0 -2px; color: var(--ink); background: var(--signal); border-radius: 2px; text-shadow: none; }
 .answer-from { margin-top: 16px; font-weight: 700; text-shadow: var(--edge); }
 .answer-run { margin-top: 16px; font-size: 0.875rem; line-height: 1.45; color: #C9D1D8; text-shadow: var(--edge); }
 .answer-more { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 8px; font-size: 0.9375rem; text-shadow: var(--edge); }
@@ -349,6 +353,7 @@ h1 {
   .js .step .wrap { padding: 0; }
   .answer-text { font-size: 1.25rem; line-height: 1.4; }
   .answer-text.is-long { font-size: 1.0625rem; line-height: 1.5; }
+  .answer-facts:has(.is-hit) li:not(.is-hit) { display: none; }
   .js .step.is-live { align-items: flex-start; }
   .js .panel, .js .dock-in { width: 100%; max-width: 40em; margin: 0 auto; }
   .js .step--case .panel { padding: 20px; border-radius: 4px; background: rgba(17, 27, 38, .97); }

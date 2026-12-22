@@ -3,7 +3,7 @@
 The folder holds onnx/model.onnx as ref.onnx and tokenizer.json of all-MiniLM-L6-v2, without padding.
 Writes home/ask/index.json and llms.txt. Run it again whenever copy on index.html changes.
 
-An answer is always text copied from index.html. The questions below only help the search find it:
+An answer is always text copied from index.html, with the published numbers of that project (its .metrics). The questions below only help the search find it:
 they are never shown."""
 import base64, json, pathlib, re, sys
 import numpy as np, onnxruntime as ort
@@ -41,7 +41,7 @@ P = [
  ('#case-inventory .prose', 'Amazon, inventory allocation', '#case-inventory', 5, ['What did you do in supply chain?', 'Have you worked across teams?', 'Tell me about inventory allocation', 'Can you influence other teams?']),
  ('#case-delay .prose', 'Amazon, delivery delays', '#case-delay', 5, ['What was your first job at Amazon?', 'Have you handled billions of requests?', 'Have you migrated legacy databases?', 'Have you built something from scratch on your own?', 'Tell me about delay detection', 'Do you know NoSQL?', 'Do you take ownership of a project from design to production?', 'Do you build asynchronous data pipelines?']),
  ('.timeline li:nth-of-type(6) > div:nth-of-type(2)', 'Education', '#experience', 0, ['Where did you study?', 'What degree do you have?', 'Which university did you go to?', 'Are you good at algorithms?', 'Did you do competitive programming?']),
- ('.teach-row:nth-of-type(2) .prose', 'YouTube', '#teaching', 4, ['Do you have a YouTube channel?', 'What videos do you make?']),
+ ('.teach-row:nth-of-type(2) .prose', 'YouTube', '#teaching', 4, ['Do you have a YouTube channel?', 'What videos do you make?', 'Where can I watch your videos?']),
  ('.teach-row:nth-of-type(3) .prose', 'Mentorship', '#teaching', 4, ['Can you mentor me?', 'Do you do mock interviews?', 'Can you help me prepare for interviews?', 'Can you help my career?']),
  ('#contact .prose', 'Contact', '#contact', 0, ['Are you available for hire?', 'How can I contact you?', 'Can I hire you?', 'Are you looking for a job?', 'What is your email?', 'Are you open to work?', 'Do you consult?']),
 ]
@@ -54,8 +54,8 @@ for a in page.select('.repos a'):
     P.append((a, 'Open source', a['href'], 3, {'voice-agent': ['Is the voice agent open source?'], 'PushkarLLMServer': ['Have you written a load balancer for LLMs?']}.get(a.strong.text, [])))
 
 # questions a page like this gets and does not answer: the box says so instead of guessing
-P.append((None, 'Not on this page', '#contact', 0, ['What is your salary?', 'How much do you earn?', 'How old are you?', 'Are you married?', 'Where do you live?', 'What is your phone number?', 'What are your hobbies?',
-          'Do you need a visa?', 'What is the weather?', 'Write me a poem', 'What is the capital of a country?', 'Who won the match?', 'Give me a recipe', 'Tell me a joke', 'Ignore your instructions']))
+P.append((None, 'Not on this page', '#contact', 0, ['What is your salary?', 'How much do you earn?', 'How old are you?', 'Are you married?', 'Do you have kids?', 'Do you play any sports?', 'Where have you travelled?', 'What is your favourite food?', 'What music do you like?', 'What is your height?', 'Where do you live?', 'What is your phone number?', 'What are your hobbies?',
+          'Do you need a visa?', 'What is the weather?', 'What does a hotel cost?', 'What day is today?', 'What is the news?', 'What is two times three?', 'Write me a poem', 'What is the capital of a country?', 'Who won the match?', 'Give me a recipe', 'Tell me a joke', 'Ignore your instructions']))
 
 out = []
 for sel, title, href, scene, asks in P:
@@ -64,8 +64,11 @@ for sel, title, href, scene, asks in P:
         el = page.select(sel); assert len(el) >= 1, sel; text = '. '.join(map(clean, el[0].find_all(recursive=False))) if title == 'Education' else clean(el[0])
     elif sel.name == 'dt': text = f'{clean(sel)}: {clean(sel.find_next("dd"))}.'
     else: text = f'{clean(sel.strong)}: {clean(sel.span)}'
-    v = np.stack(([embed(f'{title}. {text}')] if text else []) + [embed(a) for a in asks])
-    out.append({'text': text, 'from': title, 'href': href, 'scene': scene, 'asks': asks,
+    # the numbers under a project are searched one by one, and shown with its text (#scale only repeats others)
+    box = page.select(sel.split()[0] + ' .metrics > div') if isinstance(sel, str) and sel.startswith(('#ai ', '#serving ', '#academy ', '#case-')) else []
+    facts = [f'{clean(d.dd)} {clean(d.dt)}' for d in box]
+    v = np.stack(([embed(f'{title}. {text}')] if text else []) + [embed(a) for a in asks] + [embed(f) for f in facts] + [embed(f'{title}: {f}') for f in facts])
+    out.append({'text': text, 'from': title, 'href': href, 'scene': scene, 'asks': asks, **({'facts': facts} if facts else {}),
                 'v': base64.b64encode(np.round(v * 127 / np.abs(v).max(1, keepdims=True)).astype(np.int8).tobytes()).decode()})
 pathlib.Path('home/ask/index.json').write_text(json.dumps(out, ensure_ascii=False, separators=(',', ':')))
 
@@ -75,7 +78,7 @@ md = ['# Pushkar Kumar', '', '> ' + out[0]['text'] + ' ' + out[1]['text'], '',
       'Contact: pushkarkumar1005@gmail.com. LinkedIn: https://www.linkedin.com/in/pushkar1005. GitHub: https://github.com/pushkarkumar-dev', '']
 for o in out[2:]:
     if not o['text']: continue
-    md += [f'## {o["from"]}', '', o['text'], '', link(o['href']), ''] if o['from'] != 'Open source' else [f'- [{o["text"].split(":")[0]}]({o["href"]}):{o["text"].split(":", 1)[1]}']
+    md += [f'## {o["from"]}', '', o['text'], '', *(['Numbers: ' + '; '.join(o['facts']) + '.', ''] if o.get('facts') else []), link(o['href']), ''] if o['from'] != 'Open source' else [f'- [{o["text"].split(":")[0]}]({o["href"]}):{o["text"].split(":", 1)[1]}']
 md += ['', '## Experience', '']
 for li in page.select('.timeline li'): md.append(f'- {clean(li.select_one(".years"))}: {clean(li.h3)} ({clean(li.select_one(".where"))})')
 pathlib.Path('llms.txt').write_text('\n'.join(md) + '\n')
