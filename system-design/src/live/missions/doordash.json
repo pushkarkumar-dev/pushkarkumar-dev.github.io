@@ -1,0 +1,4 @@
+[
+  { "name": "Dinner in the rain", "story": "It rains all evening and nobody wants to cook. Fifteen times the normal traffic, from hungry customers and from drivers on the road.", "traffic": 15, "goal": 95, "lesson": "Most of the traffic is not orders. It is drivers who send their position every 4 seconds, so the Location service needed a copy. The Routing service did too: each order asks about many drivers." },
+  { "name": "The pins stand still", "story": "Order tracking is down on the night of a big final. Eighteen times the normal traffic, and no customer can see their driver move.", "traffic": 18, "off": "track", "goal": 99, "lesson": "The map stops, but food is still ordered and delivered. Kafka stands between the services, so one can fail alone. The Routing service needed the most copies, to find the right driver." }
+]

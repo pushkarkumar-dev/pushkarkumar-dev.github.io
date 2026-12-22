@@ -1,0 +1,48 @@
+{
+  "one": "Finds pages in two ways, by words and by meaning. Then a slower, smarter model puts only the best 1,000 in order.",
+  "load": { "n": 10000, "unit": "searches a second" },
+  "numbers": [["10 billion", "documents to search"], ["10,000", "searches a second at peak"], ["1,000", "candidates get the careful look"], ["< 200ms", "for the whole search"]],
+  "nodes": {
+    "user": { "t": "Searcher", "sub": "types a question", "k": "people", "at": [0, 1], "what": "Searches, and shows with every click which results were useful." },
+    "pub": { "t": "Publisher", "sub": "adds a new page", "k": "people", "at": [0, 0], "what": "Publishes pages that should be found soon after." },
+    "idx": { "t": "Indexing pipeline", "sub": "ready in 30 seconds", "k": "worker", "at": [1, 0], "cap": 14, "what": "Prepares each new page for both kinds of search." },
+    "qp": { "t": "Query processor", "sub": "typos, synonyms, intent", "k": "app", "at": [1, 1], "cap": 12, "what": "Fixes typing errors, adds similar words and guesses what kind of answer is wanted." },
+    "bm": { "t": "Keyword index", "sub": "Elasticsearch, 50 shards", "k": "db", "at": [2, 0], "what": "Knows which pages contain which words. BM25, a classic formula, scores how well they fit." },
+    "dense": { "t": "Meaning index", "sub": "FAISS, one vector a page", "k": "db", "at": [2, 2], "what": "Every page as 768 numbers. Pages with a similar meaning have similar numbers, even with other words." },
+    "fuse": { "t": "Rank fusion", "sub": "two lists become one", "k": "app", "at": [3, 1], "what": "Merges by position in each list, because the two kinds of scores cannot be compared." },
+    "feat": { "t": "Feature store", "sub": "quality, age, history", "k": "cache", "at": [3, 0], "what": "Extra facts about each page and this user that help decide the order." },
+    "rr": { "t": "Neural re-ranker", "sub": "GPU, reads each match", "k": "brain", "at": [4, 1], "what": "The careful step. It scores each candidate for this exact search and this user." },
+    "kafka": { "t": "Kafka", "sub": "clicks and their place", "k": "queue", "at": [1, 2], "what": "Collects which result was clicked, and how high on the page it was." },
+    "train": { "t": "Model trainer", "sub": "weekly, fair to clicks", "k": "worker", "at": [3, 2], "what": "Learns from clicks what a good order is, after correcting for where each result was shown." }
+  },
+  "links": [["user", "qp"], ["qp", "bm"], ["qp", "dense"], ["bm", "fuse"], ["dense", "fuse"], ["fuse", "feat"], ["fuse", "rr"], ["user", "kafka"], ["kafka", "train", { "bend": 0.6 }], ["train", "rr"], ["pub", "idx"], ["idx", "bm"], ["idx", "dense"]],
+  "flows": [
+    { "name": "Search", "share": 88, "steps": [
+      ["user", "qp", "Someone types 'heart attack symptoms'. Typing errors are fixed and similar words are added."],
+      ["qp", "bm", "One search looks for pages with these words and brings back its best 500."],
+      ["qp", "dense", "At the same time, another looks for the same meaning. It also finds pages about 'myocardial infarction'.", { "skip": true }],
+      ["bm", "fuse", "Both lists come together. A page that is high on both goes to the top."],
+      ["dense", "fuse", "Duplicates are removed, and about 1,000 candidates remain out of 10 billion pages."],
+      ["fuse", "feat", "For each one it reads facts such as quality, age and what this user liked before."],
+      ["fuse", "rr", "Now a strong model scores every candidate on a GPU. That is only possible because so few are left.", { "skip": true }],
+      ["rr", "user", "The best 10 appear, in under 200 ms, and not all from the same site."]
+    ] },
+    { "name": "Learn from clicks", "share": 11, "steps": [
+      ["user", "kafka", "The user skips the first result and clicks one further down."],
+      ["kafka", "train", "The top place gets about 10 times more clicks than place 10, good or not. So a click far down counts more."],
+      ["train", "rr", "Every week a new model is trained and tested on a part of the traffic first.", { "skip": true }]
+    ] },
+    { "name": "Add a new page", "share": 1, "steps": [
+      ["pub", "idx", "Someone publishes a page."],
+      ["idx", "bm", "Its words go into the keyword index. Within 30 seconds people can find it."],
+      ["idx", "dense", "A language model turns the page into a vector for the meaning index, in a batch with others.", { "later": true, "skip": true }]
+    ] }
+  ],
+  "breaks": {
+    "dense": "Word search alone misses pages that say it differently. A search for 'heart attack symptoms' never finds 'myocardial infarction signs'.",
+    "bm": "It is best at exact names and rare words, and it needs no GPU. When the re-ranker is down, its order is what people see.",
+    "rr": "It is the most expensive step, so it sees 1,000 candidates and not 10 billion. If its GPUs fail, search goes on with the keyword order.",
+    "train": "Raw clicks make the model repeat itself: what is on top gets clicked, so it stays on top. The correction breaks that circle.",
+    "idx": "A new page has no clicks, so it would stay at the bottom forever. It gets a boost that fades over seven days."
+  }
+}

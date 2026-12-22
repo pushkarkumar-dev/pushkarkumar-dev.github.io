@@ -1,0 +1,44 @@
+{
+  "one": "Many people share a few GPUs. The scheduler swaps requests in and out of one running batch, so no GPU slot sits empty.",
+  "load": { "n": 5000, "unit": "tokens a second" },
+  "numbers": [["5,000", "tokens a second from 8 H100 GPUs"], ["140GB", "for the weights of a 70B model"], ["2.56MB", "of KV cache for every token"], ["2–3×", "more throughput with continuous batching"]],
+  "nodes": {
+    "client": { "t": "Browser or SDK", "sub": "sends a prompt", "k": "people", "at": [0, 1], "what": "Sends a prompt and reads the answer as it is written." },
+    "gw": { "t": "API gateway", "sub": "keys and limits", "k": "door", "at": [1, 1], "what": "Checks the API key and limits prompt tokens and requests per user. It never touches the model." },
+    "lb": { "t": "Load balancer", "sub": "fewest open requests", "k": "door", "at": [2, 1], "what": "Sends each request to the server with the fewest open ones. Round-robin would pile work on a busy server." },
+    "emb": { "t": "Embedding server", "sub": "one pass per text", "k": "brain", "at": [3, 0], "cap": 5, "what": "Kept apart from generation, because embedding is limited by compute and generation by memory speed." },
+    "sch": { "t": "Batch scheduler", "sub": "continuous batching", "k": "clock", "at": [3, 1], "what": "Decides at every step which requests run, wait, or step out when memory is full." },
+    "eng": { "t": "Inference engine", "sub": "8 H100 GPUs", "k": "brain", "at": [4, 1], "what": "One model split over 8 GPUs. Every token means reading all the weights from memory." },
+    "kv": { "t": "KV cache", "sub": "paged GPU memory", "k": "cache", "at": [4, 2], "cap": 3, "what": "What the model remembers about each request, handed out in small pages instead of one big block." },
+    "safe": { "t": "Safety classifier", "sub": "every 50 tokens", "k": "brain", "at": [5, 1], "cap": 5, "what": "A small BERT model that reads the answer in windows of 50 tokens." },
+    "met": { "t": "Metrics", "sub": "Prometheus", "k": "worker", "at": [5, 0], "what": "Collects how the servers are doing." },
+    "log": { "t": "Request log", "sub": "Postgres", "k": "db", "at": [6, 0], "what": "One row per request, split by date." }
+  },
+  "links": [["client", "gw"], ["gw", "lb"], ["lb", "sch"], ["lb", "emb"], ["sch", "eng"], ["sch", "kv"], ["eng", "kv"], ["eng", "safe"], ["safe", "client", { "bend": 1.5 }], ["eng", "met"], ["met", "log"]],
+  "flows": [
+    { "name": "Ask the model", "share": 85, "steps": [
+      ["client", "gw", "A prompt arrives. The gateway checks the key and the user's token limit."],
+      ["gw", "lb", "The load balancer looks for the server with the fewest open requests, because prompts vary a lot in length."],
+      ["lb", "sch", "The scheduler adds the request to the batch that is already running. Nobody waits for the batch to finish."],
+      ["sch", "kv", "It reserves small pages of GPU memory, only for the tokens that really exist."],
+      ["sch", "eng", "The engine runs the whole batch once. Each request gets one more token."],
+      ["eng", "kv", "The new token's keys and values are stored, so the model never reads the prompt again from the start."],
+      ["eng", "safe", "Every 50 tokens, a small classifier checks the text."],
+      ["safe", "client", "Safe text streams to the user while the next tokens are being made."],
+      ["eng", "met", "On the side, the server reports how it is doing.", { "later": true }],
+      ["met", "log", "And one row lands in the request log."]
+    ] },
+    { "name": "Get an embedding", "share": 15, "steps": [
+      ["client", "gw", "A text arrives that only needs a vector."],
+      ["gw", "lb", "Same door, same limits."],
+      ["lb", "emb", "It goes to a separate server. One pass through the model and it is done."],
+      ["emb", "lb", "The vector goes back. The generation GPUs never noticed."]
+    ] }
+  ],
+  "breaks": {
+    "sch": "With static batching, finished requests leave their GPU slot empty. Continuous batching fills it at once, for 2–3× more throughput.",
+    "kv": "Reserving memory for the longest possible answer wastes 60–80% of it. Pages give each request only what it uses.",
+    "emb": "Mixed on the same GPUs, embedding and generation would fight over the same resources.",
+    "safe": "Checking each token before sending it could make every answer 2× slower. Windows of 50 tokens avoid that."
+  }
+}

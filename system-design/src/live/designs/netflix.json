@@ -1,0 +1,47 @@
+{
+  "one": "Netflix puts its own servers inside internet providers and fills them at night, so 95% of the video starts one hop from your home.",
+  "load": { "n": 4170000, "unit": "streams at once" },
+  "numbers": [["4.17M", "streams at the same time"], ["95%", "of traffic served from inside the provider"], ["17,000", "Netflix boxes around the world"], ["1,200", "encoded versions of every title"]],
+  "nodes": {
+    "tv": { "t": "TV or phone", "sub": "presses Play", "k": "people", "at": [0, 1], "what": "Asks for a title, gets a key for it and streams it in small pieces." },
+    "reco": { "t": "Recommendations", "sub": "what to show you", "k": "brain", "at": [0, 0], "cap": 6, "what": "Narrows 36,000 titles to about 500, then ranks them for you. Most of what people watch is found here." },
+    "play": { "t": "Playback service", "sub": "picks the best box", "k": "app", "at": [1, 0], "what": "Checks the title, picks a healthy Netflix box near you and signs the link. It never touches the video." },
+    "redis": { "t": "Redis", "sub": "open streams, box health", "k": "cache", "at": [2, 0], "what": "Knows how many streams each account has open and how busy every box is." },
+    "lic": { "t": "License server", "sub": "keys for one device", "k": "app", "at": [1, 2], "what": "Hands out the key that unlocks the video. Each key works on one device only.", "spare": "License servers in another region take over." },
+    "oca": { "t": "Netflix box", "sub": "inside your provider", "k": "edge", "at": [2, 1], "cap": 80, "what": "A server full of video, called an Open Connect Appliance. It holds what viewers here will likely watch next." },
+    "cdn": { "t": "Third-party CDN", "sub": "where no box exists yet", "k": "outside", "at": [3, 2], "what": "Delivers the video in new countries, or when no healthy box is near. It works at once but costs far more." },
+    "s3": { "t": "S3 storage", "sub": "every version, 432 PB", "k": "files", "at": [3, 1], "what": "The main copy of every version of every title. The boxes are filled from here." },
+    "enc": { "t": "Encoding farm", "sub": "24 to 72 hours a title", "k": "worker", "at": [3, 0], "cap": 6, "what": "Tries many versions of a title and keeps the smallest ones that still look perfect." },
+    "studio": { "t": "Studio", "sub": "delivers a master file", "k": "people", "at": [4, 1], "what": "Delivers one master file in very high quality." }
+  },
+  "links": [["tv", "reco"], ["tv", "play"], ["play", "redis"], ["tv", "lic"], ["tv", "oca"], ["tv", "cdn"], ["oca", "s3"], ["studio", "s3"], ["s3", "enc"]],
+  "flows": [
+    { "name": "Play a title", "share": 90, "steps": [
+      ["tv", "play", "Someone presses Play. The playback service checks that the title is allowed in their country."],
+      ["play", "redis", "It counts the open streams of this account and looks up which nearby boxes are healthy."],
+      ["play", "tv", "It sends back a signed link that points to the best box."],
+      ["tv", "lic", "The video is encrypted, so the device asks for a key that works on this device only."],
+      ["tv", "oca", "Now the video streams from a Netflix box inside the viewer's own internet provider. 95% of all traffic is served here.", { "stop": 0.95 }],
+      ["tv", "cdn", "Where Netflix has no box yet, a third-party CDN delivers the video instead."],
+      ["oca", "s3", "And a title that few people watch may not be on the box. The box fetches it from S3 and keeps a copy."]
+    ] },
+    { "name": "Find something to watch", "share": 9, "steps": [
+      ["tv", "reco", "The home page asks what this person might like. About 500 titles are scored and put in order.", { "skip": true }],
+      ["reco", "tv", "The best ones fill the page. 80% of what people watch is found this way, not by searching."],
+      ["tv", "play", "A click on a title starts the playback service."]
+    ] },
+    { "name": "Add a new title", "share": 1, "steps": [
+      ["studio", "s3", "The studio delivers one master file, far too heavy to stream."],
+      ["s3", "enc", "The farm encodes it again and again, and measures how good each version looks to a person.", { "later": true }],
+      ["enc", "s3", "About 1,200 versions go back to storage, encrypted, for every kind of screen and connection."],
+      ["s3", "oca", "Between 3 and 6 AM, the titles people will likely watch that day are copied to the boxes."]
+    ] }
+  ],
+  "breaks": {
+    "oca": "Paying other networks to carry the video costs more with every stream. A box inside the provider removes that cost for both sides.",
+    "lic": "Without a key nobody can start a new stream. People who are already watching keep going, because their device has its key.",
+    "reco": "If it is slow or down, the home page shows what is trending in the region instead of a personal list.",
+    "enc": "A cartoon looks perfect at 2 Mbps, a dark thriller needs 8. Choosing the bitrate per title makes files 20–40% smaller.",
+    "cdn": "In a new country the boxes take months to arrive. The CDN lets people watch from day one, at a much higher price."
+  }
+}

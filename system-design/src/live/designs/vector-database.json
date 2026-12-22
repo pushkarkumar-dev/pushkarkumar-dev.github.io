@@ -1,0 +1,52 @@
+{
+  "one": "Finds the closest matches by meaning among 1 billion vectors in under 10 ms. It follows a graph instead of comparing them all.",
+  "load": { "n": 10000, "unit": "searches a second" },
+  "numbers": [["1 billion", "vectors in one collection"], ["< 10ms", "to find the closest ones"], ["> 95%", "of the true top 10 are found"], ["20", "shards searched at the same time"]],
+  "nodes": {
+    "client": { "t": "Your app", "sub": "RAG or semantic search", "k": "people", "at": [0, 1], "what": "Turns text into a vector, a list of 768 numbers that stands for its meaning, and asks for similar ones." },
+    "router": { "t": "API router", "sub": "keys and limits", "k": "door", "at": [1, 1], "what": "Checks the API key and the rate limit, then sends searches one way and writes the other." },
+    "meta": { "t": "Metadata index", "sub": "which IDs match a filter", "k": "db", "at": [2, 0], "cap": 5, "what": "Knows which vectors belong to a category, a price range or a customer." },
+    "coord": { "t": "Query coordinator", "sub": "asks all, merges", "k": "app", "at": [2, 1], "cap": 12, "what": "Sends one search to every shard and joins their answers into a single list." },
+    "queue": { "t": "Write queue", "sub": "Kafka", "k": "queue", "at": [2, 2], "what": "Takes new vectors and deletes, and hands them to the right shard." },
+    "shards": { "t": "Shard cluster", "sub": "an HNSW graph per shard", "k": "db", "at": [3, 1], "what": "Each shard keeps a random part of the vectors as a graph in memory. Every vector points to its nearest neighbors.", "spare": "Every shard has 2 replicas. They elect a new leader within about 500 ms and carry on." },
+    "rep": { "t": "Shard replicas", "sub": "2 copies of each shard", "k": "db", "at": [4, 0], "what": "Follow their shard, answer searches too, and take over when it fails." },
+    "build": { "t": "Index builder", "sub": "works in the background", "k": "worker", "at": [4, 2], "what": "Builds a clean graph while the old one keeps answering. For 1 billion vectors on one node that takes over 8 hours." }
+  },
+  "links": [["client", "router"], ["router", "coord"], ["coord", "meta"], ["coord", "shards"], ["router", "queue"], ["queue", "shards"], ["shards", "rep"], ["shards", "build"]],
+  "flows": [
+    { "name": "Find similar items", "share": 55, "steps": [
+      ["client", "router", "An app sends the vector of a question and wants the 10 most similar texts."],
+      ["router", "coord", "The key is fine, so the search goes to the coordinator."],
+      ["coord", "shards", "It asks all 20 shards at once, because the best match could be in any of them."],
+      ["shards", "coord", "Each shard walks its graph, always to a closer neighbor, and has its best matches in about 2 ms."],
+      ["coord", "client", "The lists are merged and the 10 best go back."]
+    ] },
+    { "name": "Search with a filter", "share": 25, "steps": [
+      ["client", "router", "Same question, but only for items in the category 'sports'."],
+      ["router", "coord", "The coordinator sees the filter."],
+      ["coord", "meta", "First it gets the IDs of all sports items. Filtering comes before the search, not after."],
+      ["coord", "shards", "The shards walk the same graph, but only return items from that list."],
+      ["coord", "client", "The app gets 10 good sports items. A filter at the end would have thrown most results away."]
+    ] },
+    { "name": "Add a vector", "share": 18, "steps": [
+      ["client", "router", "An app stores a new vector."],
+      ["router", "queue", "It goes into Kafka, in the line of the shard it belongs to."],
+      ["queue", "shards", "The shard writes it to a log on disk, so a crash cannot lose it, and links it to its nearest neighbors."],
+      ["shards", "client", "Now the app hears that it is saved. Within 500 ms, searches can find it."],
+      ["shards", "rep", "The two replicas copy the change."]
+    ] },
+    { "name": "Delete a vector", "share": 2, "steps": [
+      ["client", "router", "An app deletes a vector."],
+      ["router", "queue", "The delete takes the same path as every other write."],
+      ["queue", "shards", "The shard only marks it as deleted. Cutting it out could break paths that others need."],
+      ["shards", "build", "When about 20% of the graph is dead, a new one is built from the vectors that are left."],
+      ["build", "shards", "The new graph replaces the old one in one move. Searches never stopped."]
+    ] }
+  ],
+  "breaks": {
+    "shards": "Comparing a question with all 1 billion vectors is far too slow. The graph skips almost all of them and still finds over 95% of the right ones.",
+    "meta": "Search first and filter later, and only 30–50% of the right answers are left when few vectors match the filter. So the filter goes first.",
+    "coord": "It is as slow as the slowest shard. With 20 shards, 18% of searches would hit a slow one, so it also asks a replica when a shard is late.",
+    "build": "Dead vectors are never returned, but searches still walk through them. Past about 20%, they waste too much time and memory."
+  }
+}

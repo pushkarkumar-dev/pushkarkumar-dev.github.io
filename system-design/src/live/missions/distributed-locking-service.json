@@ -1,0 +1,4 @@
+[
+  { "name": "Every job wants a lock", "story": "A huge batch of jobs starts at the same time. Eight times the normal traffic reaches the lock service, and most of it is renewals.", "traffic": 8, "goal": 99, "lesson": "The Raft leader fills up first, because every request goes through it. More leaders means more clusters, and each cluster looks after its own part of the lock names." },
+  { "name": "Nobody checks the time", "story": "The Expiry check stops while five times the normal traffic arrives. A few requests may fail, but services still need their locks.", "traffic": 5, "off": "exp", "goal": 95, "lesson": "Locks can still be taken, renewed and given back. But copies do not replace the Expiry check. Without it, a service that crashes keeps its lock for ever." }
+]

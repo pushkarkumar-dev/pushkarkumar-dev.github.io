@@ -1,0 +1,4 @@
+[
+  { "name": "Everyone picked midnight", "story": "Too many teams planned their jobs for midnight. Fifteen times the normal number of jobs are due at the same moment.", "traffic": 15, "goal": 99, "lesson": "Every job is claimed in Postgres before it is fired, so a crash cannot make it fire twice. That safety is extra work for the database, so Postgres needed the most copies." },
+  { "name": "The workers are gone", "story": "The Worker pool goes down while ten times the normal number of jobs are due. No trigger may get lost.", "traffic": 10, "off": "work", "goal": 99, "lesson": "Starting a job and running it are two separate things. The triggers wait in Kafka until the Worker pool is back. Only the boxes that start jobs needed copies." }
+]

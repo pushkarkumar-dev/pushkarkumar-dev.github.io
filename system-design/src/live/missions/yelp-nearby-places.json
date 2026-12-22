@@ -1,0 +1,4 @@
+[
+  { "name": "Dinner time on a holiday", "story": "It is a holiday evening and everybody wants a table. Twelve times the normal traffic arrives, and most of it looks for places nearby.", "traffic": 12, "goal": 99, "lesson": "The Place index only finds which places are close. Names, addresses and ratings come from Postgres, and so does every place you open. So Postgres needed more copies than the API servers." },
+  { "name": "The map index is down", "story": "The Place index crashes during a busy lunch hour, with eight times the normal traffic. Hungry people still need their list.", "traffic": 8, "off": "es", "goal": 99, "lesson": "Without the Place index, a search falls back to Postgres. That is slower, but it works, because Postgres holds the truth about every place. So it was the box that needed copies." }
+]

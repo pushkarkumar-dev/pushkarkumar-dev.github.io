@@ -1,0 +1,44 @@
+{
+  "one": "Only the server decides what happens. Your screen guesses ahead, so the game feels instant although the truth comes a bit later.",
+  "load": { "n": 15000000, "unit": "input packets a second" },
+  "numbers": [["500K", "players at once"], ["64 Hz", "how often the server moves the game on"], ["15.6ms", "to work out one step"], ["1 second", "of the past kept to check hits"]],
+  "nodes": {
+    "players": { "t": "Players", "sub": "10 in every match", "k": "people", "at": [0, 2], "what": "Send only what they press, never where they are or whom they hit. That is why cheating is hard." },
+    "mm": { "t": "Matchmaking", "sub": "fair teams", "k": "app", "at": [1, 1], "what": "Twice a second it looks for 10 players of similar skill and splits them into two even teams." },
+    "wait": { "t": "Waiting players", "sub": "Redis, sorted by skill", "k": "cache", "at": [1, 0], "what": "Everyone who wants to play, with skill rating and the time they joined." },
+    "fleet": { "t": "Fleet manager", "sub": "about 1,000 servers", "k": "clock", "at": [2, 1], "what": "Knows which game servers have room, starts new ones and watches for servers that fall behind." },
+    "gs": { "t": "Game server", "sub": "50 to 100 matches each", "k": "app", "at": [2, 2], "cap": 1.5, "what": "Runs the real game: movement, collisions, hits. Each step must be done in 15.6ms." },
+    "hist": { "t": "History buffer", "sub": "last 64 snapshots", "k": "cache", "at": [3, 1], "what": "The state of the match at every step of the last second, in the server's own memory." },
+    "kafka": { "t": "Kafka", "sub": "finished matches", "k": "queue", "at": [3, 2], "what": "Takes the result, so the game server is free for the next match." },
+    "stats": { "t": "Stats service", "sub": "works out new ratings", "k": "worker", "at": [4, 2], "what": "Turns results into kills, deaths, assists and a new skill rating." },
+    "pg": { "t": "PostgreSQL", "sub": "players and results", "k": "db", "at": [5, 2], "what": "Keeps ratings and match results for good. Results are written when a match ends." }
+  },
+  "links": [["players", "gs"], ["players", "mm"], ["mm", "wait"], ["mm", "fleet"], ["fleet", "gs"], ["gs", "hist"], ["gs", "kafka"], ["kafka", "stats"], ["stats", "pg"]],
+  "flows": [
+    { "name": "Play a match", "share": 98, "steps": [
+      ["players", "gs", "You press a key. Your own screen moves at once, and the key press goes to the server, which has the last word."],
+      ["gs", "hist", "64 times a second, the server moves the whole match one step forward and keeps a snapshot of it.", { "skip": true }],
+      ["hist", "gs", "You shoot. The server goes back to the snapshot you saw at that moment and checks the hit there."],
+      ["gs", "players", "20 times a second, all players get the true state. If your screen guessed wrong, it is corrected."]
+    ] },
+    { "name": "Find a match", "share": 1, "steps": [
+      ["players", "mm", "You want to play."],
+      ["mm", "wait", "You join the list. First it looks for players within 100 points of you, and every 15 seconds it looks wider."],
+      ["mm", "fleet", "10 players fit together. Matchmaking asks for a server."],
+      ["fleet", "gs", "A game server with room gets the match ready."],
+      ["mm", "players", "Everyone receives the address and connects."]
+    ] },
+    { "name": "Save the result", "share": 1, "steps": [
+      ["players", "gs", "The last round ends."],
+      ["gs", "kafka", "The server sends the result to Kafka and moves on.", { "later": true }],
+      ["kafka", "stats", "The stats service works out everyone's new rating."],
+      ["stats", "pg", "Result and ratings are saved."]
+    ] }
+  ],
+  "breaks": {
+    "gs": "It is limited by processor time. If one step takes longer than 15.6ms, the game falls behind and everybody feels it.",
+    "hist": "Your shot arrives a moment late, and the target has moved on. Without old snapshots, players with slow connections would always miss.",
+    "wait": "Someone with a very high rating would wait forever for an equal. So the range grows by 50 points every 15 seconds.",
+    "kafka": "Saving results is not part of the game. A slow database must never slow down a running match."
+  }
+}

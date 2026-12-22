@@ -1,0 +1,50 @@
+{
+  "one": "A goal comes in once and goes out to millions. Redis calls it out once per game channel, and each server tells its own fans.",
+  "load": { "n": 8300000, "unit": "score messages a second" },
+  "numbers": [["50M", "fans connected at the peak"], ["83", "events a second come in"], ["8,300,000", "messages a second go out"], ["500ms", "from the event to the fan, at most"]],
+  "nodes": {
+    "feed": { "t": "Data provider", "sub": "Sportradar or Opta", "k": "outside", "at": [0, 1], "cap": 14, "what": "People at the stadium report every goal, card and substitution.", "spare": "A second provider sends the same games. When the first falls silent for 90 seconds, the second one counts." },
+    "ing": { "t": "Ingest service", "sub": "cleans and checks", "k": "app", "at": [1, 1], "cap": 12, "what": "Turns every provider's format into one and throws away events that arrive twice." },
+    "state": { "t": "Redis game state", "sub": "score and event list", "k": "cache", "at": [2, 0], "cap": 14, "what": "The current score of each game and the list of its events. No database is needed while a game runs." },
+    "kafka": { "t": "Kafka", "sub": "events, game by game", "k": "queue", "at": [2, 1], "what": "Keeps events safe and in order. A worker that restarts goes on where it stopped." },
+    "fan": { "t": "Fan-out workers", "sub": "pass each event on", "k": "worker", "at": [3, 1], "cap": 12, "what": "Take each event from Kafka and call it out once on the channel of that game." },
+    "pub": { "t": "Redis Pub/Sub", "sub": "one channel per game", "k": "cache", "at": [4, 1], "cap": 14, "what": "Like a radio station for each game. It is fast and remembers nothing." },
+    "conn": { "t": "Connection servers", "sub": "100K fans on each", "k": "app", "at": [5, 1], "cap": 3, "what": "Hold the open lines to the fans. They know who watches which game, and nothing else." },
+    "fans": { "t": "Fans", "sub": "phones and browsers", "k": "people", "at": [6, 1], "what": "Watch the score live, or look at it once in a while." },
+    "rest": { "t": "REST API", "sub": "the score right now", "k": "app", "at": [5, 0], "cap": 9, "what": "Answers the first look at a game, straight from Redis." },
+    "push": { "t": "Push messages", "sub": "FCM and APNs", "k": "worker", "at": [3, 2], "cap": 12, "what": "Reaches phones that do not have the app open." }
+  },
+  "links": [["feed", "ing"], ["ing", "state"], ["ing", "kafka"], ["kafka", "fan"], ["fan", "pub"], ["conn", "pub"], ["fans", "conn"], ["conn", "state", { "bend": 0.3 }], ["fans", "rest"], ["rest", "state"], ["kafka", "push"]],
+  "flows": [
+    { "name": "A goal is scored", "share": 70, "steps": [
+      ["feed", "ing", "Goal! The data provider reports it."],
+      ["ing", "state", "Is this event new? Providers like to send things twice, so Redis remembers each one for a day."],
+      ["ing", "state", "It is new. The score and the list of events change together, in one step."],
+      ["ing", "kafka", "The event goes into Kafka. Events of one game stay in order."],
+      ["kafka", "fan", "A worker picks it up."],
+      ["fan", "pub", "It calls the goal out once, on the channel of this game."],
+      ["pub", "conn", "Every server with a fan of this game is tuned in."],
+      ["conn", "fans", "Each server writes to its own fans. One event reaches 100,000 people for an average game."],
+      ["kafka", "push", "The same event also goes to a second group of readers."],
+      ["push", "fans", "They send a message to phones without an open connection."]
+    ] },
+    { "name": "Open a game", "share": 20, "steps": [
+      ["fans", "rest", "A fan opens the app in the middle of a match."],
+      ["rest", "state", "The API reads the score from Redis. No database is involved."],
+      ["rest", "fans", "The fan sees the score, and live updates take over."]
+    ] },
+    { "name": "Follow a game live", "share": 10, "steps": [
+      ["fans", "conn", "The app opens a line to any of the servers. After a lost connection, it also names the last event it saw."],
+      ["conn", "state", "The list of events is in Redis, so any server can look up what the fan has missed."],
+      ["conn", "pub", "The server tunes in to the channel of this game, unless it already did for another fan."],
+      ["conn", "fans", "The missed goals arrive in the right order. From then on, everything comes live."]
+    ] }
+  ],
+  "breaks": {
+    "state": "If a server kept the score only in its own memory, a restart would leave 100K fans without a score. In Redis, every server can find it.",
+    "conn": "This is where one event becomes many. In a World Cup final, each of 500 servers writes one goal to 16K fans, in under 100ms.",
+    "pub": "One channel per fan would mean 50M channels. One per game means 500, no matter how many people watch.",
+    "kafka": "Pub/Sub forgets a message nobody hears. Kafka keeps it, so a crashed worker carries on without losing a goal.",
+    "feed": "If the feed stops, fans read that updates may be delayed. An old score is better than a wrong one."
+  }
+}

@@ -1,0 +1,4 @@
+[
+  { "name": "The biggest sale of the year", "story": "Shops everywhere start their sales. Five times the normal number of payments arrive, and each one needs an answer within 50 ms.", "traffic": 5, "goal": 99, "lesson": "Almost every payment gets a score from the ML scorer, and that is the heavy step. Reading the Velocity counters is quick, because they are kept in Redis." },
+  { "name": "Kafka goes silent", "story": "Kafka goes down in the middle of a rush, with eight times the normal number of payments. Buyers still wait for their answer.", "traffic": 8, "off": "kafka", "goal": 99, "lesson": "Kafka only feeds the slow work, such as the search for fraud rings, so payments go on without it. The Rule engine, the ML scorer and the Decision work while the buyer waits." }
+]

@@ -1,0 +1,46 @@
+{
+  "one": "One machine knows where everything is, and many machines hold the data. Every block has three copies on two racks.",
+  "load": { "n": 33333, "unit": "NameNode calls a second" },
+  "numbers": [["128 MB", "in one block"], ["3×", "copies of every block"], ["200 GB", "of memory to know 1 billion files"], ["30 seconds", "at most until the standby takes over"]],
+  "nodes": {
+    "client": { "t": "HDFS client", "sub": "a Spark job", "k": "people", "at": [0, 2], "what": "Reads and writes huge files from start to end. It never changes bytes in the middle." },
+    "nn": { "t": "Active NameNode", "sub": "the map of all files", "k": "clock", "at": [1, 1], "cap": 3.5, "spare": "The standby NameNode takes over in under 30 seconds. It has followed the same log all along.", "what": "Knows every file and where its blocks are, all in memory. File data never passes through it." },
+    "jn": { "t": "JournalNodes", "sub": "3 copies of the log", "k": "db", "at": [2, 1], "cap": 6, "what": "Keep the edit log: every change to the file tree. A change counts when 2 of the 3 have it." },
+    "sb": { "t": "Standby NameNode", "sub": "a warm copy", "k": "clock", "at": [3, 1], "what": "Reads the log all the time and hears from every DataNode, so it can take over quickly." },
+    "zk": { "t": "ZooKeeper", "sub": "who is active?", "k": "clock", "at": [2, 0], "what": "Holds one lock. Whoever has it is the active NameNode." },
+    "dn1": { "t": "DataNode 1", "sub": "rack A, first copy", "k": "files", "at": [2, 2], "spare": "The same blocks are on two other DataNodes, so the work moves there.", "what": "Stores blocks on its own disks and checks them with checksums when they are read." },
+    "dn2": { "t": "DataNode 2", "sub": "rack B, second copy", "k": "files", "at": [3, 2], "spare": "The same blocks are on two other DataNodes, so the work moves there.", "what": "Stands in another rack. If all of rack A loses power, the data is still here." },
+    "dn3": { "t": "DataNode 3", "sub": "rack B, third copy", "k": "files", "at": [4, 2], "spare": "The same blocks are on two other DataNodes, so the work moves there.", "what": "Same rack as the second copy, so the third copy does not cross racks again." }
+  },
+  "links": [["client", "nn"], ["client", "dn1"], ["dn1", "dn2"], ["dn2", "dn3"], ["dn1", "nn"], ["nn", "zk"], ["nn", "jn"], ["jn", "sb"], ["sb", "zk"]],
+  "flows": [
+    { "name": "Read a file", "share": 60, "steps": [
+      ["client", "nn", "A Spark job wants a big file. It asks the NameNode where the blocks are."],
+      ["nn", "client", "The answer comes from memory: a list of blocks, and three machines for each."],
+      ["client", "dn1", "The job reads straight from the nearest DataNode, 128 MB in one go. The NameNode has no more work."],
+      ["dn1", "client", "Large blocks read in order keep the disk fast, about 1 GB a second per machine."]
+    ] },
+    { "name": "Write a file", "share": 25, "steps": [
+      ["client", "nn", "The job asks for a new block. The NameNode picks three DataNodes in two racks."],
+      ["nn", "jn", "The change goes into the edit log first. 2 of 3 JournalNodes must have it."],
+      ["client", "dn1", "The client sends the data once, to the first DataNode only."],
+      ["dn1", "dn2", "That one passes it on while it is still writing. This is the only trip to another rack."],
+      ["dn2", "dn3", "The second passes it to a neighbor in its own rack."],
+      ["dn1", "client", "The 'done' travels back up the chain. Now three copies exist."]
+    ] },
+    { "name": "Stay ready for a crash", "share": 15, "steps": [
+      ["dn1", "nn", "Every 3 seconds each DataNode says: I am alive."],
+      ["nn", "zk", "The active NameNode holds a lock in ZooKeeper as long as it is healthy.", { "later": true }],
+      ["nn", "jn", "It writes every change to the shared log.", { "later": true }],
+      ["jn", "sb", "The standby reads that log about once a second, so it is only a few seconds behind."],
+      ["sb", "zk", "When the lock is free, the standby takes it and becomes the active one."]
+    ] }
+  ],
+  "breaks": {
+    "nn": "Each file costs about 200 bytes of its memory, big or small. Millions of tiny files fill it long before the disks are full.",
+    "sb": "Do not mix it up with the old Secondary NameNode. That one only tidies the log and cannot take over.",
+    "jn": "A client hears 'ok' only after 2 of 3 have the change. That is why a crash of the NameNode loses no write.",
+    "dn1": "After 10 minutes without a heartbeat it counts as dead, and the NameNode has its blocks copied to healthy nodes.",
+    "zk": "Before the standby starts, the old active one is shut off, so two never write to the log at the same time."
+  }
+}

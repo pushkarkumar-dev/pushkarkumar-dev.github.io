@@ -1,0 +1,4 @@
+[
+  { "name": "One app becomes a hit", "story": "An app that uses this API becomes popular overnight. Ten times the normal traffic arrives, and nearly all of it is allowed.", "traffic": 10, "goal": 99, "lesson": "The Rate limiter needed no copy. One check is one small script on two counters in the Redis cluster. The API gateway and the Backend APIs carry the heavy load." },
+  { "name": "The counters are gone", "story": "The Redis cluster crashes, so nobody can count requests, and fifteen times the normal traffic arrives. Keep the API answering.", "traffic": 15, "off": "redis", "goal": 99, "lesson": "Without Redis, requests pass without a check. That is on purpose: refusing everyone would be a full outage. But now the Backend APIs must carry all that comes." }
+]

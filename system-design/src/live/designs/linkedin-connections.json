@@ -1,0 +1,45 @@
+{
+  "one": "Finding friends of friends live is far too slow, so a nightly job prepares 1,000 suggestions per member and stores them.",
+  "load": { "n": 50000, "unit": "new connections a second" },
+  "numbers": [["900 million", "members"], ["450 billion", "connections between them"], ["250,000", "lookups to find one member's suggestions"], ["1,000", "suggestions kept ready per member"]],
+  "nodes": {
+    "user": { "t": "LinkedIn member", "sub": "looks and connects", "k": "people", "at": [0, 1], "what": "Opens 'People You May Know', and accepts invitations." },
+    "api": { "t": "API gateway", "sub": "does no graph search", "k": "door", "at": [1, 1], "what": "Reads ready answers and writes new connections. The heavy search is done elsewhere." },
+    "kafka": { "t": "Kafka", "sub": "new connections", "k": "queue", "at": [2, 0], "what": "Passes on who connected with whom, so that accepting an invitation stays quick." },
+    "upd": { "t": "Updater", "sub": "small fixes all day", "k": "worker", "at": [3, 0], "what": "Repairs the suggestions of the two people who connected, without running the whole nightly job again." },
+    "adj": { "t": "Connection lists", "sub": "Redis, who you know", "k": "cache", "at": [2, 1], "cap": 5, "what": "The direct connections of each member, in memory. Also answers 'is this a 1st-degree connection?'." },
+    "pymk": { "t": "Suggestions", "sub": "Redis, best 1,000 each", "k": "cache", "at": [3, 1], "what": "The ranked suggestions of every member, with the names of shared connections." },
+    "store": { "t": "Edge store", "sub": "Espresso, on MySQL", "k": "db", "at": [2, 2], "what": "The full network. Each member has one record with all connections, so a lookup reads one row." },
+    "spark": { "t": "Spark cluster", "sub": "runs every night", "k": "worker", "at": [3, 2], "cap": 12, "what": "Goes through the whole network once a night and counts who shares connections with whom." }
+  },
+  "links": [["user", "api"], ["api", "pymk", { "bend": 0.57 }], ["api", "adj"], ["api", "store"], ["api", "kafka"], ["kafka", "upd"], ["upd", "adj"], ["upd", "pymk"], ["spark", "store"], ["spark", "pymk"]],
+  "flows": [
+    { "name": "See who you may know", "share": 95, "steps": [
+      ["user", "api", "You open the page 'People You May Know'."],
+      ["api", "pymk", "Your suggestions have been ready since last night. One read, no searching.", { "stop": 0.95 }],
+      ["api", "adj", "New here and no list yet? With few connections, looking through their connections right now is still quick."],
+      ["api", "user", "You see each person with the connections you share. Names convince more than a number."]
+    ] },
+    { "name": "Accept an invitation", "share": 4, "steps": [
+      ["user", "api", "You accept an invitation."],
+      ["api", "store", "The new connection is saved for good."],
+      ["api", "adj", "Both of you are added to each other's connection list."],
+      ["api", "user", "You are connected."],
+      ["api", "kafka", "The news goes into Kafka. Nobody waits for the rest.", { "later": true }],
+      ["kafka", "upd", "The updater picks it up within seconds."],
+      ["upd", "adj", "It reads the connections of your new contact. You may know some of them too."],
+      ["upd", "pymk", "They join your suggestions, and yours join theirs. The weakest ones drop out."]
+    ] },
+    { "name": "Rebuild every night", "share": 1, "steps": [
+      ["spark", "store", "Every night, Spark reads the connections of all 900 million members.", { "later": true }],
+      ["store", "spark", "For each pair without a connection it counts the people they share. Blocked and hidden members are taken out."],
+      ["spark", "pymk", "More shared people means a higher place. School, company and city count too. The best 1,000 are saved.", { "later": true }]
+    ] }
+  ],
+  "breaks": {
+    "pymk": "Without ready lists, every visit would search 500 × 500 connections. That is 250,000 reads for one page, and no store survives that.",
+    "spark": "If a night fails, members still see the last good list. Suggestions that are a day old are fine.",
+    "upd": "It keeps the lists fresh within seconds of a new connection. Without it, new contacts would only count after the next night.",
+    "store": "A graph database works well while the network fits in memory. 450 billion connections do not, so each member's list is one simple record."
+  }
+}

@@ -1,0 +1,4 @@
+[
+  { "name": "The flash sale", "story": "A shop starts a flash sale. Its models ask for ten times the normal number of features, and no prediction can wait.", "traffic": 10, "goal": 99, "lesson": "Every prediction needs facts from the Online store, so it filled up first. With this much traffic, its Redis nodes need replicas that answer reads too." },
+  { "name": "A very busy holiday", "story": "A holiday brings 15 times the normal traffic. At the same time, engineers build training data for the next model.", "traffic": 15, "goal": 99, "lesson": "The Feature server has nothing to calculate, because every feature was computed earlier. So it filled up much later than the Online store. No live prediction reads from the Offline store." }
+]

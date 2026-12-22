@@ -1,0 +1,52 @@
+{
+  "one": "Likes and posts are grouped into stories and put into each friend's ready list, so opening the feed is one quick read.",
+  "load": { "n": 2600000, "unit": "feed reads a second" },
+  "numbers": [["2.6M", "feed reads a second"], ["1.16M", "new likes, comments and posts a second"], ["290M", "list updates a second without grouping"], ["10–100×", "fewer updates with grouped stories"]],
+  "nodes": {
+    "user": { "t": "Facebook app", "sub": "reads, likes, posts", "k": "people", "at": [0, 1], "what": "Opens the feed several times a day, and sends every like, comment and post." },
+    "feed": { "t": "Feed service", "sub": "puts your page together", "k": "app", "at": [1, 0], "what": "Hands out your ready list. If there is none, it collects, checks and ranks fresh stories." },
+    "priv": { "t": "Privacy filter", "sub": "may this viewer see it?", "k": "app", "at": [2, 0], "what": "Checks every story against the rules of its author, for this one viewer." },
+    "rank": { "t": "ML ranker", "sub": "500 stories in, 50 out", "k": "brain", "at": [3, 0], "what": "Guesses which stories matter to you. A light model thins them out, a heavy one scores the rest." },
+    "tao": { "t": "TAO", "sub": "who did what to what", "k": "db", "at": [1, 1], "what": "Facebook's own store on top of MySQL. A like is saved as an edge: a person, an action and a thing." },
+    "cache": { "t": "Redis feed cache", "sub": "one list per viewer", "k": "cache", "at": [2, 1], "what": "Keeps up to 200 ranked stories per person. Two people never share a list, even with the same friends." },
+    "fan": { "t": "Fan-out service", "sub": "copies to friends' lists", "k": "worker", "at": [3, 1], "what": "Puts a new story into the list of each friend, 5,000 at most. Big pages are left out on purpose." },
+    "write": { "t": "Edge service", "sub": "takes likes and posts", "k": "app", "at": [1, 2], "what": "Saves what you did and answers at once. Telling your friends happens afterwards." },
+    "kafka": { "t": "Kafka", "sub": "new likes and posts", "k": "queue", "at": [2, 2], "what": "Holds everything that happened until the aggregator gets to it." },
+    "agg": { "t": "Story aggregator", "sub": "60-second groups", "k": "worker", "at": [3, 2], "what": "Turns many likes on the same post into one story, such as '3 friends liked this'." }
+  },
+  "links": [["user", "feed"], ["user", "write"], ["feed", "cache"], ["feed", "tao"], ["feed", "priv"], ["priv", "rank"], ["write", "tao"], ["write", "kafka"], ["kafka", "agg"], ["agg", "fan"], ["fan", "cache"]],
+  "flows": [
+    { "name": "Open the feed", "share": 69, "steps": [
+      ["user", "feed", "You open the app and it asks for your feed."],
+      ["feed", "cache", "Almost always, your personal list is ready in Redis. That is the whole trick.", { "stop": 0.9 }],
+      ["feed", "tao", "No list, or older than 5 minutes? Then TAO gives the newest 500 things from your friends, pages and groups."],
+      ["feed", "priv", "Each one is checked: is this person allowed to see it?"],
+      ["priv", "rank", "The ranker scores what is left and keeps the best 50. Ads are added at the very end."],
+      ["feed", "cache", "The new list is kept for the next time you open the app.", { "later": true }],
+      ["feed", "user", "Your feed appears, in under 300 ms."]
+    ] },
+    { "name": "Like a friend's post", "share": 30, "steps": [
+      ["user", "write", "You tap like."],
+      ["write", "tao", "TAO saves it as an edge: you, liked, this post."],
+      ["write", "kafka", "A copy goes into Kafka for the work that comes next."],
+      ["write", "user", "Done for you. Your friends hear about it a little later."],
+      ["kafka", "agg", "The aggregator collects all likes on the same post for 60 seconds. 1,000 likes become one story."],
+      ["agg", "fan", "So there is one story to spread, not 1,000 likes."],
+      ["fan", "cache", "The story is put into the lists of your friends."]
+    ] },
+    { "name": "A big page posts", "share": 1, "steps": [
+      ["user", "write", "A page with 50 million followers posts something."],
+      ["write", "tao", "The post is saved in TAO, like any other."],
+      ["write", "kafka", "Kafka gets a copy too."],
+      ["kafka", "agg", "The aggregator makes a story of it."],
+      ["agg", "fan", "The fan-out service stops here. 50 million list updates for one post would be too much."],
+      ["tao", "feed", "Instead, the feed service reads the page's newest posts from TAO when it builds a follower's feed."]
+    ] }
+  ],
+  "breaks": {
+    "agg": "A post with 10,000 likes in a minute would cause 2.5M list updates, because each person has about 250 friends. Grouping makes it one story.",
+    "cache": "The list belongs to one viewer. A shared one would show Bob a post that Carol set to 'Friends except Bob'.",
+    "kafka": "When a post goes viral, the line grows and friends see the story a bit later. Liking and posting never get slower.",
+    "fan": "Friends are capped at 5,000, so one post has a limit. Pages have no such limit, which is why their posts are read later instead of copied."
+  }
+}

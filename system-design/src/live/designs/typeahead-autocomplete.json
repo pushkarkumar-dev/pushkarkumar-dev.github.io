@@ -1,0 +1,39 @@
+{
+  "one": "Nothing is searched while you type. For every beginning of a word, the 10 best suggestions already sit in memory.",
+  "load": { "n": 50000000, "unit": "lookups a second" },
+  "numbers": [["50M", "lookups a second"], ["50ms", "at most for every answer"], ["100M", "word beginnings prepared"], ["20 GB", "of memory for all lists"]],
+  "nodes": {
+    "user": { "t": "Search box", "sub": "someone types", "k": "people", "at": [0, 1], "what": "Waits until you pause for 150ms before it asks, and drops answers that come too late." },
+    "api": { "t": "Suggest API", "sub": "one lookup, one merge", "k": "app", "at": [1, 1], "what": "Reads the ready list, adds your own searches and removes banned words. It keeps the hottest lists for 30 seconds." },
+    "mine": { "t": "Recent searches", "sub": "your last 10", "k": "cache", "at": [1, 0], "what": "A short list in Redis for every signed-in user, kept for 30 days." },
+    "redis": { "t": "Ready lists", "sub": "Redis, top 10 each", "k": "cache", "at": [2, 1], "what": "One small list for every beginning up to 10 letters. Longer text uses the list of its first 10 letters." },
+    "kafka": { "t": "Kafka", "sub": "finished searches", "k": "queue", "at": [2, 2], "what": "Collects the searches people really sent, not the half-typed ones." },
+    "count": { "t": "Hourly count", "sub": "Spark job", "k": "worker", "at": [3, 2], "what": "Counts how often each search was made in the last 7 days. Newer days count more." },
+    "freq": { "t": "Search counts", "sub": "Postgres or BigQuery", "k": "db", "at": [4, 2], "what": "Every search with its count, separate for each language." },
+    "trie": { "t": "Trie builder", "sub": "a tree of letters", "k": "worker", "at": [4, 1], "what": "Sorts all searches into a tree, letter by letter, and notes the 10 most common below each branch." }
+  },
+  "links": [["user", "api"], ["api", "redis"], ["api", "mine"], ["api", "kafka"], ["kafka", "count"], ["count", "freq"], ["freq", "trie"], ["trie", "redis"]],
+  "flows": [
+    { "name": "Type a few letters", "share": 90, "steps": [
+      ["user", "api", "You type 'piz' and pause for a moment. Only now does the search box ask, not at every key."],
+      ["api", "redis", "The list for 'piz' is ready in Redis. It is one read, no search."],
+      ["api", "mine", "Up to 3 of your own recent searches that start with 'piz' go on top.", { "skip": true }],
+      ["api", "user", "10 suggestions appear in under 50ms."]
+    ] },
+    { "name": "Learn from a search", "share": 10, "steps": [
+      ["user", "api", "You press Enter. Things like email addresses are taken out before anything is saved."],
+      ["api", "mine", "The search joins your own last 10.", { "later": true, "skip": true }],
+      ["api", "kafka", "It also goes into Kafka, and nobody waits for that.", { "later": true }],
+      ["kafka", "count", "Every hour a job counts all searches of the last 7 days."],
+      ["count", "freq", "The new totals are saved."],
+      ["freq", "trie", "They go into a tree of letters. Each branch keeps its 10 most common searches."],
+      ["trie", "redis", "All lists are replaced together, so nobody sees a mix of old and new."]
+    ] }
+  ],
+  "breaks": {
+    "redis": "Searching a database for 'pizza%' takes 100–300ms, far too slow. Reading a ready list from Redis takes 1–5ms.",
+    "trie": "The tree is never used while people type. In every server it would cost 1 GB of memory and be hard to update.",
+    "user": "Asking at every key would mean 14 calls for 'pizza delivery'. Waiting for a pause cuts the load by 5–10×.",
+    "kafka": "If the hourly jobs fail, people still get suggestions, only a bit older ones. Answering and learning never touch each other."
+  }
+}

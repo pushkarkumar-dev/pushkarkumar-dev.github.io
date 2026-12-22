@@ -1,0 +1,48 @@
+{
+  "one": "Each new tweet is copied into its followers' ready lists, so a timeline is one quick read. Celebrities are the exception.",
+  "load": { "n": 10400, "unit": "timeline reads a second" },
+  "numbers": [["10,400", "timeline reads a second"], ["5,787", "new tweets a second"], ["1.16M", "list writes a second, 200 per tweet"], ["800", "tweets kept in each list"]],
+  "nodes": {
+    "user": { "t": "Twitter app", "sub": "reads far more than posts", "k": "people", "at": [0, 1], "what": "Loads the timeline when it opens and at every pull to refresh." },
+    "tweets": { "t": "Tweet cache", "sub": "Redis, texts and likes", "k": "cache", "at": [1, 0], "what": "The content of each tweet. Tweets by celebrities are also listed here, by author." },
+    "svc": { "t": "Timeline service", "sub": "merges and sorts", "k": "app", "at": [1, 1], "what": "Puts a timeline together from ready lists, and takes in new tweets." },
+    "mysql": { "t": "MySQL tweets", "sub": "every tweet, for good", "k": "db", "at": [1, 2], "what": "The safe copy of all tweets, spread over many machines by tweet ID." },
+    "tl": { "t": "Timeline cache", "sub": "Redis, a list per user", "k": "cache", "at": [2, 0], "what": "Tweet IDs sorted by time, one list per user. After 72 hours without use, a list disappears." },
+    "kafka": { "t": "Kafka", "sub": "tweets to spread", "k": "queue", "at": [2, 1], "what": "Lets the author go on at once while the copying happens behind the scenes." },
+    "fan": { "t": "Fan-out workers", "sub": "one tweet, many lists", "k": "worker", "at": [3, 1], "what": "Copy the ID of a new tweet into the list of every follower, within 5 seconds." },
+    "graph": { "t": "Follower graph", "sub": "MySQL, who follows whom", "k": "db", "at": [2, 2], "what": "Split over 512 machines. Finding all followers of one author means asking every one of them." }
+  },
+  "links": [["user", "svc"], ["svc", "tweets"], ["svc", "tl"], ["svc", "graph"], ["svc", "mysql"], ["svc", "kafka"], ["kafka", "fan"], ["fan", "graph"], ["fan", "tl"]],
+  "flows": [
+    { "name": "Open the timeline", "share": 80, "steps": [
+      ["user", "svc", "You pull to refresh, and the app asks for your timeline."],
+      ["svc", "tweets", "You follow a few celebrities. Their newest tweets are fetched now, because they were never copied to you."],
+      ["svc", "tl", "All other tweets already wait in your own list. It is found 99% of the time.", { "stop": 0.99 }],
+      ["svc", "graph", "Away for more than 72 hours? Then the list is gone, and it is rebuilt from the accounts you follow."],
+      ["svc", "tl", "The rebuilt list is saved for next time.", { "later": true }],
+      ["svc", "user", "Both parts are merged by time and sent. Deleted tweets are skipped."]
+    ] },
+    { "name": "Post a tweet", "share": 19, "steps": [
+      ["user", "svc", "Someone posts a tweet."],
+      ["svc", "mysql", "It is saved in MySQL."],
+      ["svc", "user", "For the author, that is all. The tweet is out."],
+      ["svc", "kafka", "Kafka gets a note that there is a new tweet.", { "later": true }],
+      ["kafka", "fan", "A fan-out worker picks it up."],
+      ["fan", "graph", "It asks who follows this author. On average that is 200 people."],
+      ["fan", "tl", "It adds the tweet's ID to each of their lists and drops the oldest one beyond 800."]
+    ] },
+    { "name": "A celebrity tweets", "share": 1, "steps": [
+      ["user", "svc", "Someone with 100 M followers posts a tweet."],
+      ["svc", "mysql", "Saved, like every tweet."],
+      ["svc", "kafka", "Kafka gets the note.", { "later": true }],
+      ["kafka", "fan", "The worker sees more than 1 M followers and copies nothing. 100 M list writes would take 100 seconds."],
+      ["svc", "tweets", "The tweet is stored once, under the author's name. Followers pick it up there when they read.", { "later": true }]
+    ] }
+  ],
+  "breaks": {
+    "tl": "If all lists vanish at once, 120 M people rebuild theirs at the same time. The follower graph would go down within seconds.",
+    "fan": "On an election night the workers can fall hours behind. Nothing is lost, the tweets wait in Kafka, but timelines are old until they catch up.",
+    "tweets": "Celebrity tweets are read from here by everybody, so they are loaded ahead of time and kept for 24 h.",
+    "graph": "Building a timeline from the graph at every visit means one lookup for each account you follow. The ready lists exist to avoid that."
+  }
+}

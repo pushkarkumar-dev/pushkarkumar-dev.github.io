@@ -1,0 +1,4 @@
+[
+  { "name": "Wishes at midnight", "story": "It is a big holiday, and at midnight everybody sends good wishes to everybody. Twelve times the normal number of messages arrive.", "traffic": 12, "goal": 99, "lesson": "Only Chat server A needed copies, because every message enters there. It keeps no message itself. Kafka holds them safely, so you can add more servers at any time." },
+  { "name": "The other side goes silent", "story": "Chat server B crashes during a big match, so nothing reaches the other phones. Sixteen times the normal messages keep coming in.", "traffic": 16, "off": "csb", "goal": 99, "lesson": "People can still send, and no message is lost. Kafka keeps each one until a server is back to deliver it. So the copies went to Chat server A, which takes the messages in." }
+]

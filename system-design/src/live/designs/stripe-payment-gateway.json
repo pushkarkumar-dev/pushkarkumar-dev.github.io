@@ -1,0 +1,57 @@
+{
+  "one": "A shop asks for money, the bank says yes or no. Each payment has its own key, so a retry can never charge the card twice.",
+  "load": { "n": 2894, "unit": "API calls a second" },
+  "numbers": [["250M", "API calls a day"], ["$1T+", "in payments a year"], ["200ms", "for the bank to answer"], ["72 hours", "of retries to tell the shop"]],
+  "nodes": {
+    "page": { "t": "Checkout page", "sub": "with Stripe's card form", "k": "people", "at": [0, 1], "what": "The card form belongs to Stripe, even inside the shop's page. The shop never sees the card number." },
+    "api": { "t": "Charge API", "sub": "one payment, one charge", "k": "app", "at": [2, 1], "cap": 8, "what": "Leads a payment through all its steps. It only ever holds a token, never a card number." },
+    "vault": { "t": "Card vault", "sub": "on its own network", "k": "app", "at": [3, 0], "cap": 8, "what": "The only place that knows card numbers. Keeping it small keeps the strict card rules away from everything else." },
+    "hsm": { "t": "HSM", "sub": "encryption hardware", "k": "app", "at": [4, 0], "cap": 6, "what": "A sealed device that locks and unlocks card numbers. The keys never leave it." },
+    "bank": { "t": "Acquiring bank", "sub": "approves the payment", "k": "outside", "at": [4, 1], "cap": 10, "what": "Asks the card's bank. It is the slowest step, and Stripe cannot make it part of its own transaction." },
+    "radar": { "t": "Radar", "sub": "fraud score 0 to 100", "k": "brain", "at": [3, 1], "cap": 12, "what": "Scores the risk of a payment. A card that was abused at one shop is known at all the others." },
+    "redis": { "t": "Redis", "sub": "keys already seen", "k": "cache", "at": [1, 2], "what": "Remembers the answer for each payment key for a day, and locks a key while its payment is running." },
+    "pg": { "t": "PostgreSQL", "sub": "charges and ledger", "k": "db", "at": [2, 2], "cap": 7, "what": "The books. Lines are only added, never changed, and each payment writes two that add up to zero." },
+    "kafka": { "t": "Kafka", "sub": "what happened", "k": "queue", "at": [3, 2], "what": "Keeps every event until the shop has been told." },
+    "hook": { "t": "Webhook worker", "sub": "tries again and again", "k": "worker", "at": [4, 2], "cap": 4, "what": "Sends each event to the shop's server, signed so the shop knows it is real." },
+    "shop": { "t": "Shop's server", "sub": "ships the order", "k": "outside", "at": [5, 2], "what": "Belongs to the merchant. It may be slow or down, so it must never hold up a payment." }
+  },
+  "links": [["page", "vault"], ["page", "api"], ["vault", "hsm"], ["vault", "bank"], ["api", "vault"], ["api", "radar"], ["api", "redis"], ["api", "pg"], ["api", "kafka"], ["kafka", "hook"], ["hook", "shop"]],
+  "flows": [
+    { "name": "Charge a card", "share": 55, "steps": [
+      ["page", "api", "The payment request holds a token instead of the card, and a key made for this one payment."],
+      ["api", "redis", "Is this key new? Then it is locked for 30 seconds, so a second click has to wait.", { "skip": true }],
+      ["api", "pg", "The charge is saved as pending before any money moves."],
+      ["api", "radar", "Radar looks for signs of fraud in about 8 ms.", { "skip": true }],
+      ["api", "vault", "The API has only the token, so it asks the vault to use the real card."],
+      ["vault", "hsm", "The sealed device unlocks the card number."],
+      ["vault", "bank", "The bank answers in about 200 ms. The vault passes on the answer, never the card."],
+      ["api", "pg", "The charge is marked as paid, with two ledger lines: one minus, one plus. If one is missing, neither is saved."],
+      ["api", "redis", "The answer is stored under the payment's key for 24 hours.", { "skip": true }],
+      ["api", "page", "Paid. The page can say thank you."]
+    ] },
+    { "name": "Tell the shop", "share": 30, "steps": [
+      ["api", "kafka", "A charge went through. That goes into Kafka as an event.", { "later": true }],
+      ["kafka", "hook", "A webhook worker picks it up and signs it."],
+      ["hook", "shop", "It calls the shop's server and gives it 5 seconds to answer."],
+      ["shop", "hook", "No answer? It tries again after 1 minute, then 5, then 30, for up to 72 hours."]
+    ] },
+    { "name": "Type in the card", "share": 10, "steps": [
+      ["page", "vault", "The card number goes straight to the vault. It passes neither the shop nor the rest of Stripe."],
+      ["vault", "hsm", "It is encrypted at once, with a key that never leaves the device."],
+      ["vault", "page", "Back comes a token, a stand-in that says nothing about the card itself."]
+    ] },
+    { "name": "The same payment again", "share": 5, "steps": [
+      ["page", "api", "The connection broke and nobody knows if the payment worked. So the same request comes again, with the same key."],
+      ["api", "redis", "Redis knows this key and has the first answer ready.", { "skip": true }],
+      ["api", "pg", "If Redis has lost it, the database still refuses to save the same key twice."],
+      ["api", "page", "The first answer is sent once more. The money moved only once."]
+    ] }
+  ],
+  "breaks": {
+    "redis": "Without it, payments get slower but nobody is charged twice. The database allows each key only once and returns the first charge.",
+    "vault": "Whatever touches a card number falls under strict security rules. With one small vault, only that part has to follow them.",
+    "hsm": "Storing 500M cards is cheap. The limit is how many card numbers this device can lock and unlock each second.",
+    "radar": "If its model is down, payments go on without a score. A missed fraud can be undone later, a refused honest customer cannot.",
+    "pg": "One transaction writes both ledger lines or none, so the books always add up to zero. That is why this is an ACID database."
+  }
+}

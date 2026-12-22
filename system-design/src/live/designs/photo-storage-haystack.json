@@ -1,0 +1,57 @@
+{
+  "one": "Thousands of photos are packed into one big file, and memory knows where each one starts. One disk read finds any photo.",
+  "load": { "n": 10000000, "unit": "photo reads a second" },
+  "numbers": [["500 billion", "photos stored"], ["1 IOPS", "one disk read per photo, not three"], ["80 GB", "of index in memory on each store machine"], ["95%", "of views of new photos end at the CDN"]],
+  "nodes": {
+    "user": { "t": "App user", "sub": "views and uploads", "k": "people", "at": [0, 1], "what": "Looks at about 1,000 photos for each one that gets uploaded." },
+    "cdn": { "t": "CDN", "sub": "close to the user", "k": "edge", "at": [1, 1], "what": "The first stop for every photo view." },
+    "hot": { "t": "CDN cache", "sub": "new and viral photos", "k": "cache", "at": [1, 0], "cap": 30, "what": "20% of the photos get 80% of the views. Those are kept here." },
+    "store": { "t": "Haystack store", "sub": "1,000 machines", "k": "app", "at": [2, 1], "cap": 20, "what": "Finds a photo in memory and reads it from disk. Each machine owns a part of all photos." },
+    "idx": { "t": "Index in memory", "sub": "file, offset, size", "k": "cache", "at": [2, 0], "cap": 30, "what": "For every photo: which big file it is in, where it starts and how long it is. About 40 bytes per entry." },
+    "disk": { "t": "Haystack files", "sub": "100 GB each, append only", "k": "files", "at": [3, 1], "cap": 3.5, "spare": "Each volume has three copies in separate fault zones, and any of them can be read.", "what": "One file holds about 500,000 photos, one after the other. New ones are only added at the end." },
+    "arch": { "t": "Archive", "sub": "S3 Glacier Instant", "k": "files", "at": [4, 1], "what": "Photos older than 2 years. Much cheaper, and still in the same packed format." },
+    "night": { "t": "Nightly jobs", "sub": "clean up and move", "k": "worker", "at": [3, 0], "cap": 40, "what": "Rewrite files that have many deleted photos, and move old photos to cheaper storage." },
+    "up": { "t": "Upload service", "sub": "5 million photos a day", "k": "app", "at": [1, 2], "what": "Receives new photos and gives each one an ID." },
+    "var": { "t": "Variant generator", "sub": "4 sizes per photo", "k": "worker", "at": [2, 2], "cap": 6, "what": "Makes a thumbnail, a small and a medium picture, and keeps the original." },
+    "meta": { "t": "Photo metadata", "sub": "owner, time, camera", "k": "db", "at": [3, 2], "cap": 6, "what": "Facts about each photo: who uploaded it, when, and which volume holds it." }
+  },
+  "links": [["user", "cdn"], ["cdn", "hot"], ["cdn", "store"], ["store", "idx"], ["store", "disk"], ["store", "arch", { "bend": 0.5 }], ["user", "up"], ["up", "var"], ["var", "store"], ["store", "meta"], ["night", "disk"], ["night", "idx"], ["night", "arch"]],
+  "flows": [
+    { "name": "Look at a photo", "share": 97, "steps": [
+      ["user", "cdn", "Someone scrolls. The app asks the CDN for a photo."],
+      ["cdn", "hot", "New photos get most of the views. More than 95% of those views end here.", { "stop": 0.95 }],
+      ["cdn", "store", "The rest go to the Haystack store."],
+      ["store", "idx", "The store looks in memory. It knows the file and the exact byte where the photo starts."],
+      ["store", "disk", "One jump, one read. A normal file system reads the disk three times: folder, file record, photo."],
+      ["cdn", "hot", "The CDN keeps a copy for the next viewer.", { "later": true }],
+      ["cdn", "user", "The photo appears."]
+    ] },
+    { "name": "Upload a photo", "share": 0.1, "steps": [
+      ["user", "up", "Someone posts a photo."],
+      ["up", "var", "It is turned into 4 sizes, so a phone never loads the big original for a thumbnail."],
+      ["var", "store", "All 4 go to the store."],
+      ["store", "disk", "Each is added at the end of a big file. Nothing that is already there is touched."],
+      ["store", "idx", "The place of each one is noted in memory."],
+      ["store", "meta", "Owner and time go into a normal database."],
+      ["up", "user", "The app gets the photo ID and the links."]
+    ] },
+    { "name": "Look at an old photo", "share": 2.8, "steps": [
+      ["user", "cdn", "Someone opens a photo from years ago."],
+      ["cdn", "store", "The CDN does not have it. Nobody has looked at it for a long time."],
+      ["store", "arch", "It is in the archive now. The store reads only the bytes of this one photo, not the whole file."],
+      ["cdn", "user", "It takes a little longer, and that is fine for so few views."]
+    ] },
+    { "name": "Clean up at night", "share": 0.1, "steps": [
+      ["night", "disk", "A deleted photo only gets a mark. This job copies the photos that are left into a new file.", { "later": true }],
+      ["night", "idx", "Then memory switches to the new places in one move. Readers do not notice.", { "later": true }],
+      ["night", "arch", "Photos older than 2 years move to the archive.", { "later": true }]
+    ] }
+  ],
+  "breaks": {
+    "idx": "The whole index is 80 TB, too much for one machine. So 1,000 store machines keep 80 GB each.",
+    "hot": "A viral photo can get 50 million views in an hour. What the CDN does not catch must be read from disk.",
+    "disk": "The disk is the limit, not the index. That is why one read per photo instead of three matters so much.",
+    "night": "Cutting a photo out of the middle would leave holes and slow down reading. So deletes wait for this job.",
+    "store": "After a crash it loads the saved index in about 20 seconds and then checks only the newest photos."
+  }
+}

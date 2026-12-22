@@ -1,0 +1,46 @@
+{
+  "one": "The map is cut into small squares. A search looks only at your square and the 8 around it, never at all 100 million places.",
+  "load": { "n": 2000, "unit": "searches a second" },
+  "numbers": [["2,000", "searches a second at the peak"], ["100M", "places to search"], ["9", "squares of the map per search"], ["100ms", "at most for a search"]],
+  "nodes": {
+    "user": { "t": "App or browser", "sub": "looks for a place", "k": "people", "at": [0, 1], "what": "Sends its position and what it looks for, such as restaurants within 1 km." },
+    "api": { "t": "API servers", "sub": "put the answer together", "k": "app", "at": [1, 1], "cap": 8, "what": "Ask the cache, then the place index, then the database, and build one list." },
+    "redis": { "t": "Redis cache", "sub": "popular areas", "k": "cache", "at": [2, 0], "what": "Finished lists for busy spots like Times Square, kept for 5 minutes." },
+    "photos": { "t": "Photos", "sub": "S3, about 1 PB", "k": "files", "at": [1, 2], "what": "About 20 photos for each place. The database stores only where they are." },
+    "es": { "t": "Place index", "sub": "Elasticsearch", "k": "db", "at": [2, 1], "what": "Knows only position, type and rating of each place. That is enough to find and sort the closest ones." },
+    "pg": { "t": "Postgres", "sub": "places and reviews", "k": "db", "at": [2, 2], "what": "The truth about every place: name, address, hours, reviews. The index can be rebuilt from it at any time." },
+    "outbox": { "t": "Change log", "sub": "what changed in Postgres", "k": "queue", "at": [3, 2], "what": "Every change in Postgres is noted here, so none gets lost on the way to the index." },
+    "sync": { "t": "Index updater", "sub": "copies changes", "k": "worker", "at": [3, 1], "what": "Reads the change log and brings the place index up to date, a few seconds later." }
+  },
+  "links": [["user", "api"], ["api", "redis"], ["api", "es"], ["api", "pg"], ["api", "photos"], ["pg", "outbox"], ["outbox", "sync"], ["sync", "es"]],
+  "flows": [
+    { "name": "Find places nearby", "share": 80, "steps": [
+      ["user", "api", "You look for restaurants within 1 km."],
+      ["api", "redis", "Many people ask the same in busy areas. If someone just did, the list is ready.", { "skip": true }],
+      ["api", "es", "If not, the place index checks your square and the 8 around it, and returns the 20 best by distance and rating.", { "skip": true }],
+      ["api", "pg", "Names, addresses and opening hours of these 20 come from Postgres."],
+      ["api", "redis", "The finished list stays in the cache for 5 minutes.", { "later": true, "skip": true }],
+      ["api", "user", "You see the places, the best ones first."]
+    ] },
+    { "name": "Open one place", "share": 19, "steps": [
+      ["user", "api", "You tap a restaurant."],
+      ["api", "pg", "One row holds everything, also the average rating. Nobody has to add up the reviews now."],
+      ["api", "photos", "The photos come from S3.", { "skip": true }],
+      ["api", "user", "The page is there."]
+    ] },
+    { "name": "Write a review", "share": 1, "steps": [
+      ["user", "api", "You give the place 4 stars and write a few words."],
+      ["api", "pg", "The review is saved. In one update, 4 is added to the sum of stars and 1 to the number of reviews."],
+      ["api", "redis", "The ready lists for this area are deleted, because the order may have changed.", { "later": true, "skip": true }],
+      ["pg", "outbox", "The change is noted for the place index. You do not wait for it.", { "later": true }],
+      ["outbox", "sync", "The updater reads it a moment later."],
+      ["sync", "es", "Now searches know the new rating too.", { "skip": true }]
+    ] }
+  ],
+  "breaks": {
+    "es": "A normal table would have to measure the distance to all 100 million places. If the index is down, the search falls back to Postgres.",
+    "pg": "Adding up 50,000 reviews each time someone opens a popular place would be far too much. The average is kept ready instead.",
+    "redis": "Everyone near Times Square who wants a restaurant gets the same list. One search can answer them all for 5 minutes.",
+    "sync": "The index may be a few seconds behind. A place that moves shows up at the old address until the change arrives."
+  }
+}

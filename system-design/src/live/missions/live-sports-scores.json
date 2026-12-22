@@ -1,0 +1,4 @@
+[
+  { "name": "Goal in the last minute", "story": "A late goal decides the final, and everybody wants to see it. Twelve times the normal traffic reaches the score app.", "traffic": 12, "goal": 99, "lesson": "One goal comes in once but goes out to every fan, so the Connection servers needed the most copies. Adding them is easy: the score itself is in Redis, and they only hold open lines." },
+  { "name": "The last day of the season", "story": "All teams play at the same hour on the last day. Fifteen times the normal traffic, with goals and cards in every stadium.", "traffic": 15, "goal": 99, "lesson": "Now the way in was full too: the Ingest service and the Redis game state needed help. Redis Pub/Sub did not. It has one channel per game, no matter how many fans are watching." }
+]

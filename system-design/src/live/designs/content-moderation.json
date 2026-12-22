@@ -1,0 +1,55 @@
+{
+  "one": "Three checks, from fast to slow. Known-bad copies are blocked at upload, models score the rest, people judge the unclear cases.",
+  "load": { "n": 15277, "unit": "items to check a second" },
+  "numbers": [["100 million", "photos uploaded a day"], ["500 hours", "of video uploaded every minute"], ["< 5ms", "to block a known-bad upload"], ["625", "reviewers needed if 1% is flagged"]],
+  "nodes": {
+    "creator": { "t": "Creator", "sub": "uploads and appeals", "k": "people", "at": [0, 1], "what": "Uploads text, photos and videos, and can contest a removal." },
+    "scan": { "t": "Pre-upload scanner", "sub": "runs before saving", "k": "app", "at": [1, 1], "what": "The only check a creator waits for. It stops copies of content that is already known to be bad." },
+    "hashes": { "t": "Known-bad hashes", "sub": "Bloom filter in Redis", "k": "cache", "at": [1, 0], "what": "Fingerprints of banned images. A Bloom filter is a small, quick test for 'have we seen this before?'" },
+    "store": { "t": "Object store", "sub": "the uploaded files", "k": "files", "at": [2, 0], "what": "Keeps the content itself. A file with a known-bad fingerprint never gets this far." },
+    "kafka": { "t": "Kafka", "sub": "new content to check", "k": "queue", "at": [2, 1], "what": "Lines up new content for the models, so a long video never keeps the creator waiting." },
+    "ml": { "t": "AI classifier", "sub": "text, image, video models", "k": "brain", "at": [3, 1], "what": "A separate model for each kind of content. Each gives a score per problem: hate speech, nudity, violence, spam." },
+    "router": { "t": "Confidence routing", "sub": "remove, review or allow", "k": "app", "at": [4, 1], "what": "Compares the score with two limits. Over the high one it is removed, between the two a person decides." },
+    "rq": { "t": "Review queue", "sub": "most harmful first", "k": "queue", "at": [5, 1], "what": "A sorted line per type of problem. The worst cases jump ahead, whatever time they came in." },
+    "rev": { "t": "Review team", "sub": "200 items an hour each", "k": "worker", "at": [5, 2], "cap": 1.6, "what": "People who judge what the models are unsure about. The hardest content goes only to specially trained people." },
+    "log": { "t": "Action log", "sub": "kept for 7 years", "k": "db", "at": [3, 2], "what": "Every decision, who or what made it, and why. Nothing in it is ever changed." },
+    "appeal": { "t": "Appeals team", "sub": "never the first reviewer", "k": "worker", "at": [1, 2], "cap": 14, "what": "A separate group of senior reviewers who read the creator's reason before they see the content." }
+  },
+  "links": [["creator", "scan"], ["scan", "hashes"], ["scan", "store"], ["scan", "kafka"], ["kafka", "ml"], ["ml", "router"], ["router", "log"], ["router", "rq"], ["rq", "rev"], ["rev", "log"], ["creator", "appeal"], ["appeal", "log"]],
+  "flows": [
+    { "name": "Upload something new", "share": 97, "steps": [
+      ["creator", "scan", "A creator uploads a photo. Before anything is saved, a scanner looks at it."],
+      ["scan", "hashes", "Is it a copy of something banned? Its fingerprint is not on the list, so it may pass."],
+      ["scan", "store", "The photo is saved."],
+      ["scan", "creator", "The upload is done. The creator does not wait for the slower checks."],
+      ["scan", "kafka", "A message in Kafka says that there is something new to check.", { "later": true }],
+      ["kafka", "ml", "The model for this kind of content scores it. An image gets its answer in under 500 ms."],
+      ["ml", "router", "The scores are combined and compared with the limits for each kind of problem."],
+      ["router", "log", "A low score stays up, a very high one is removed with no person involved. Both are written down."]
+    ] },
+    { "name": "Upload a banned photo", "share": 1, "steps": [
+      ["creator", "scan", "Someone uploads a banned photo again, this time resized and compressed."],
+      ["scan", "hashes", "The fingerprint describes how the photo looks, not its exact bytes. It still matches."],
+      ["scan", "creator", "Blocked. The file was never saved, and no model had to look at it."]
+    ] },
+    { "name": "The model is not sure", "share": 1, "steps": [
+      ["kafka", "ml", "A post arrives that is hard to judge, such as violence in a news report."],
+      ["ml", "router", "The score lands in the middle: too high to ignore, too low to remove."],
+      ["router", "rq", "So a person decides. The item gets its place in line by how harmful it could be."],
+      ["rq", "rev", "A reviewer takes the next item when ready, and sees the score and the uploader's history."],
+      ["rev", "log", "They approve it, remove it, or ask a senior colleague."]
+    ] },
+    { "name": "Contest a removal", "share": 1, "steps": [
+      ["creator", "appeal", "A creator says a removal was wrong and explains why."],
+      ["appeal", "log", "Someone new looks at it. About 3% of appeals succeed, and those cases help retrain the models."],
+      ["appeal", "creator", "The creator hears the decision. If the removal was wrong, the content comes back."]
+    ] }
+  ],
+  "breaks": {
+    "hashes": "An ordinary hash changes completely when one pixel changes. A perceptual hash stays almost the same after resizing or compression.",
+    "router": "One limit for everything is a mistake. Child abuse material is removed from a score of 0.70, spam only from 0.90, because a miss does far more harm.",
+    "rev": "If 1% of the images are flagged, 1 million a day need a person. That is 625 full-time reviewers, so the models must settle the clear cases.",
+    "appeal": "People rarely overturn their own decision. That is why an appeal never goes back to the reviewer who made it.",
+    "scan": "It sits in front of every upload. If it is down, nobody can upload, so it must be up 99.99% of the time."
+  }
+}

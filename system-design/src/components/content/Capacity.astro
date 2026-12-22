@@ -3,53 +3,49 @@ export interface Props {
   title?: string;
 }
 const { title = 'Capacity estimation' } = Astro.props;
+
+// Each sum starts with a paragraph that is only a bold line: give every sum its own card
+const html = (await Astro.slots.render('default')) ?? '';
+const parts = html.trim().split(/(?=<p><strong>(?:(?!<\/?strong>|<\/p>)[\s\S])*<\/strong>:?<\/p>)/);
+const intro = parts[0].startsWith('<p><strong>') && parts.length > 1 ? '' : parts.shift();
+const sums = parts;
 ---
 
 <aside class="capacity" role="note">
-  <div class="capacity__header">
-    <svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true">
-      <rect x="1" y="7" width="2.5" height="5" rx="1" fill="currentColor"/>
-      <rect x="5.25" y="4" width="2.5" height="8" rx="1" fill="currentColor"/>
-      <rect x="9.5" y="1" width="2.5" height="11" rx="1" fill="currentColor"/>
-    </svg>
-    {title}
-  </div>
-  <div class="capacity__body">
-    <slot />
-  </div>
+  <p class="capacity__header">{title}</p>
+  {sums.length > 0 ? (
+    <Fragment>
+      <Fragment set:html={intro} />
+      <div class="capacity__sums">{sums.map((s) => <div class="capacity__sum" set:html={s} />)}</div>
+    </Fragment>
+  ) : <div class="capacity__body" set:html={intro} />}
 </aside>
 
 <style>
-  .capacity {
-    border-left: 4px solid var(--ink);
-    margin: 2rem 0;
-    padding: 2px 0 2px 20px;
+  .capacity { font-size: 1.0625rem; line-height: 1.55; }
+  .capacity > .capacity__header {
+    margin: 0 0 1.25rem;
+    font-size: 1.125rem;
+    color: var(--ink-2);
+    max-width: 46rem;
   }
-  .capacity__header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 0.9375rem;
-    font-weight: 800;
-    font-variation-settings: 'wdth' 112;
-    color: var(--ink);
-    margin-bottom: 8px;
+  .capacity__sums:not(:nth-child(2)) { margin-top: 1rem; }
+  .capacity__sums {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr));
+    gap: 1rem;
   }
-  .capacity__body {
-    font-size: 1rem;
-    line-height: 1.65;
-    color: var(--ink);
+  .capacity__sum {
+    min-width: 0;
+    background: var(--panel);
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    padding: 1rem 1.25rem 1.125rem;
   }
-  .capacity__body :global(p) { margin: 0 0 0.5rem; }
-  .capacity__body :global(p:last-child) { margin-bottom: 0; }
-  .capacity__body :global(.katex-display) {
-    margin: 0.875rem 0;
-    overflow-x: auto;
-  }
-  .capacity__body :global(ul), .capacity__body :global(ol) {
-    margin: 0.5rem 0;
-    padding-left: 1.25rem;
-  }
-  .capacity__body :global(li) { margin: 0.2rem 0; }
-  .capacity__body :global(strong) { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .capacity :global(p) { margin: 0.75rem 0 0; }
+  .capacity__sum > :global(p:first-child) { margin: 0; font-size: 1.125rem; line-height: 1.3; }
+  .capacity :global(strong) { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .capacity :global(.katex-display) { margin: 0.75rem 0 0; }
+  .capacity :global(ul), .capacity :global(ol) { margin: 0.75rem 0 0; }
+  @media (max-width: 900px) { .capacity__sum { padding: 0.875rem 1rem 1rem; } }
 </style>

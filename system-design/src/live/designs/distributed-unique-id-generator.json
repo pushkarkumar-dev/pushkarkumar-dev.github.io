@@ -1,0 +1,45 @@
+{
+  "one": "An ID is made of the time, a machine number and a counter. Machines never have to ask each other, and no ID comes twice.",
+  "load": { "n": 1000000, "unit": "IDs a second" },
+  "numbers": [["64-bit", "number, small enough for any database"], ["4096", "IDs per millisecond from one machine"], ["1024", "machines can work side by side"], ["~69 years", "until the time part is used up"]],
+  "nodes": {
+    "app": { "t": "App service", "sub": "needs an ID for a row", "k": "people", "at": [0, 1], "what": "Asks for one ID, or for hundreds in one call when it writes a lot." },
+    "gen": { "t": "ID generator", "sub": "machine number 7", "k": "clock", "at": [2, 1], "cap": 4, "spare": "The app asks another generator. Each one can make IDs without the others.", "what": "Puts time, machine number and counter into one number. It asks nobody else while it does that." },
+    "gen2": { "t": "Other generators", "sub": "each has its own number", "k": "clock", "at": [2, 2], "what": "Do the same with another machine number. Even in the same millisecond their IDs are different." },
+    "time": { "t": "Machine clock", "sub": "milliseconds since 2020", "k": "clock", "at": [3, 0], "cap": 30, "what": "Gives the first and largest part of the ID. That is why newer IDs are larger." },
+    "ntp": { "t": "Time server", "sub": "corrects the clocks", "k": "outside", "at": [4, 0], "cap": 30, "what": "Keeps clocks on time over the network (NTP). A correction can move a clock backward." },
+    "seq": { "t": "Counter", "sub": "0 to 4,095", "k": "cache", "at": [3, 1], "cap": 30, "what": "Counts IDs within one millisecond and starts again at 0 in the next one." },
+    "zk": { "t": "ZooKeeper", "sub": "hands out machine numbers", "k": "clock", "at": [3, 2], "what": "Makes sure two running generators never have the same number. It is asked only when one starts." },
+    "db": { "t": "Your database", "sub": "the ID is the key", "k": "db", "at": [1, 0], "cap": 12, "what": "Stores the rows. It likes keys that grow, because each new row goes to the end of the index." }
+  },
+  "links": [["app", "gen"], ["app", "gen2"], ["app", "db"], ["gen", "time"], ["gen", "seq"], ["gen", "zk"], ["gen2", "zk"], ["time", "ntp"]],
+  "flows": [
+    { "name": "Get an ID", "share": 98, "steps": [
+      ["app", "gen", "A service wants to save a new row and asks for an ID."],
+      ["gen", "time", "The generator reads the time in milliseconds. It becomes the front of the number."],
+      ["gen", "seq", "Another ID in the same millisecond? The counter goes up by one. It has room for 4096."],
+      ["gen", "app", "Time, machine number 7 and the counter make one 64-bit number. No other machine was asked."],
+      ["app", "db", "The row is saved with its new ID. It goes to the end of the index, which is the fast place.", { "later": true }]
+    ] },
+    { "name": "Survive a clock jump", "share": 1, "steps": [
+      ["app", "gen", "A service asks for an ID."],
+      ["gen", "time", "The clock shows an earlier time than the last ID has. A correction turned it back."],
+      ["time", "ntp", "Such corrections come from the time server, without any warning.", { "later": true }],
+      ["gen", "app", "A short jump? It waits. More than 5 ms? It refuses, because the same ID twice would be worse."],
+      ["app", "gen2", "The service asks another generator, whose clock is fine."],
+      ["gen2", "app", "It gets its ID there."]
+    ] },
+    { "name": "Start a generator", "share": 1, "steps": [
+      ["gen", "zk", "A new generator asks for the lowest free machine number.", { "later": true }],
+      ["zk", "gen", "It gets number 7 and keeps it as long as it is alive."],
+      ["gen", "seq", "From now on it works alone, with its own clock and its own counter.", { "later": true }],
+      ["gen", "zk", "If it dies, ZooKeeper notices after about 30 seconds, and the number is free again.", { "later": true }]
+    ] }
+  ],
+  "breaks": {
+    "zk": "Two generators with the same number can make up to 4096 duplicate IDs per millisecond. That is why the number is handed out in one place.",
+    "time": "If the clock goes back and nobody checks, the generator uses times it has used before. The result is duplicate IDs.",
+    "db": "Random IDs (UUID v4) land all over the index. Writing can become 2 to 5 times slower.",
+    "gen": "A counter in one database is a single point of failure, and a competitor can read from it how fast you grow."
+  }
+}

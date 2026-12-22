@@ -1,0 +1,48 @@
+{
+  "one": "A message is saved once, then copied to every member of the channel through the connection their app keeps open.",
+  "load": { "n": 57870, "unit": "messages a second" },
+  "numbers": [["5 billion", "messages a day"], ["100", "people in an average channel"], ["200ms", "at most until everyone online has it"], ["5,787,000", "pushes to screens a second"]],
+  "nodes": {
+    "push": { "t": "Push service", "sub": "Apple and Google", "k": "outside", "at": [0, 0], "what": "Reaches people whose app is closed, with a notification on the phone." },
+    "client": { "t": "Slack app", "sub": "one open connection", "k": "people", "at": [0, 1], "what": "Keeps one WebSocket open all day, a connection where both sides can speak at any time." },
+    "gw": { "t": "Gateway servers", "sub": "50K connections each", "k": "door", "at": [1, 0], "what": "Hold the open connections. If one goes away, its apps connect to another." },
+    "cass": { "t": "Cassandra", "sub": "all messages, by channel", "k": "db", "at": [1, 1], "what": "Keeps each channel together, newest message first. That is exactly how people read." },
+    "api": { "t": "Web API", "sub": "history and search", "k": "app", "at": [1, 2], "what": "Answers questions about the past. Live messages do not come through here." },
+    "kafka": { "t": "Kafka", "sub": "in order, per channel", "k": "queue", "at": [2, 0], "what": "Carries messages from the gateways to the fan-out service and back, and to the search index." },
+    "es": { "t": "Elasticsearch", "sub": "one index per workspace", "k": "db", "at": [2, 1], "what": "Finds old messages by word. Companies never share an index." },
+    "fan": { "t": "Fan-out service", "sub": "decides who gets a copy", "k": "worker", "at": [3, 1], "what": "Knows how a message reaches a channel: one copy per person when it is small, one shared copy when it is large." },
+    "redis": { "t": "Redis", "sub": "who is in which channel", "k": "cache", "at": [3, 2], "what": "Lists the members of every channel, the channels of every person, and which gateway they are on." }
+  },
+  "links": [["client", "gw"], ["client", "api"], ["gw", "push"], ["gw", "cass"], ["gw", "kafka"], ["kafka", "fan"], ["kafka", "es"], ["fan", "redis"], ["api", "cass"], ["api", "es"], ["api", "redis"]],
+  "flows": [
+    { "name": "Send a message", "share": 60, "steps": [
+      ["client", "gw", "You send a message. It travels up the connection that is already open."],
+      ["gw", "cass", "It is saved in Cassandra, so it cannot get lost."],
+      ["gw", "kafka", "And it goes into Kafka, which keeps the messages of a channel in order."],
+      ["kafka", "fan", "The fan-out service picks it up."],
+      ["fan", "redis", "It asks Redis who is in this channel."],
+      ["fan", "kafka", "In a channel of up to 1,000 people, it writes one copy for each member."],
+      ["kafka", "gw", "Every gateway reads only the copies for the people it is connected to."],
+      ["gw", "client", "The message appears on their screens."],
+      ["gw", "push", "Someone is offline? Then a notification can go to their phone.", { "later": true }],
+      ["kafka", "es", "On the side, the message is added to the search index."]
+    ] },
+    { "name": "Open a channel", "share": 35, "steps": [
+      ["client", "api", "You open a channel and the app asks for the latest messages."],
+      ["api", "cass", "Cassandra reads 50 messages in one go. They lie next to each other, newest first."],
+      ["api", "client", "The channel fills up. Very large channels work only this way: messages are fetched, not pushed."]
+    ] },
+    { "name": "Search old messages", "share": 5, "steps": [
+      ["client", "api", "You search for a word from two years ago."],
+      ["api", "redis", "First question: which channels may this person see?"],
+      ["api", "es", "Then the search runs in the index of this workspace, and only in those channels."],
+      ["api", "client", "Private channels you are not in can never show up."]
+    ] }
+  ],
+  "breaks": {
+    "fan": "One copy per person is fine for 1,000 people. For 5,000 it would swamp Kafka, so larger channels get a single copy that the gateways share out.",
+    "cass": "A normal database gets slow after a few hundred million rows. Here a channel is one place on disk, already sorted for reading.",
+    "push": "A channel with 100,000 people and 5 messages a minute would cause 500,000 phone notifications a minute. By default, large channels send none.",
+    "redis": "Without the member list, nobody knows who should get a message. If a gateway crashes, its entries run out after 90 seconds."
+  }
+}

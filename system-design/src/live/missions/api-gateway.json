@@ -1,0 +1,4 @@
+[
+  { "name": "Payday shopping", "story": "It is payday, and people go shopping. The payments API gets eight times the normal number of calls.", "traffic": 8, "goal": 99, "lesson": "The API gateway and the Envoy sidecars only check calls and pass them on, so they still had room. The Payments service and the New version do the real work and filled up first." },
+  { "name": "The app is on every phone", "story": "A new app is a surprise hit. Twelve times the normal number of requests arrive. A few of them may fail.", "traffic": 12, "goal": 95, "lesson": "All requests enter through the API gateway, and calls between services pass the Envoy sidecars. You need both, so both needed a copy. The New version gets only 5% of the traffic." }
+]

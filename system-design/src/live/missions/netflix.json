@@ -1,0 +1,4 @@
+[
+  { "name": "The new season is out", "story": "Everybody wants to see the first episode tonight. Ten times the normal number of people press Play.", "traffic": 10, "goal": 99, "lesson": "The Netflix box sends almost all the video and needed no copy, because it has a lot of spare room. The small requests before the video filled up the Playback service and the License server." },
+  { "name": "The boxes go dark", "story": "A bad update stops the servers inside the internet providers. It is a normal day, but all video must now come from somewhere else.", "traffic": 1, "off": "oca", "goal": 99, "lesson": "The Netflix box normally serves 95% of the video. Without it, the Third-party CDN needs three copies on a normal day, and it costs far more. That is why Netflix has its own boxes." }
+]

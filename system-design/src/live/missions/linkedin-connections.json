@@ -1,0 +1,4 @@
+[
+  { "name": "A week of job fairs", "story": "Job fairs open in many cities, and people connect with everyone they meet. Twelve times the normal traffic arrives.", "traffic": 12, "goal": 99, "lesson": "Every new connection is saved for good in the Edge store, so it needed the most copies. The Suggestions needed none. They were prepared at night, and showing them is one quick read." },
+  { "name": "The suggestions are gone", "story": "The Suggestions crash on a busy morning, with twice the normal traffic. Members still open the page and expect to see people they may know.", "traffic": 2, "off": "pymk", "goal": 99, "lesson": "Now every visit has to search the Connection lists while the member waits. One full search can take 250,000 lookups. That is why the design does this work at night and keeps the best 1,000." }
+]

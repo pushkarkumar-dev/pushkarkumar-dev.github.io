@@ -1,0 +1,4 @@
+[
+  { "name": "Full carts on sale day", "story": "A shop starts a big sale, and every cart is one value in this store. Twelve times the normal traffic reads and writes them.", "traffic": 12, "goal": 99, "lesson": "Only the Coordinator needed copies. There is no leader, so any server can take any request, and every server you add can be a Coordinator too." },
+  { "name": "A server dies in the rush", "story": "Server C breaks down while sixteen times the normal traffic arrives. Two of the three copies of each value are left.", "traffic": 16, "off": "c", "goal": 99, "lesson": "Losing Server C cost nothing. Two answers out of three are enough, and Server D keeps the writes for C. The Coordinator needed copies only because of the traffic." }
+]

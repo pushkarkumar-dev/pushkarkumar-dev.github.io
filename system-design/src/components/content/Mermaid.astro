@@ -29,31 +29,23 @@ if (!diagram && Astro.slots.has('default')) {
 </figure>
 
 <style>
-  .mermaid-figure { margin: 2.5rem 0; }
   .mermaid-wrap {
     background: var(--panel);
     border: 1px solid var(--rule);
     border-radius: 4px;
-    padding: 1.5rem;
+    padding: 1.25rem;
     overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
     display: flex;
-    align-items: center;
-    justify-content: center;
-    min-height: 80px;
   }
   /* The diagram div must span the panel; as a shrink-wrapped flex item its
      width:100% SVG collapses to a thumbnail */
-  .mermaid { width: 100%; }
-  .mermaid-wrap :global(svg) {
-    max-width: 100%;
-    height: auto;
-    display: block;
-    margin: 0 auto;
-  }
-  .mermaid-caption {
-    margin: 8px 0 0;
-    font-size: 0.875rem;
-    color: var(--ink-2);
-  }
+  .mermaid { flex: 1 0 auto; width: 100%; min-height: 12rem; display: flex; align-items: center; }
+  /* until it is drawn (or without JavaScript) the source is readable text */
+  .mermaid:not([data-drawn]) { display: block; min-height: 0; white-space: pre-wrap; font-family: var(--mono); font-size: 0.8125rem; line-height: 1.5; }
+  .mermaid :global(svg) { display: block; flex: 1 0 auto; margin: 0 auto; height: auto; }
+  .mermaid-caption { margin-top: 0.6rem; font-size: 0.9375rem; line-height: 1.45; color: var(--ink-2); max-width: 46rem; }
+  /* while the page is alive an undrawn diagram is only waiting: keep its place, not its source */
+  :global(.reader.is-live) .mermaid:not([data-drawn]) { min-height: 20rem; color: transparent; overflow: hidden; max-height: 20rem; }
+  @media (max-width: 900px) { .mermaid-wrap { padding: 0.75rem; } }
+  @media print { .mermaid-wrap .mermaid:not([data-drawn]) { min-height: 0 !important; max-height: none !important; } }
 </style>

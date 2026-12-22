@@ -1,0 +1,4 @@
+[
+  { "name": "A rainy Sunday", "story": "It rains all day and people stay at home. Twelve times the normal number of viewers open the app.", "traffic": 12, "goal": 99, "lesson": "Only the Recommender has to answer. When the Ranking model or the Vector index cannot keep up, viewers still get a list, such as trending videos, and not an error." },
+  { "name": "The lists stop learning", "story": "The Refresh worker goes down on a wild evening with 18 times the normal traffic. Viewers still want a good list.", "traffic": 18, "off": "work", "goal": 99, "lesson": "The Recommender reads only what was prepared before, so it can answer without the Refresh worker. New clicks wait in Kafka, and the lists learn from them when it is back." }
+]

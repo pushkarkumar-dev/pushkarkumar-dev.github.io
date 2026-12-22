@@ -1,0 +1,4 @@
+[
+  { "name": "A message for everyone", "story": "Marketing starts its biggest campaign while orders keep coming in. Twenty times the normal traffic wants to reach people.", "traffic": 20, "goal": 99, "lesson": "Only boxes before Kafka needed copies. The sender hears 'queued' and goes on. The Push worker and the Email worker can catch up later at their own speed." },
+  { "name": "No email gets out", "story": "SendGrid stops answering while fifteen times the normal traffic arrives. Order updates and password resets must still get through.", "traffic": 15, "off": "grid", "goal": 99, "lesson": "The copies were for the traffic, not for SendGrid. Emails wait in their own queue in Kafka, so a broken email provider does not slow down an urgent push." }
+]

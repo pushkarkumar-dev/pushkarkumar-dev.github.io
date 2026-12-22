@@ -1,0 +1,45 @@
+{
+  "one": "Live video is cut into 2-second pieces. Each is made once, then copied around the world, so one stream can reach any crowd.",
+  "load": { "n": 100000, "unit": "live streams at once" },
+  "numbers": [["100K", "live streams at once"], ["2M", "viewers at once"], ["6 Tbps", "of video leaves the CDN"], ["15–20s", "from the camera to your screen"]],
+  "nodes": {
+    "streamer": { "t": "Streamer", "sub": "sends one video stream", "k": "people", "at": [0, 0], "what": "Plays and talks. A program like OBS packs the picture and sends it without a break." },
+    "ingest": { "t": "Ingest server", "sub": "in over 20 cities", "k": "door", "at": [1, 0], "what": "Takes the stream in, checks the stream key and repacks the video. It does not encode it again.", "spare": "The backup ingest server takes over after 5 seconds without video." },
+    "trans": { "t": "Transcoder", "sub": "GPUs, 5 qualities", "k": "brain", "at": [2, 0], "what": "Makes 5 qualities of the same moment, all cut at the same point, so a player can switch without a glitch." },
+    "origin": { "t": "Origin store", "sub": "S3, every piece", "k": "files", "at": [3, 0], "what": "Every finished piece lands here first, with a list that names the newest ones." },
+    "vod": { "t": "Replay worker", "sub": "joins the pieces", "k": "worker", "at": [4, 0], "what": "Turns a finished stream into one MP4 file. A 4-hour stream takes 2 to 5 minutes." },
+    "viewer": { "t": "Viewers", "sub": "watch and chat", "k": "people", "at": [0, 1], "what": "Their player asks every 2 seconds what is new. Many of them also chat." },
+    "cdn": { "t": "CDN edges", "sub": "around the world", "k": "edge", "at": [2, 1], "what": "Fetch each piece from the origin and hand it to everyone nearby.", "spare": "A second CDN company takes over. Players find it in the next list of pieces." },
+    "chat": { "t": "Chat servers", "sub": "one open line per viewer", "k": "app", "at": [1, 2], "what": "Each server keeps 50,000 or more connections open and passes messages both ways." },
+    "mod": { "t": "AutoMod", "sub": "limits and bad words", "k": "brain", "at": [2, 2], "cap": 4, "what": "Stops people who write too often and holds back messages that look harmful." },
+    "bus": { "t": "Redis Pub/Sub", "sub": "one topic per channel", "k": "clock", "at": [3, 2], "what": "Tells every chat server that has viewers in this channel about a new message. It stores nothing." },
+    "hist": { "t": "Chat history", "sub": "Cassandra, 60 days", "k": "db", "at": [4, 2], "what": "Keeps the messages for people who join later and for replays." }
+  },
+  "links": [["streamer", "ingest"], ["ingest", "trans"], ["trans", "origin"], ["origin", "cdn"], ["cdn", "viewer"], ["origin", "vod"], ["viewer", "chat"], ["chat", "mod"], ["mod", "bus"], ["bus", "chat", { "bend": -0.6 }], ["bus", "hist"]],
+  "flows": [
+    { "name": "Watch a live stream", "share": 50, "steps": [
+      ["streamer", "ingest", "The streamer's computer sends one video stream to the nearest ingest server."],
+      ["ingest", "trans", "The video is repacked and passed on over the internal network."],
+      ["trans", "origin", "GPUs turn it into 5 qualities at once and cut each into 2-second pieces."],
+      ["origin", "cdn", "Every piece goes out to CDN edges near the viewers. Nothing could be copied ahead of time, it is live."],
+      ["cdn", "viewer", "Each player takes the quality its connection can handle, and looks for the next piece 2 seconds later."],
+      ["origin", "vod", "When the stream ends, a worker joins the pieces. Nothing has to be encoded again.", { "later": true }],
+      ["vod", "origin", "The replay goes back into storage and stays there for 60 days."]
+    ] },
+    { "name": "Send a chat message", "share": 50, "steps": [
+      ["viewer", "chat", "A viewer types a message. It travels over a connection that is always open."],
+      ["chat", "mod", "Is this person writing too often? Is it harmful? The answer comes in under 50ms."],
+      ["mod", "bus", "The message is published once, on the channel's topic in Redis."],
+      ["bus", "chat", "Redis passes it to the 100 chat servers of this channel, not to 100,000 viewers one by one."],
+      ["chat", "viewer", "Each server hands it to its own viewers. All of this takes less than a second."],
+      ["bus", "hist", "A copy is saved for later. Nobody waits for the database.", { "later": true }]
+    ] }
+  ],
+  "breaks": {
+    "trans": "This is the most compute-intensive work. In software, each stream would keep 8–12 CPU cores busy, so GPUs do it.",
+    "ingest": "With only one ingest server per stream, a crash ends the show. Every streamer gets a second address from the start.",
+    "bus": "If viewers asked a database for new messages every second, one channel with 100,000 people would mean 100,000 reads a second.",
+    "cdn": "One big event can bring 600,000 viewers to a single channel. The edges do the copying, the origin serves each piece to a few.",
+    "hist": "Storing and delivering are separate. If the database is slow, the chat still runs."
+  }
+}

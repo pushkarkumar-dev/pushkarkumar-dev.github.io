@@ -1,0 +1,4 @@
+[
+  { "name": "Everyone writes about it", "story": "A surprise in the final makes everybody post. Ten times the normal traffic arrives, with new tweets and people who want to read them.", "traffic": 10, "goal": 99, "lesson": "Every tweet is saved in MySQL tweets before its author goes on, so that box needed the most copies. Timelines are read from Redis lists, and those had enough room." },
+  { "name": "All timelines vanish", "story": "The Timeline cache crashes on a busy evening, with twice the normal traffic. Every timeline has to be built again from the start.", "traffic": 2, "off": "tl", "goal": 99, "lesson": "Without ready lists, each visit asks the Follower graph who the reader follows. It needed all the copies. That is why each tweet is copied into its followers' lists ahead of time." }
+]

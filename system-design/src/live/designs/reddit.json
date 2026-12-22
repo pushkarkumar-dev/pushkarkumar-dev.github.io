@@ -1,0 +1,50 @@
+{
+  "one": "Votes land in fast counters, and a worker keeps every feed sorted ahead of time. Opening a page never counts votes.",
+  "load": { "n": 580000, "unit": "feed reads a second" },
+  "numbers": [["580,000", "feed reads a second"], ["500 million", "votes a day"], ["12.5 hours", "newer is worth ten times the votes"], ["5 minutes", "at most until a vote moves the hot feed"]],
+  "nodes": {
+    "user": { "t": "Reddit visitor", "sub": "reads, votes, comments", "k": "people", "at": [0, 1], "what": "Most only read. Without an account, a page that is a few minutes old is fine." },
+    "cdn": { "t": "CDN", "sub": "for logged-out visitors", "k": "edge", "at": [0, 0], "what": "Keeps public pages for 5 minutes and answers visitors without an account." },
+    "feed": { "t": "Feed API", "sub": "builds the page", "k": "app", "at": [1, 0], "what": "Takes a sorted list of post IDs, adds the posts, and mixes several subreddits for the front page." },
+    "pcache": { "t": "Post cache", "sub": "Redis, posts and threads", "k": "cache", "at": [2, 0], "what": "Posts and comment threads that people are reading now. The same copy serves everyone." },
+    "count": { "t": "Vote counters", "sub": "Redis, up and down", "k": "cache", "at": [0, 2], "what": "Two numbers per active post. Redis changes them one at a time, so no vote gets lost and nothing locks." },
+    "pg": { "t": "PostgreSQL", "sub": "posts, votes, comments", "k": "db", "at": [1, 1], "what": "The safe copy of everything. All of Redis can be rebuilt from here." },
+    "lists": { "t": "Feed lists", "sub": "Redis, sorted post IDs", "k": "cache", "at": [2, 1], "what": "One sorted list per subreddit and sort order, such as hot or new. At most 1,000 posts in a hot list." },
+    "vote": { "t": "Vote service", "sub": "up, down or take back", "k": "app", "at": [1, 2], "what": "Accepts votes and makes sure that each person counts only once per post." },
+    "kafka": { "t": "Kafka", "sub": "votes that came in", "k": "queue", "at": [2, 2], "what": "Holds the votes until the ranking worker gets to them." },
+    "hot": { "t": "HotRankWorker", "sub": "works out the hot score", "k": "worker", "at": [3, 1], "what": "Reads the counters and mixes votes with age. A second job lets old posts sink even when nobody votes." }
+  },
+  "links": [["user", "cdn"], ["user", "vote"], ["user", "feed"], ["feed", "pcache"], ["feed", "lists"], ["feed", "pg"], ["vote", "count"], ["vote", "pg"], ["vote", "kafka"], ["kafka", "hot"], ["hot", "lists"]],
+  "flows": [
+    { "name": "Open a subreddit", "share": 65, "steps": [
+      ["user", "cdn", "Someone opens a subreddit. Without an account, the CDN has the whole page ready.", { "stop": 0.6 }],
+      ["user", "feed", "With an account, your page is your own. That request goes to the Feed API."],
+      ["feed", "lists", "It takes the top 25 post IDs from a list that is already sorted. No votes are counted here."],
+      ["feed", "pcache", "Titles and texts come from the post cache, which is shared by everyone.", { "stop": 0.9 }],
+      ["feed", "pg", "Only posts that are missing there are read from PostgreSQL."],
+      ["feed", "user", "The page comes back. Your own votes are looked up separately, so the shared copies stay the same for all."]
+    ] },
+    { "name": "Vote on a post", "share": 5, "steps": [
+      ["user", "vote", "You press the up arrow."],
+      ["vote", "count", "Redis adds one to the counter. That takes less than a millisecond."],
+      ["vote", "user", "Your vote is accepted."],
+      ["vote", "pg", "PostgreSQL saves who voted. One row per person and post, so voting twice changes nothing.", { "later": true }],
+      ["vote", "kafka", "The vote also goes into Kafka.", { "later": true }],
+      ["kafka", "hot", "The worker works out the new hot score. Ten times more votes weigh as much as being 12.5 hours newer."],
+      ["hot", "lists", "The post moves up or down in the sorted list, ready for the next reader."]
+    ] },
+    { "name": "Read the comments", "share": 30, "steps": [
+      ["user", "cdn", "You open a post. The CDN keeps public post pages for 30 minutes.", { "stop": 0.6 }],
+      ["user", "feed", "With an account, the request goes to the Feed API instead."],
+      ["feed", "pcache", "A thread with fewer than 1,000 comments is kept as one piece for 60 seconds.", { "stop": 0.9 }],
+      ["feed", "pg", "If not, PostgreSQL reads it in one go. Each comment stores its path in the tree, so replies come out in order."],
+      ["feed", "user", "You get up to 200 top comments. Deeper replies load when you ask for them."]
+    ] }
+  ],
+  "breaks": {
+    "lists": "Counting votes for every page view would mean going through billions of rows. No normal database can do that 580,000 times a second.",
+    "count": "10,000 votes a second on one row in PostgreSQL would all wait for the same lock. In Redis they become one database write every 10 seconds.",
+    "hot": "The score of a post is never at rest. Even without new votes it gets older, so its place in the list must be worked out again and again.",
+    "cdn": "Visitors without an account all see the same page, so one copy at the edge can serve them for 5 minutes."
+  }
+}

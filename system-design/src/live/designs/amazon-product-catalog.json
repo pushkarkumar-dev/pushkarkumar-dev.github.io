@@ -1,0 +1,59 @@
+{
+  "one": "Details, price and stock live in three separate services. A cache serves most pages, and one careful write stops overselling.",
+  "load": { "n": 4630, "unit": "product pages a second" },
+  "numbers": [["350M", "products"], ["90%", "of page views answered by the cache"], ["20,255", "stock changes a second"], ["175GB", "search index, without the long descriptions"]],
+  "nodes": {
+    "web": { "t": "Browser", "sub": "shoppers and sellers", "k": "people", "at": [0, 1], "what": "Shoppers look, search and buy. Sellers change their products." },
+    "cdn": { "t": "CloudFront CDN", "sub": "the empty page", "k": "edge", "at": [1, 1], "what": "Delivers the page shell, which is the same for everybody, and passes on the request for the product itself." },
+    "api": { "t": "Product API", "sub": "puts the page together", "k": "app", "at": [2, 1], "cap": 14, "what": "Collects details, price and stock into one answer." },
+    "redis": { "t": "Redis cache", "sub": "whole answers, 5 minutes", "k": "cache", "at": [2, 0], "cap": 14, "what": "Holds finished answers for the top 1M products. They get about 90% of all page views." },
+    "es": { "t": "Elasticsearch", "sub": "one index per category", "k": "db", "at": [3, 0], "cap": 12, "what": "Finds products and counts the filters. It holds only what a result card needs, not the full description." },
+    "kafka": { "t": "Kafka", "sub": "product changes", "k": "queue", "at": [4, 0], "what": "Carries every change to the search index, so writing a product never waits for search." },
+    "cat": { "t": "DynamoDB catalog", "sub": "title, images, details", "k": "db", "at": [3, 1], "cap": 8, "what": "Read all the time and hardly ever changed. A drill and a novel share almost no fields, so each item has its own." },
+    "price": { "t": "Pricing service", "sub": "offers from each seller", "k": "app", "at": [3, 2], "cap": 12, "what": "Works out the current price. Prices may be a few seconds old, so they do not live with the stock." },
+    "cart": { "t": "Cart service", "sub": "add to cart", "k": "app", "at": [2, 3], "cap": 14, "what": "Asks for a reservation before there is an order." },
+    "inv": { "t": "Inventory service", "sub": "is one left?", "k": "app", "at": [3, 3], "cap": 12, "what": "The only service that may change the stock." },
+    "stock": { "t": "DynamoDB stock", "sub": "one count per variant", "k": "db", "at": [4, 3], "cap": 5, "what": "Counts every size and colour on its own. It must always be right, and it changes with every purchase." }
+  },
+  "links": [["web", "cdn"], ["cdn", "api"], ["web", "api", { "bend": -0.45 }], ["api", "redis"], ["api", "es"], ["api", "cat"], ["api", "price"], ["api", "inv"], ["cat", "kafka"], ["kafka", "es"], ["web", "cart"], ["cart", "inv"], ["inv", "stock"]],
+  "flows": [
+    { "name": "Open a product page", "share": 72, "steps": [
+      ["web", "cdn", "Someone opens a product. CloudFront sends the empty page and passes on the request for the product."],
+      ["cdn", "api", "The product API needs three things: details, price and stock."],
+      ["api", "redis", "Redis often has the finished answer. For 90% of page views, this is the last stop.", { "stop": 0.9 }],
+      ["api", "cat", "If not, the API asks three places at the same time. The catalog has the title, images and details."],
+      ["api", "price", "The pricing service has the current offers."],
+      ["api", "inv", "The inventory service knows if it is in stock."],
+      ["inv", "stock", "It looks up this exact size and colour, not the product as a whole."],
+      ["api", "redis", "The finished answer goes into Redis for 5 minutes, ready for the next shopper.", { "later": true }],
+      ["api", "web", "The page is complete. The slowest of the three calls decided how long it took."]
+    ] },
+    { "name": "Search", "share": 22, "steps": [
+      ["web", "api", "Someone searches for noise cancelling headphones."],
+      ["api", "es", "Only the electronics index is asked. That is 10 to 20 pieces of the index instead of more than 100."],
+      ["es", "api", "Back come the best matches, plus the counts for each brand and price range."],
+      ["api", "web", "A product appears once, not again for every colour and size."]
+    ] },
+    { "name": "Add to cart", "share": 4, "steps": [
+      ["web", "cart", "A shopper wants the last one."],
+      ["cart", "inv", "The cart asks for a reservation."],
+      ["inv", "stock", "One write says: take one, but only if enough are left. The database does both at once, without a lock."],
+      ["inv", "cart", "If another shopper was faster, the write fails and the answer is out of stock, within 5 ms."],
+      ["cart", "web", "Otherwise the item stays reserved for 30 minutes."]
+    ] },
+    { "name": "A seller changes a product", "share": 2, "steps": [
+      ["web", "api", "A seller corrects a title."],
+      ["api", "cat", "The new version is saved in the catalog."],
+      ["api", "web", "For the seller, that is all."],
+      ["cat", "kafka", "The catalog puts the change into Kafka.", { "later": true }],
+      ["kafka", "es", "Changes are collected for 2 seconds and written to the search index in one go."]
+    ] }
+  ],
+  "breaks": {
+    "stock": "When everybody wants one product, all writes hit one partition, which takes 3,000 a second. For Lightning Deals, a Redis counter hands out tickets first.",
+    "inv": "With row locks, 99,999 of 100,000 buyers would wait for one. Here the losers hear within milliseconds that it is gone.",
+    "cat": "Stock is kept in another table on purpose. On a launch day, its many writes would slow down the product page.",
+    "redis": "When a deal starts, everybody opens the same page. The cache is filled 60 seconds before, so the database never feels the rush.",
+    "es": "With the full descriptions, the index would grow to 3.5TB or more and be too slow to search."
+  }
+}

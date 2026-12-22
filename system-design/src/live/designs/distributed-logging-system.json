@@ -1,0 +1,47 @@
+{
+  "one": "Every service drops its logs into Kafka and moves on. Search catches up behind it, and old logs move to cheaper disks.",
+  "load": { "n": 58000, "unit": "log events a second" },
+  "numbers": [["10 TB", "of logs a day"], ["2 hours", "of logs fit into Kafka"], ["7 days", "on fast disks, then it gets cheaper"], ["10×", "cheaper with each step down, roughly"]],
+  "nodes": {
+    "svc": { "t": "Microservices", "sub": "write JSON log lines", "k": "app", "at": [0, 1], "cap": 40, "what": "One user request can pass through eight services. All of them write the same trace ID into their logs." },
+    "agent": { "t": "Log agent", "sub": "one on every machine", "k": "app", "at": [1, 1], "cap": 12, "what": "Picks up the lines, keeps them on the local disk for a moment and sends them on in batches." },
+    "queue": { "t": "Kafka", "sub": "the shock absorber", "k": "queue", "at": [2, 1], "what": "Takes all lines at full speed and holds them until the readers are ready. A line that is in here is safe." },
+    "ing": { "t": "Ingestors", "sub": "Vector or Logstash", "k": "worker", "at": [3, 1], "what": "Clean the lines, add where they came from, and write them to the search index in batches." },
+    "es": { "t": "Elasticsearch", "sub": "last 7 days, on SSD", "k": "db", "at": [4, 1], "what": "The search index. Service, level and trace ID are fields, so a search does not read every line." },
+    "warm": { "t": "Warm tier", "sub": "days 8 to 90, hard disks", "k": "db", "at": [5, 1], "cap": 6, "what": "The same indexes on slower, cheaper disks, packed tightly because nothing is added any more." },
+    "cold": { "t": "Cold archive", "sub": "S3, up to a year", "k": "files", "at": [6, 1], "what": "For audits. A search here takes 5 to 60 seconds, but keeping the data costs very little." },
+    "alert": { "t": "Alert processor", "sub": "Flink or Kafka Streams", "k": "worker", "at": [3, 2], "what": "Reads the same Kafka topic on its own and counts errors per service." },
+    "kib": { "t": "Kibana or Grafana", "sub": "the search page", "k": "door", "at": [3, 0], "cap": 14, "what": "Where engineers search and filter the logs." },
+    "eng": { "t": "On-call engineer", "sub": "what went wrong?", "k": "people", "at": [2, 0], "what": "Searches the logs during an incident, and gets a page when errors rise." }
+  },
+  "links": [["svc", "agent"], ["agent", "queue"], ["queue", "ing"], ["ing", "es"], ["es", "warm"], ["warm", "cold"], ["queue", "alert"], ["eng", "kib"], ["kib", "es"]],
+  "flows": [
+    { "name": "Write a log line", "share": 92, "steps": [
+      ["svc", "agent", "A service writes a line and goes straight on with its work. It never waits for the logging system.", { "later": true }],
+      ["agent", "queue", "The agent on the same machine collects lines and sends them to Kafka in batches."],
+      ["queue", "ing", "Ingestors read from Kafka. They remove passwords and card numbers before anyone can search them."],
+      ["ing", "es", "They write 5,000 lines at a time into Elasticsearch, where each field can be searched."],
+      ["es", "warm", "After 7 days the index moves to cheaper hard disks."],
+      ["warm", "cold", "After 90 days it moves to S3, the cheapest place."]
+    ] },
+    { "name": "Search the logs", "share": 3, "steps": [
+      ["eng", "kib", "An order failed. An engineer searches for its trace ID."],
+      ["kib", "es", "Elasticsearch looks the ID up in its index. It does not read billions of lines."],
+      ["es", "kib", "It finds the lines of all eight services, sorted by time."],
+      ["kib", "eng", "The whole story of one request is on one page. For the last day of logs this takes under a second."]
+    ] },
+    { "name": "Errors suddenly rise", "share": 5, "steps": [
+      ["svc", "agent", "A bad release makes one service log many errors.", { "later": true }],
+      ["agent", "queue", "They land in Kafka like any other line."],
+      ["queue", "alert", "The alert processor reads Kafka itself, so it does not wait for the search index."],
+      ["alert", "eng", "More than 100 errors a minute? The engineer gets a page."]
+    ] }
+  ],
+  "breaks": {
+    "queue": "When Elasticsearch is slow, the lines wait here. They become searchable later, but they are not lost.",
+    "agent": "If a service waited for each log line, a 2-second hiccup in Kafka would make every user wait 2 seconds.",
+    "ing": "This is the last chance to catch private data, such as a card number, before it can be searched.",
+    "es": "Index a field with a billion different values as full text, and its memory is full within hours.",
+    "alert": "It reads Kafka in real time, so alerts still fire when Elasticsearch is 10 minutes behind."
+  }
+}

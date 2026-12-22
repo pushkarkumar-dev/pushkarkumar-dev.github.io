@@ -1,0 +1,50 @@
+{
+  "one": "Guests find a home and book it. Search may be a little out of date, the calendar never is, so no night is sold twice.",
+  "load": { "n": 578, "unit": "searches a second" },
+  "numbers": [["7 million", "homes to search"], ["578", "searches a second"], ["14.3", "bookings a second"], ["5.1 billion", "calendar rows, one per home and night"]],
+  "nodes": {
+    "guest": { "t": "Guest", "sub": "looks for a place to stay", "k": "people", "at": [0, 1], "what": "Searches often and books rarely. Those are two very different jobs, so they take two paths." },
+    "api": { "t": "API gateway", "sub": "search and booking", "k": "door", "at": [1, 1], "cap": 12, "what": "The front door. It sends searches one way and bookings the other." },
+    "es": { "t": "Elasticsearch", "sub": "place, price, amenities", "k": "db", "at": [2, 0], "cap": 6, "what": "Finds homes near a place that match the filters. It is fast, but it runs up to 30 seconds behind." },
+    "avail": { "t": "Availability", "sub": "which nights are free?", "k": "app", "at": [3, 0], "cap": 9, "what": "Checks the real calendar for the homes that search found, and removes the ones with a taken night." },
+    "bits": { "t": "Redis", "sub": "busiest homes only", "k": "cache", "at": [4, 0], "what": "One bit per day for the top 1% of homes: free or not. It saves a trip to the database." },
+    "book": { "t": "Booking service", "sub": "all nights or none", "k": "app", "at": [2, 1], "cap": 12, "what": "Books every night of a stay in one transaction. If one night is taken, nothing is booked." },
+    "cal": { "t": "PostgreSQL", "sub": "one row per night", "k": "db", "at": [3, 1], "cap": 9, "what": "The calendar and the bookings. It is the only place that decides whether a night is free." },
+    "pay": { "t": "Stripe", "sub": "takes the payment", "k": "outside", "at": [2, 2], "cap": 12, "what": "Charges the guest's card while the nights are being booked." },
+    "kafka": { "t": "Kafka", "sub": "confirmed bookings", "k": "queue", "at": [3, 2], "what": "Passes on the news of a booking, so the guest does not wait for the host's message or the search index." },
+    "note": { "t": "Host messages", "sub": "push and email", "k": "worker", "at": [4, 2], "cap": 12, "what": "Tells the host who is coming and when." }
+  },
+  "links": [["guest", "api"], ["api", "es"], ["es", "avail"], ["avail", "bits"], ["avail", "cal"], ["api", "book"], ["book", "cal"], ["book", "pay"], ["book", "kafka"], ["kafka", "note"], ["kafka", "es"]],
+  "flows": [
+    { "name": "Search for a home", "share": 97, "steps": [
+      ["guest", "api", "A guest picks a place, dates and a price range."],
+      ["api", "es", "Elasticsearch finds homes in that area that match, and returns the best 50. It does not know which nights are free."],
+      ["es", "avail", "So those 50 go through a second check, against the real calendar.", { "skip": true }],
+      ["avail", "bits", "For the busiest homes, Redis has the answer in memory: one bit for each day.", { "skip": true }],
+      ["avail", "cal", "For the others, one query asks PostgreSQL about all homes and all nights together.", { "skip": true }],
+      ["api", "guest", "Homes with a taken night drop out. The guest sees up to 20 that are really free."]
+    ] },
+    { "name": "Book a stay", "share": 2, "steps": [
+      ["guest", "api", "The guest presses Book."],
+      ["api", "book", "The booking service checks the dates, the number of guests and the host's rules."],
+      ["book", "cal", "It opens one transaction and adds a row for every night. All nights must succeed."],
+      ["book", "pay", "Then Stripe takes the payment. If the card fails, the nights are released again."],
+      ["book", "guest", "Paid and saved. The booking is confirmed."],
+      ["book", "kafka", "The news goes into Kafka. Nobody waits for the rest.", { "later": true }],
+      ["kafka", "note", "The host gets a message."],
+      ["kafka", "es", "The search index catches up 10 to 30 seconds later. That is why it never decides about a night."]
+    ] },
+    { "name": "Two guests, same night", "share": 1, "steps": [
+      ["guest", "api", "Two guests press Book for the same home and the same night, at the same moment."],
+      ["api", "book", "Both pass the first checks, because neither booking exists yet."],
+      ["book", "cal", "Each home and night can exist only once. The second row is refused, and that whole booking is undone."],
+      ["book", "guest", "One guest has the room. The other reads that the dates are no longer available."]
+    ] }
+  ],
+  "breaks": {
+    "cal": "A double booking hurts two guests and one host at once, so zero is a hard rule. The database itself enforces it: one row per home and night.",
+    "es": "The index runs 10 to 30 seconds behind. If it decided what is free, guests would try to book nights that are already gone.",
+    "avail": "Under extreme load, search may go on without this check. Showing a booked home is only annoying, because the booking step checks again.",
+    "pay": "The payment sits inside the booking. If it fails, the nights go back to free, so no dates stay blocked without a booking."
+  }
+}

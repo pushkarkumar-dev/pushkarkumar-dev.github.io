@@ -1,0 +1,4 @@
+[
+  { "name": "The holidays begin", "story": "The holidays begin, and everybody plans a trip. Twelve times the normal traffic arrives, for routes and for map pictures.", "traffic": 12, "goal": 99, "lesson": "The CDN has the map pictures ready. But each route is a new question, so the Routing API and the Routing engine needed copies. Shortcuts keep each search short." },
+  { "name": "The map loses its CDN", "story": "The CDN fails on a normal day. Every small map picture must now come from the Tile store. Keep the map on the screen.", "traffic": 1, "off": "cdn", "goal": 99, "lesson": "The CDN answers 99% of the requests for map pictures, so it takes many copies of the Tile store to replace it. The pictures rarely change, so they are easy to keep nearby." }
+]

@@ -1,0 +1,4 @@
+[
+  { "name": "The big sale starts", "story": "A shop starts a big sale. Its app asks for eight times the normal number of predictions. A few of them may fail.", "traffic": 8, "goal": 95, "lesson": "The Production model serves almost everyone, so copies there repair the most. The Canary model has only a few users, and nobody waits for the Shadow model." },
+  { "name": "The features are gone", "story": "The Feature store goes down while four times the normal traffic arrives. The models still have to answer everyone.", "traffic": 4, "off": "fs", "goal": 99, "lesson": "Without the Feature store, a model answers with older or average values and never with an error. The GPUs were the limit, so the Production model and the Canary model each needed a copy." }
+]

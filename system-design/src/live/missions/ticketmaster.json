@@ -1,0 +1,4 @@
+[
+  { "name": "Seat maps without the CDN", "story": "The CDN fails while tickets for a popular band are on sale. Twice the normal number of fans look at the seat map again and again.", "traffic": 2, "off": "cdn", "goal": 99, "lesson": "The CDN answers nearly every look at the seat map. Without it, they all land on the Booking service, which was built only for the few fans that the queue lets in." },
+  { "name": "A whole tour goes on sale", "story": "The CDN is down when all cities of a big tour go on sale. Three times the normal number of fans look at the seat maps.", "traffic": 3, "off": "cdn", "goal": 99, "lesson": "Redis seats needed two copies, MySQL none. A look at the map reads one bit per seat from memory and never touches the database. MySQL only writes down holds and bookings." }
+]

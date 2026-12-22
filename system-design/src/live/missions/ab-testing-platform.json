@@ -1,0 +1,4 @@
+[
+  { "name": "The big giveaway", "story": "The app gives away prizes for one hour. Twelve times the normal traffic arrives, and every click has to be counted.", "traffic": 12, "goal": 99, "lesson": "The Event collector has to say OK to every app at once, so it needed the copies. The counting waits in Kafka until the Spark batch job runs at night." },
+  { "name": "A test on the start page", "story": "A new start page is tested on all users, and traffic rises to 18 times the normal level. The page must not get slower.", "traffic": 18, "goal": 99, "lesson": "The Assignment service picks a version with arithmetic in memory and never asks a database. That is why one copy was enough, while the Event collector needed more." }
+]

@@ -1,0 +1,4 @@
+[
+  { "name": "The biggest shopping day", "story": "Thousands of shops start their sale on the same morning. Eight times the normal number of payments arrive.", "traffic": 8, "goal": 99, "lesson": "The HSM fills up first. Storing cards is cheap, but this device has to unlock a card number for every payment. PostgreSQL is next, because each charge is saved before and after the bank answers." },
+  { "name": "Redis forgets the keys", "story": "Redis crashes in the middle of a sale, so nobody remembers which payments were seen. Twelve times the normal payments arrive.", "traffic": 12, "off": "redis", "goal": 99, "lesson": "Nobody paid twice, although Redis was off. PostgreSQL allows each payment key only once. The copies were for the traffic: they went to the boxes that every charge passes on its way to the bank." }
+]

@@ -1,0 +1,4 @@
+[
+  { "name": "The final is on", "story": "The final of a big tournament is on. Browsers everywhere ask for twelve times the normal number of files.", "traffic": 12, "goal": 99, "lesson": "Every request arrives at an Edge PoP, so it needed the most copies. 95% of requests end there, so one copy of the Regional shield was enough and the Origin servers needed none." },
+  { "name": "The Edge cache is gone", "story": "The Edge cache fails on a normal day. Now every request has to go further back, to boxes that are built for a small rest.", "traffic": 1, "off": "l1", "goal": 99, "lesson": "The Edge cache answers 19 of 20 requests. Without it, the Regional shield gets 20 times more work and asks the Origin servers much more often. Caches near the user keep both of them small." }
+]

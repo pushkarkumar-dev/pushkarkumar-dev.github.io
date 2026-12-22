@@ -1,395 +1,233 @@
 ---
+import '../styles/night.css';
 import BaseLayout from '../layouts/BaseLayout.astro';
 import Header from '../components/layout/Header.astro';
-import Footer from '../components/layout/Footer.astro';
-import QuestionCard from '../components/ui/QuestionCard.astro';
-import { getCollection } from 'astro:content';
+import { getCatalog, partsOf, LEVELS } from '../data/catalog';
 
-const questions = await getCollection('system-design');
-questions.sort((a, b) => a.data.publishedAt.localeCompare(b.data.publishedAt));
-
-const totalCount = questions.length;
-
-const categories = [
-  { slug: 'all',         label: 'All' },
-  { slug: 'foundations', label: 'Foundations' },
-  { slug: 'social',      label: 'Social' },
-  { slug: 'media',       label: 'Media' },
-  { slug: 'storage',     label: 'Storage' },
-  { slug: 'commerce',    label: 'Commerce' },
-  { slug: 'search-maps', label: 'Search & Maps' },
-  { slug: 'realtime',    label: 'Real-time' },
-  { slug: 'infra',       label: 'Infra' },
-  { slug: 'ai',          label: 'AI Systems' },
-];
-
-const difficulties = [
-  { slug: 'all',    label: 'All levels', level: 0 },
-  { slug: 'mid',    label: 'Mid',        level: 1 },
-  { slug: 'senior', label: 'Senior',     level: 2 },
-  { slug: 'staff',  label: 'Staff',      level: 3 },
-];
+const base = import.meta.env.BASE_URL;
+const groups = await getCatalog();
+const items = groups.flatMap((g) => g.items);
+const parts = partsOf(items);
+const first = items.find((d) => d.design) ?? items[0];
+const levelOf = (l: string) => LEVELS.findIndex(([slug]) => slug === l) + 1;
+const description = `${items.length} system designs that run in your browser. Follow one request, raise the traffic, switch a box off and see what fails.`;
 ---
 
-<BaseLayout title="System Design Interview Prep — pushkar.dev">
+<BaseLayout title="Run it, then break it" description={description}>
+  <meta slot="head" name="theme-color" content="#0B1118" />
+  <noscript slot="head"><style is:inline>.wall .find, .wall .band, .wall .parts { display: none !important; } .names a.on { background: none !important; color: inherit !important; } .names h2 button { pointer-events: none; }</style></noscript>
   <Header />
 
-  <main id="main-content" class="sd-main">
+  <main id="main-content" class="wall night-page">
+    <div id="wall" class="wall-in" data-first={first.slug} data-src={`${base}/designs.json`}>
 
-    <!-- ─── Hero ──────────────────────────────────── -->
-    <section class="hero" aria-label="Introduction">
-      <div class="wrap">
-        <h1 class="hero__title">System design interview prep</h1>
-        <p class="hero__sub">
-          {totalCount} questions worked through at staff-level depth: capacity math, tradeoff tables,
-          and the non-obvious insights that separate a senior answer from a principal one.
-        </p>
-        <dl class="hero__stats">
-          <div><dt>questions</dt><dd>{totalCount}</dd></div>
-          <div><dt>levels, mid to staff</dt><dd>3</dd></div>
-          <div><dt>categories</dt><dd>9</dd></div>
-        </dl>
+      <div class="wall-head">
+        <div>
+          <h1>Run it, then break it</h1>
+          <p>{description}</p>
+        </div>
+        <div class="find" role="search">
+          <div class="find-top">
+            <label for="q">Describe what you are designing</label>
+            <p class="count"><span id="matches" role="status"></span> <button id="clear" type="button" hidden>Show all</button></p>
+          </div>
+          <input id="q" type="search" placeholder="millions of people send messages" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="hits" aria-autocomplete="list" />
+          <div class="hits" id="hits" role="listbox" aria-label="Matching designs" hidden></div>
+        </div>
       </div>
-    </section>
 
-    <!-- ─── Filters ───────────────────────────────── -->
-    <section class="filters" aria-label="Filter questions">
-      <div class="wrap filters__inner">
-
-        <div class="filters__row">
-          <span class="filters__label" id="cat-label">Topic</span>
-          <div class="filter-group" role="group" aria-labelledby="cat-label">
-            {categories.map(cat => (
-              <button
-                class="fchip"
-                data-filter-cat={cat.slug}
-                aria-pressed={cat.slug === 'all' ? 'true' : 'false'}
-              >
-                {cat.label}
-              </button>
-            ))}
+      <section class="band" aria-label="Playing now">
+        <div class="band-view">
+          <canvas id="wallStage" aria-hidden="true"></canvas>
+        </div>
+        <div class="band-text">
+          <div class="band-words">
+            <h2 id="playTitle"><span class="long">{first.plain}</span><span class="short">{first.name}</span></h2>
+            <p id="playOne">{first.design?.one ?? first.summary}</p>
+          </div>
+          <dl id="playNumbers">{(first.design?.numbers ?? []).slice(0, 4).map(([n, what]) => <div><dt>{what}</dt><dd>{n}</dd></div>)}</dl>
+          <div class="band-go">
+            <a id="playOpen" class="nbtn main" href={`${base}/${first.slug}/`} aria-label={`Open ${first.plain}`}>Open</a>
+            <button id="playPause" class="nbtn" type="button">Pause</button>
           </div>
         </div>
+      </section>
 
-        <div class="filters__row">
-          <span class="filters__label" id="diff-label">Level</span>
-          <div class="filter-group" role="group" aria-labelledby="diff-label">
-            {difficulties.map(d => (
-              <button
-                class="fchip fchip--diff"
-                data-filter-diff={d.slug}
-                aria-pressed={d.slug === 'all' ? 'true' : 'false'}
-              >
-                {d.level > 0 && (
-                  <span class="meter" aria-hidden="true">
-                    {[1, 2, 3].map(n => <i class:list={[n <= d.level && 'on']} />)}
-                  </span>
-                )}
-                {d.label}
-              </button>
-            ))}
-          </div>
+      <section class="parts" aria-label="Show only some designs">
+        <div class="set" role="group" aria-labelledby="partsLabel">
+          <span class="set-name" id="partsLabel">Built with</span>
+          {parts.map((p) => <button class="chip" type="button" data-set="uses" data-value={p.kind} aria-pressed="false">{p.name} <i>{p.n}</i></button>)}
         </div>
-
-        <div class="filters__bottom">
-          <label class="search-wrap">
-            <span class="sr-only">Search questions</span>
-            <input
-              id="search-input"
-              type="search"
-              class="search-input"
-              placeholder="Search by title or tag"
-              autocomplete="off"
-            />
-          </label>
-          <p id="question-count" class="q-count" aria-live="polite">
-            Showing <strong id="q-num">{totalCount}</strong> of {totalCount} questions
-          </p>
+        <div class="set levels" role="group" aria-label="Level">
+          <span class="set-name" aria-hidden="true">Level</span>
+          {LEVELS.map(([slug, label], i) => <button class="chip" type="button" data-set="difficulty" data-value={slug} aria-pressed="false"><span class="lvl" style={`--l:${i + 1}`} aria-hidden="true"></span>{label}</button>)}
         </div>
+      </section>
 
-      </div>
-    </section>
+      <nav class="names" aria-label="All designs">
+        {groups.map((g) => (
+          <section class="group">
+            <h2><button type="button" data-set="category" data-value={g.slug} aria-pressed="false">{g.label}</button></h2>
+            <ul>
+              {g.items.map((d) => (
+                <li>
+                  <a
+                    href={`${base}/${d.slug}/`}
+                    class:list={{ on: d === first }}
+                    aria-label={`${d.title.includes(d.name) ? '' : d.name + ': '}${d.title}, ${d.level} level`}
+                    data-slug={d.slug}
+                    data-title={d.plain}
+                    data-category={d.category}
+                    data-label={g.label}
+                    data-level={d.level}
+                    data-kinds={d.kinds.join(' ')}
+                  ><span class="lvl" style={`--l:${levelOf(d.level)}`}></span>{d.name}</a>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+      </nav>
 
-    <!-- ─── Question list ────────────────────────── -->
-    <section class="grid-section" aria-label="Questions">
-      <div class="wrap">
-
-        <div id="question-grid" class="q-grid">
-          {questions.map(q => (
-            <QuestionCard
-              title={q.data.title}
-              slug={q.id}
-              category={q.data.category}
-              difficulty={q.data.difficulty}
-              summary={q.data.summary}
-              tags={q.data.tags}
-              estimatedReadMinutes={q.data.estimatedReadMinutes}
-            />
-          ))}
-        </div>
-
-        <p id="no-results" class="no-results" hidden>
-          No questions match these filters.
-          <button id="clear-filters" class="clear-btn">Clear filters</button>
-        </p>
-
-        <!-- Pagefind search results (populated at runtime after build) -->
-        <div id="pagefind-search" class="pagefind-wrap" hidden></div>
-
-      </div>
-    </section>
-
+    </div>
   </main>
-
-  <Footer />
 </BaseLayout>
 
-<!-- ─── Styles ──────────────────────────────────── -->
 <style>
-  .sd-main {
-    min-height: 100vh;
-    display: flex;
-    flex-direction: column;
+  .wall { flex: 1; display: flex; flex-direction: column; }
+  .wall h1, .wall h2, .wall p, .wall ul, .wall dl, .wall dd { margin: 0; padding: 0; }
+  .wall ul { list-style: none; }
+  .wall-in { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(15rem, 1fr) auto auto; padding: clamp(8px, 1.8vh, 30px) var(--pad) clamp(12px, 1.6vh, 24px); }
+
+  .wall-head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 30rem); gap: 12px 48px; align-items: end; margin-bottom: clamp(14px, 2vh, 28px); }
+  .wall h1 { font-size: clamp(2.1rem, 4.4vw, 4.4rem); line-height: 1; letter-spacing: -.015em; font-weight: 800; font-variation-settings: 'wdth' 118; }
+  .wall-head p { margin-top: .7em; color: var(--on-night-2); max-width: 40em; }
+
+  .find-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+  .find-top label { margin: 0; white-space: nowrap; }
+  .wall-head .count { margin: 0; font-size: .9375rem; line-height: 1.5; color: var(--on-night-2); white-space: nowrap; }
+  .count button { padding: 0 0 0 6px; font: inherit; color: var(--on-night); background: none; border: 0; text-decoration: underline; text-underline-offset: .2em; cursor: pointer; }
+  .count button[hidden] { display: none; }
+
+  /* the design that is playing */
+  .band { position: relative; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) clamp(290px, 25vw, 29rem); background: radial-gradient(90% 100% at 40% 46%, #17283A, #0D151F 78%); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .band-view { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+  .band-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
+  .band-text { contain: size; min-height: 0; display: flex; flex-direction: column; padding: clamp(14px, 2.2vh, 28px) clamp(16px, 1.5vw, 28px); background: rgba(8, 13, 19, .6); border-left: 1px solid var(--line); overflow: hidden; }
+  .band-text h2 { font-size: clamp(1.25rem, 1.75vw, 1.9rem); line-height: 1.12; font-weight: 800; font-variation-settings: 'wdth' 114; letter-spacing: -.01em; text-wrap: balance; }
+  .band-text h2 .short { display: none; }
+  .band-text p { margin-top: .6em; color: #D5DCE2; line-height: 1.42; text-wrap: pretty; }
+  .band-text dl { display: none; grid-template-columns: 1fr 1fr; gap: 16px 20px; margin-top: auto; padding-top: 14px; }
+  .band-text dl[data-n] { display: grid; }
+  .band-text dl[data-n="2"] :global(div:nth-child(n + 3)) { display: none; }
+  .band-text dl :global(div) { display: flex; flex-direction: column-reverse; justify-content: flex-end; }
+  .band-text dl :global(dd) { margin: 0; font-size: 1.9rem; line-height: 1; font-weight: 700; font-variation-settings: 'wdth' 76; }
+  .band-text dl :global(dt) { margin-top: 4px; font-size: .875rem; line-height: 1.3; color: var(--on-night-2); }
+  .band-go { display: flex; gap: 10px; margin-top: auto; padding-top: 14px; }
+  .band-text dl[data-n] + .band-go { margin-top: 0; }
+  .band-go .main { min-width: 7.5rem; }
+
+  /* parts and levels */
+  .parts { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 11px 0; }
+  .set { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .set-name { flex: none; margin-right: 4px; white-space: nowrap; font-size: .875rem; font-weight: 600; color: var(--on-night-2); }
+  .chip { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--night-2); color: var(--on-night); font: inherit; font-size: .875rem; line-height: 1; white-space: nowrap; cursor: pointer; }
+  .chip i { font-style: normal; color: var(--on-night-2); font-variant-numeric: tabular-nums; }
+  .chip:hover { border-color: var(--signal); }
+  .chip[aria-pressed="true"] { background: var(--signal); border-color: var(--signal); color: var(--day-ink); }
+  .chip[aria-pressed="true"] i { color: var(--day-ink); }
+
+  /* three small squares: one filled is mid, two is senior, three is staff */
+  .lvl { flex: none; width: 19px; height: 5px; background: linear-gradient(90deg, #C3CDD6 calc(var(--l) * 7px), rgba(125, 137, 148, .42) 0); -webkit-mask: repeating-linear-gradient(90deg, #000 0 5px, transparent 5px 7px); mask: repeating-linear-gradient(90deg, #000 0 5px, transparent 5px 7px); }
+  .chip[aria-pressed="true"] .lvl, .names a.on .lvl { background: linear-gradient(90deg, var(--day-ink) calc(var(--l) * 7px), rgba(21, 32, 43, .3) 0); }
+
+  /* the 60 names */
+  .names { --row: clamp(1.5rem, 2.6vh, 1.75rem); display: grid; grid-template-columns: repeat(9, auto); justify-content: space-between; gap: 0 4px; margin: 0 -6px; }
+  .group h2 { font-size: .9375rem; line-height: 1.3; font-weight: 700; }
+  .group h2 button { display: block; min-height: 24px; margin-bottom: 4px; padding: 0 6px; font: inherit; color: inherit; background: none; border: 0; border-radius: 4px; white-space: nowrap; cursor: pointer; }
+  .group h2 button:hover { text-decoration: underline; text-underline-offset: .2em; }
+  .group h2 button[aria-pressed="true"] { background: var(--signal); color: var(--day-ink); }
+  .names a { display: flex; align-items: center; gap: 7px; height: var(--row); padding: 0 6px; border-radius: 4px; font-size: .875rem; line-height: 1; color: #D5DCE2; text-decoration: none; white-space: nowrap; }
+  .names a:hover { background: var(--night-3); color: var(--on-night); }
+  .names a.dim { color: var(--on-night-3); } .names a.dim .lvl { opacity: .45; }
+  .names a.on { background: var(--signal); color: var(--day-ink); }
+  .names a.on .lvl { opacity: 1; }
+
+  /* not enough width for nine columns: the groups flow into fewer */
+  @media (max-width: 1299px) {
+    .names { display: block; columns: 5; column-gap: 12px; }
+    .group { break-inside: avoid; padding-bottom: 14px; }
+  }
+  @media (min-width: 1300px) and (max-width: 1420px) { .names a { gap: 5px; padding: 0 4px; font-size: .8125rem; } .names { gap: 0; margin: 0 -4px; } .group h2 button { padding: 0 4px; } }
+  @media (min-width: 981px) and (max-width: 1560px) { .chip { padding: 0 8px; font-size: .8125rem; } .set { gap: 5px; } .levels .set-name { display: none; } }
+  @media (min-width: 981px) and (max-width: 1360px) { .chip { padding: 0 6px; } .set { gap: 4px; } }
+  @media (min-width: 1800px) and (max-aspect-ratio: 21/10) { .names a { font-size: .9375rem; } .group h2 { font-size: 1rem; } }
+  /* a laptop with the browser's bars open */
+  @media (min-width: 981px) and (max-height: 830px) {
+    .wall h1 { font-size: 3rem; }
+    .wall-head p { margin-top: .5em; }
+    .parts { padding: 9px 0; }
+    .band-text { padding-block: 12px; } .band-text p { font-size: .9375rem; line-height: 1.38; } .band-go { padding-top: 8px; }
+  }
+  /* wide and short: the picture on the left at full height, everything to choose from on the right */
+  @media (min-width: 1700px) and (min-aspect-ratio: 21/10) {
+    .wall-in { grid-template-columns: minmax(0, 1fr) 60rem; grid-template-rows: auto auto minmax(0, 1fr); column-gap: clamp(20px, 1.6vw, 44px); }
+    .wall-head { grid-column: 1 / -1; }
+    .band { grid-row: 2 / span 2; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 10rem; }
+    .band-text { flex-direction: row; align-items: center; gap: 2.2rem; padding-block: 0; border-left: 0; border-top: 1px solid var(--line); }
+    .band-words { flex: 1 1 26rem; min-width: 26rem; max-width: 44em; }
+    .band-text h2 { font-size: 1.6rem; }
+    .band-text dl { grid-template-columns: repeat(4, 8.2rem); gap: 0 1.2rem; margin: 0 0 0 auto; padding: 0; align-items: start; }
+    .band-text dl[data-n="2"] { grid-template-columns: repeat(2, 8.2rem); }
+    .band-go { flex: none; margin: 0; padding: 0; }
+    .parts { justify-content: flex-start; gap: 6px; padding-top: 0; } .set { display: contents; } .levels .set-name { margin-left: 14px; }
+    .names { --row: clamp(1.5rem, calc((100svh - 25.9rem) / 14), 2.7rem); display: block; columns: 5; column-gap: 8px; }
+    .names a { font-size: clamp(.9375rem, 1.6svh, 1.0625rem); }
+    .group h2 { font-size: 1.0625rem; }
+    .group { break-inside: avoid; padding-bottom: clamp(8px, 1.6vh, 20px); }
   }
 
-  /* Hero */
-  .hero { padding: 48px 0 40px; }
-  .hero__title {
-    font-size: clamp(2.5rem, 6vw, 4.5rem);
-    font-weight: 800;
-    font-variation-settings: 'wdth' 125;
-    line-height: 0.98;
-    letter-spacing: -0.025em;
-    color: var(--ink);
-    margin: 0 0 20px;
-    max-width: 14em;
+  @media (max-width: 980px) {
+    .wall-in { grid-template-rows: auto auto auto auto; }
+    .wall-head { grid-template-columns: minmax(0, 1fr); }
+    .band { height: 30rem; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+    .band-text { contain: none; border-left: 0; border-top: 1px solid var(--line); }
+    .band-text dl[data-n] { display: none; }
+    .names { columns: 4; }
   }
-  .hero__sub {
-    font-size: 1.25rem;
-    line-height: 1.45;
-    color: var(--ink);
-    max-width: 38em;
-    margin: 0;
-  }
-  .hero__stats {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 16px 48px;
-    margin: 32px 0 0;
-  }
-  .hero__stats div { display: flex; flex-direction: column-reverse; }
-  .hero__stats dd {
-    margin: 0;
-    font-size: 2.25rem;
-    font-weight: 700;
-    font-variation-settings: 'wdth' 72;
-    line-height: 1;
-    font-variant-numeric: tabular-nums;
-  }
-  .hero__stats dt { margin-top: 6px; font-size: 0.875rem; color: var(--ink-2); }
-
-  /* Filters */
-  .filters {
-    position: sticky;
-    top: var(--nav-h);
-    z-index: 30;
-    background: var(--paper);
-    border-top: 1.5px solid var(--ink);
-    border-bottom: 1px solid var(--rule);
-  }
-  .filters__inner {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding-top: 16px;
-    padding-bottom: 16px;
-  }
-  .filters__row {
-    display: grid;
-    grid-template-columns: 4rem minmax(0, 1fr);
-    align-items: start;
-    gap: 12px;
-  }
-  .filters__label { font-size: 0.875rem; font-weight: 700; padding-top: 6px; }
-  .filter-group { display: flex; flex-wrap: wrap; gap: 8px; }
-
-  .fchip {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font: inherit;
-    font-size: 0.875rem;
-    line-height: 1.2;
-    padding: 6px 12px;
-    border-radius: 4px;
-    border: 1px solid var(--rule-strong);
-    background: transparent;
-    color: var(--ink);
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .fchip:hover { border-color: var(--ink); }
-  .fchip[aria-pressed="true"] {
-    background: var(--signal);
-    border-color: var(--ink);
-    color: var(--on-signal);
-    font-weight: 700;
-  }
-  .fchip[aria-pressed="true"] :global(.meter i) { border-color: var(--on-signal); }
-  .fchip[aria-pressed="true"] :global(.meter i.on) { background: var(--on-signal); }
-
-  .filters__bottom {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    flex-wrap: wrap;
-  }
-  .search-wrap { flex: 1; max-width: 360px; display: block; }
-  .search-input {
-    width: 100%;
-    font: inherit;
-    font-size: 0.9375rem;
-    color: var(--ink);
-    background: var(--panel);
-    border: 1px solid var(--ink);
-    border-radius: 0;
-    padding: 8px 12px;
-  }
-  .search-input::placeholder { color: var(--ink-2); }
-  .search-input:focus { outline: 3px solid var(--signal); outline-offset: 0; }
-  .search-input::-webkit-search-cancel-button { display: none; }
-
-  .q-count { font-size: 0.9375rem; color: var(--ink-2); margin: 0; white-space: nowrap; }
-  .q-count strong { color: var(--ink); font-weight: 700; font-variant-numeric: tabular-nums; }
-
+  @media (max-width: 760px) { .names { columns: 3; } }
   @media (max-width: 640px) {
-    /* On phones the filters scroll with the page so the list keeps the screen */
-    .filters { position: static; }
-    .filters__row { grid-template-columns: 1fr; gap: 6px; }
-    .filters__label { padding-top: 0; }
-    .search-wrap { max-width: none; flex-basis: 100%; }
+    .wall-in { padding-top: 6px; }
+    .wall h1 { font-size: calc((100vw - 2 * var(--pad)) / 13); }
+    .wall-head { gap: 12px; margin-bottom: 12px; }
+    .wall-head p { margin-top: 8px; font-size: 1rem; line-height: 1.4; }
+    .find-top { margin-bottom: 6px; } .find input { height: 48px; } .find-top label { font-size: .875rem; } .wall-head .count { font-size: .875rem; line-height: 1.3; } .count :global(.of) { display: none; }
+    .band { height: calc(100svh - var(--nav-h) - 15.4rem); min-height: 15rem; }
+    .band-text { position: relative; padding: 10px 12px 12px; }
+    .band-text h2 { padding-right: 6.2rem; font-size: 1.125rem; line-height: 40px; white-space: nowrap; }
+    .band-text h2 .long { display: none; } .band-text h2 .short { display: inline; }
+    .band-text p { margin-top: 6px; font-size: .875rem; line-height: 1.42; min-height: 4.26em; }
+    .band-go { position: absolute; right: 12px; top: 10px; padding: 0; } .band-go .main { min-width: 5.4rem; min-height: 40px; }
+    .band-text { overflow: visible; } #playPause { position: absolute; right: -4px; top: -54px; min-height: 36px; padding: 0 12px; font-size: .875rem; }
+    .parts { flex-flow: column nowrap; align-items: stretch; gap: 10px; padding: 14px 0; }
+    .set { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 calc(-1 * var(--pad)); padding: 0 var(--pad); } .set::-webkit-scrollbar { display: none; }
+    .chip { min-height: 40px; padding: 0 12px; }
+    .names { --row: 36px; columns: 2; }
+    .group h2 button { min-height: 40px; font-size: 1.0625rem; }
+    .names a { font-size: .9375rem; }
   }
-
-  /* List */
-  .grid-section {
-    flex: 1;
-    padding: 8px 0 72px;
+  /* a small picture: draw it wider than the screen and let the camera move along it, so the names can be read */
+  @media (max-width: 640px) and (prefers-reduced-motion: no-preference) {
+    .band-view canvas { width: 170%; animation: along 11s cubic-bezier(.45, 0, .55, 1) infinite alternate; }
+    [data-paused] .band-view canvas { animation-play-state: paused; }
+    @keyframes along { 0%, 8% { transform: none; } 92%, 100% { transform: translateX(-41.18%); } }
   }
-  .q-grid { display: flex; flex-direction: column; }
-
-  .no-results {
-    color: var(--ink-2);
-    font-size: 1rem;
-    padding: 48px 0;
-    display: flex;
-    align-items: center;
-    gap: 16px;
-    flex-wrap: wrap;
-  }
-  .no-results[hidden] { display: none; }
-  .clear-btn {
-    font: inherit;
-    font-size: 0.9375rem;
-    color: var(--ink);
-    background: transparent;
-    border: 1px solid var(--ink);
-    padding: 6px 12px;
-    cursor: pointer;
-  }
-  .clear-btn:hover { background: var(--signal); color: var(--on-signal); }
-
-  .pagefind-wrap { margin-top: 2rem; }
+  @media (max-width: 640px) and (max-height: 600px) { .band-text p { display: none; } .find-top { position: absolute; clip-path: inset(50%); } .band { height: calc(100svh - var(--nav-h) - 13.6rem); } }
 </style>
 
-<!-- ─── Client-side filter logic ─────────────────── -->
 <script>
-  function initFilters() {
-    const params = new URLSearchParams(location.search);
-    let activeCat  = params.get('category')   || 'all';
-    let activeDiff = params.get('difficulty')  || 'all';
-    let query      = params.get('q')           || '';
-
-    const cards    = Array.from(document.querySelectorAll<HTMLElement>('.q-card'));
-    const countEl  = document.getElementById('q-num');
-    const noRes    = document.getElementById('no-results') as HTMLElement | null;
-    const searchEl = document.getElementById('search-input') as HTMLInputElement | null;
-
-    // Only run on the index page (cards must exist)
-    if (!cards.length) return;
-
-    function applyFilters() {
-      let visible = 0;
-      const lq = query.toLowerCase();
-
-      cards.forEach(card => {
-        const catOk  = activeCat  === 'all' || card.dataset.category  === activeCat;
-        const diffOk = activeDiff === 'all' || card.dataset.difficulty === activeDiff;
-        const textOk = !lq ||
-          (card.dataset.title ?? '').includes(lq) ||
-          (card.dataset.tags  ?? '').includes(lq);
-
-        const show = catOk && diffOk && textOk;
-        card.hidden = !show;
-        if (show) visible++;
-      });
-
-      if (countEl) countEl.textContent = String(visible);
-      if (noRes) noRes.hidden = visible > 0;
-
-      // Sync URL (replace state so back button works correctly)
-      const np = new URLSearchParams();
-      if (activeCat  !== 'all') np.set('category',   activeCat);
-      if (activeDiff !== 'all') np.set('difficulty',  activeDiff);
-      if (query)                np.set('q',           query);
-      history.replaceState({}, '', np.toString() ? `?${np}` : location.pathname);
-
-      // Sync chip states
-      document.querySelectorAll<HTMLElement>('[data-filter-cat]').forEach(b => {
-        b.setAttribute('aria-pressed', String(b.dataset.filterCat === activeCat));
-      });
-      document.querySelectorAll<HTMLElement>('[data-filter-diff]').forEach(b => {
-        b.setAttribute('aria-pressed', String(b.dataset.filterDiff === activeDiff));
-      });
-    }
-
-    // Category chips — fresh listeners on every page-load
-    document.querySelectorAll<HTMLElement>('[data-filter-cat]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        activeCat = btn.dataset.filterCat!;
-        applyFilters();
-      });
-    });
-
-    // Difficulty chips
-    document.querySelectorAll<HTMLElement>('[data-filter-diff]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        activeDiff = btn.dataset.filterDiff!;
-        applyFilters();
-      });
-    });
-
-    // Search
-    if (searchEl) {
-      searchEl.value = query;
-      searchEl.addEventListener('input', () => {
-        query = searchEl.value;
-        applyFilters();
-      });
-    }
-
-    // Clear filters button
-    document.getElementById('clear-filters')?.addEventListener('click', () => {
-      activeCat = 'all'; activeDiff = 'all'; query = '';
-      if (searchEl) searchEl.value = '';
-      applyFilters();
-    });
-
-    // Apply immediately (reads current URL params)
-    applyFilters();
-  }
-
-  // astro:page-load fires after every navigation (including the initial load),
-  // so event listeners and URL params are always re-initialized on fresh DOM.
-  document.addEventListener('astro:page-load', initFilters);
+  import { startWall } from '../scripts/wall.js';
+  let stop: (() => void) | null = null;
+  document.addEventListener('astro:page-load', () => { stop?.(); stop = startWall(); });
+  document.addEventListener('astro:before-swap', () => { stop?.(); stop = null; });
 </script>

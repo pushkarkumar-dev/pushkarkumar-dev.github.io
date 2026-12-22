@@ -1,0 +1,4 @@
+[
+  { "name": "A flood of new orders", "story": "A shop opens a giant sale, and every order needs an ID for its row. Ten times the normal traffic arrives.", "traffic": 10, "goal": 99, "lesson": "Two more generators are enough, because they never ask each other. Each ID generator has its own clock, its own counter and its own machine number." },
+  { "name": "A city full of sensors", "story": "All the sensors of a big city start to save what they measure. Twenty times the normal traffic asks for IDs.", "traffic": 20, "goal": 99, "lesson": "ZooKeeper needed no copy. It gives each new ID generator a machine number once, at the start, and is not asked for IDs. There is room for 1024 machines." }
+]

@@ -1,0 +1,45 @@
+{
+  "one": "A million events a second cannot all be counted in one place. Workers count roughly, and only the likely winners go on.",
+  "load": { "n": 1000000, "unit": "events a second" },
+  "numbers": [["1M events/sec", "come in"], ["40 KB", "per counting table, for any number of items"], ["1000×", "fewer updates reach Redis"], ["30 seconds", "until a new trend shows up"]],
+  "nodes": {
+    "user": { "t": "Users", "sub": "post, watch, search", "k": "people", "at": [0, 1], "what": "Make the events, and also open the trending list." },
+    "kafka": { "t": "Kafka", "sub": "10 partitions", "k": "queue", "cap": 6, "at": [1, 0], "what": "Takes every event. The same hashtag always goes to the same partition, so one worker sees all of it." },
+    "local": { "t": "Kafka Streams", "sub": "rough count per partition", "k": "worker", "at": [2, 0], "cap": 3, "what": "Counts in a small fixed table (a count-min sketch). Its counts can be a bit too high, never too low." },
+    "cand": { "t": "Candidates", "sub": "top 1000 per partition", "k": "queue", "at": [3, 0], "what": "The short lists of all workers. This is all that is left of the big stream." },
+    "agg": { "t": "Aggregator", "sub": "merges the short lists", "k": "worker", "at": [4, 0], "cap": 8, "what": "Adds the lists together and lets old scores fade, so the list shows what is hot now." },
+    "redis": { "t": "Redis", "sub": "sorted list of scores", "k": "cache", "at": [4, 1], "what": "Keeps the 10,000 best candidates in order, one list per time window and country." },
+    "hist": { "t": "Cassandra", "sub": "a snapshot every 30 s", "k": "db", "at": [5, 0], "cap": 20, "what": "Keeps old lists for 7 days. It answers what was trending last Tuesday." },
+    "api": { "t": "Trending API", "sub": "reads a finished list", "k": "app", "at": [2, 2], "cap": 12, "what": "Asks Redis for the top entries. It never counts anything itself." },
+    "cdn": { "t": "CDN cache", "sub": "copy of up to 30 s", "k": "edge", "at": [1, 2], "what": "Everybody in a country sees the same list, so one copy near the users serves them all." },
+    "ws": { "t": "WebSocket server", "sub": "live dashboards", "k": "door", "at": [4, 2], "cap": 20, "what": "Holds open connections and sends the new list, so dashboards do not have to ask." }
+  },
+  "links": [["user", "kafka"], ["kafka", "local"], ["local", "cand"], ["cand", "agg"], ["agg", "redis"], ["agg", "hist"], ["user", "cdn"], ["cdn", "api"], ["api", "redis"], ["redis", "ws"]],
+  "flows": [
+    { "name": "Count a hashtag", "share": 80, "steps": [
+      ["user", "kafka", "Someone uses #WorldCup. The event is stored in Kafka and the app moves on."],
+      ["kafka", "local", "A worker counts it in a table of 40 KB. The table never grows, even with 1B different items."],
+      ["local", "cand", "Every 10 seconds the worker names its top 1000. All other items stay behind."],
+      ["cand", "agg", "One service collects the lists of all 10 partitions."],
+      ["agg", "redis", "It adds the counts to the scores in Redis and cuts everything below place 10,000."]
+    ] },
+    { "name": "Open the trending list", "share": 19, "steps": [
+      ["user", "cdn", "Someone opens the trending page. The CDN usually has a list that is less than 30 seconds old.", { "stop": 0.9 }],
+      ["cdn", "api", "If its copy is too old, it asks the API."],
+      ["api", "redis", "The list is already sorted in Redis. The API reads the top and is done in under 5 ms."],
+      ["api", "user", "The list appears."]
+    ] },
+    { "name": "Refresh the lists", "share": 1, "steps": [
+      ["agg", "redis", "Every 30 seconds all scores shrink a little. A hashtag stays on top only if people keep using it.", { "later": true }],
+      ["agg", "hist", "A snapshot of the list goes into Cassandra, for questions about the past.", { "later": true }],
+      ["redis", "ws", "The new list goes to the server with the open connections."],
+      ["ws", "user", "All live dashboards change at the same moment."]
+    ] }
+  ],
+  "breaks": {
+    "local": "Exact counts for 100M hashtags need about 7.6 GB for each time window. A trending list does not need them, it needs the right order.",
+    "redis": "One Redis handles about 100K to 500K operations a second. With one update per event it would get 1M.",
+    "agg": "Without fading scores, the same few giants stay on top every day. That is a list of the most popular, not of what is trending.",
+    "cdn": "The list changes only every 30 seconds. Without the copy, every page view would go all the way to Redis."
+  }
+}

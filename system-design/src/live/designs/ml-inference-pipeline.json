@@ -1,0 +1,54 @@
+{
+  "one": "Puts new AI models live safely. Each one first gets copies of real requests, then a few users, and can be undone in seconds.",
+  "load": { "n": 100000, "unit": "predictions a second" },
+  "numbers": [["100K", "predictions a second at peak"], ["< 50ms", "for a prediction, start to end"], ["32", "requests in one GPU batch"], ["30 seconds", "at most, to undo a bad model"]],
+  "nodes": {
+    "client": { "t": "Client app", "sub": "needs a prediction", "k": "people", "at": [0, 1], "what": "Sends a request with a user ID and waits for the prediction." },
+    "router": { "t": "Model router", "sub": "who gets which version", "k": "door", "at": [1, 1], "what": "Splits the traffic between model versions. It rereads the percentages from Redis every second." },
+    "prod": { "t": "Production model", "sub": "v2, almost everyone", "k": "brain", "at": [2, 1], "what": "The version that is known to work, already loaded on its GPUs. It answers requests in batches of up to 32." },
+    "canary": { "t": "Canary model", "sub": "v3, a few real users", "k": "brain", "at": [2, 0], "what": "A new version that serves a small share of real users: 1%, then 5%, then 20%, then everyone." },
+    "shadow": { "t": "Shadow model", "sub": "v4, nobody sees it", "k": "brain", "at": [2, 2], "what": "The newest version. It works on copies of real requests, and its answers are only saved." },
+    "fs": { "t": "Feature store", "sub": "Redis and DynamoDB", "k": "cache", "at": [3, 1], "what": "Facts about each user that the models need, computed ahead of time." },
+    "rb": { "t": "Rollback control", "sub": "watches Prometheus", "k": "clock", "at": [1, 0], "what": "Compares the canary with production every 10 seconds, and turns the canary off by itself if it does worse." },
+    "cmp": { "t": "Comparison job", "sub": "every hour", "k": "worker", "at": [3, 2], "what": "Puts the shadow answers next to the production answers for the same requests." },
+    "reg": { "t": "Model registry", "sub": "every version and status", "k": "files", "at": [4, 0], "what": "Stores the model files and how far each version has come. Servers load from it before they take traffic." }
+  },
+  "links": [["client", "router"], ["router", "prod"], ["router", "canary"], ["router", "shadow"], ["prod", "fs"], ["canary", "fs"], ["shadow", "fs"], ["canary", "rb"], ["rb", "router"], ["shadow", "cmp"], ["cmp", "reg"], ["reg", "canary"]],
+  "flows": [
+    { "name": "Get a prediction", "share": 90, "steps": [
+      ["client", "router", "A request comes in. The router hashes the user ID to a number, and the number decides the model version."],
+      ["router", "prod", "Most users go to the proven model. It waits up to 5 ms to collect more requests for one batch."],
+      ["prod", "fs", "It looks up facts about these users. This often takes longer than the model itself.", { "skip": true }],
+      ["prod", "client", "The GPU works on up to 32 requests at once, and each user gets their own answer."]
+    ] },
+    { "name": "Test a model in shadow", "share": 5, "steps": [
+      ["client", "router", "Another request, and a brand-new model to test."],
+      ["router", "prod", "The user is served by the proven model, as always."],
+      ["prod", "client", "The answer goes out. The test cannot slow it down or change it."],
+      ["router", "shadow", "A copy of the same request goes to the new model.", { "later": true }],
+      ["shadow", "fs", "It reads the same facts as the real one.", { "skip": true }],
+      ["shadow", "cmp", "Its answers are saved. Every hour they are compared with the real ones."],
+      ["cmp", "reg", "If they agree often enough, typically 90%, the version may move on to real users."],
+      ["reg", "canary", "It is loaded on its own servers first. That takes 30–60 seconds, and no request waits for it."]
+    ] },
+    { "name": "Try it on a few users", "share": 5, "steps": [
+      ["client", "router", "This user's number is below 5, so they belong to the 5% who try the new model."],
+      ["router", "canary", "They always get the new version, so their experience stays the same from visit to visit."],
+      ["canary", "fs", "It reads its facts from the same store.", { "skip": true }],
+      ["canary", "client", "The user gets a real answer from the new model."],
+      ["canary", "rb", "Its errors and speed are measured next to the old version.", { "later": true }]
+    ] },
+    { "name": "Undo a bad model", "share": 0.1, "steps": [
+      ["canary", "rb", "The new model starts to make errors, or takes twice as long. A check every 10 seconds sees it.", { "later": true }],
+      ["rb", "router", "The controller sets the old version back to 100% and pages the engineer on call."],
+      ["router", "prod", "Within 30 seconds everyone is back on the old model, and no person had to step in."]
+    ] }
+  ],
+  "breaks": {
+    "shadow": "Tests on old data miss bugs in how live data is prepared. Skipping the shadow step is the most common cause of a rollback.",
+    "canary": "With 1% of the traffic it already sees 1,000 requests a second. That is enough to find crashes within minutes, on very few users.",
+    "fs": "Reading features can take 45 ms and the model 3 ms. If the store fails, the model answers with older or average values, never with an error.",
+    "prod": "A GPU is wasted on one request at a time. The wait for a full batch is short in quiet hours and longer when traffic is high.",
+    "rb": "A bad model gives no error message of its own. It has to be compared with the old one, on errors, speed and business results."
+  }
+}

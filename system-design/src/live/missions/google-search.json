@@ -1,0 +1,4 @@
+[
+  { "name": "The whole world asks", "story": "Something big happens, and everybody wants to read about it. Ten times the normal number of searches arrives. Keep the results coming.", "traffic": 10, "goal": 99, "lesson": "A search has to pass every step from Load balancer to Snippet generator, so each needed help, the Index shards most. The Web crawler and Indexer needed none, because no search waits for them." },
+  { "name": "No new pages", "story": "The Fresh index stops on a busy news day, with eight times the normal traffic. People should still get their results.", "traffic": 8, "off": "fresh", "goal": 99, "lesson": "Searches go on, only the newest pages are missing. The Index shards are asked in every search, so they needed the copies. One index cannot be complete and new at once, so the design has two." }
+]

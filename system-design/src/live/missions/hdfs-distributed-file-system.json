@@ -1,0 +1,4 @@
+[
+  { "name": "All jobs start at midnight", "story": "All Spark jobs of the night start in the same minute. Twelve times the normal traffic arrives, and each job first asks where its blocks are.", "traffic": 12, "goal": 99, "lesson": "The Active NameNode is asked about every file, so it fills up first. The DataNodes still have room, because the data goes straight between them and the job." },
+  { "name": "A DataNode dies", "story": "DataNode 1 dies while eight times the normal traffic arrives. Its disks held the first copy of many blocks.", "traffic": 8, "off": "dn1", "goal": 99, "lesson": "DataNode 1 needed no replacement right away. Its blocks are on two other machines. The Active NameNode and the JournalNodes needed copies because of the traffic." }
+]

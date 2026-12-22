@@ -1,0 +1,48 @@
+{
+  "one": "A build is split into small steps that run side by side. A step whose inputs did not change is never built again.",
+  "load": { "n": 34, "unit": "builds a minute" },
+  "numbers": [["10,000", "builds a day"], ["70%", "of steps already built before, in a big repo"], ["1,088", "steps can run at once at the peak"], ["5%", "of users try a new version first"]],
+  "nodes": {
+    "eng": { "t": "Engineer", "sub": "pushes a commit", "k": "people", "at": [0, 1], "what": "Pushes code to GitHub or GitLab and waits for a green check." },
+    "hook": { "t": "Webhook handler", "sub": "what did this change?", "k": "app", "at": [1, 1], "cap": 12, "what": "Checks that the push is genuine, then finds the parts of the big repo that depend on the changed files." },
+    "sched": { "t": "DAG scheduler", "sub": "which step comes when", "k": "clock", "at": [2, 1], "cap": 12, "what": "Reads the pipeline as a graph (a DAG): some steps must wait for others, the rest can run at the same time." },
+    "queue": { "t": "Kafka", "sub": "steps ready to run", "k": "queue", "at": [3, 1], "what": "Holds the steps until a worker is free. On a busy afternoon the line grows here." },
+    "work": { "t": "Build workers", "sub": "200 warm, more on demand", "k": "worker", "at": [4, 1], "what": "Take one step at a time. 200 are always warm, and up to 900 more start when the line grows." },
+    "cache": { "t": "Build cache", "sub": "S3, named by content", "k": "cache", "at": [4, 0], "what": "Finished results. The name is a hash (a fingerprint) of all inputs, so the same inputs always find the same result." },
+    "box": { "t": "Sandbox", "sub": "a fresh container", "k": "worker", "at": [5, 0], "cap": 11, "what": "Runs one step in a new container that is thrown away afterwards. Nothing leaks from one build into the next." },
+    "logs": { "t": "Log store", "sub": "S3, kept for 90 days", "k": "files", "at": [4, 2], "what": "Everything the steps printed, compressed. About 100 GB a day." },
+    "reg": { "t": "Artifact registry", "sub": "Docker images, JARs", "k": "files", "at": [5, 1], "what": "The finished packages. Equal layers are stored once, which saves about 70% of the space." },
+    "dep": { "t": "Deploy service", "sub": "Helm, step by step", "k": "app", "at": [6, 1], "cap": 12, "what": "Brings a new version to production slowly and takes it back when the numbers get worse." },
+    "k8s": { "t": "Kubernetes", "sub": "production, 3 regions", "k": "app", "at": [6, 2], "cap": 12, "what": "Runs the live services. It can send a small part of the users to the new version." }
+  },
+  "links": [["eng", "hook"], ["hook", "sched"], ["sched", "queue"], ["queue", "work"], ["work", "cache"], ["work", "box"], ["work", "logs"], ["work", "reg"], ["dep", "reg"], ["dep", "k8s"]],
+  "flows": [
+    { "name": "Push a commit", "share": 40, "steps": [
+      ["eng", "hook", "An engineer pushes a commit. The handler works out which projects it touches and leaves out all others."],
+      ["hook", "sched", "The scheduler turns the pipeline file into a graph of steps: lint, test, build, package."],
+      ["sched", "queue", "Steps that do not wait for each other go into Kafka together."],
+      ["queue", "work", "Free workers pick them up and run them at the same time. 30 minutes of work can finish in 5."],
+      ["work", "eng", "The result shows up on the pull request."]
+    ] },
+    { "name": "Run one step", "share": 50, "steps": [
+      ["work", "cache", "Before it builds, the worker asks: were these exact inputs built before? About 70% of the time, yes.", { "stop": 0.7 }],
+      ["work", "box", "If not, the step runs in a fresh container that sees only the files it asked for."],
+      ["work", "cache", "The new result goes into the cache under its fingerprint. The next build can skip this step.", { "later": true }],
+      ["work", "logs", "The output is saved, so a failed test can be read later.", { "later": true }],
+      ["work", "reg", "Finished images and packages go to the registry.", { "later": true }]
+    ] },
+    { "name": "Ship a new version", "share": 10, "steps": [
+      ["dep", "reg", "All steps passed. The deploy service takes the finished image."],
+      ["dep", "k8s", "Only 5% of the traffic goes to the new version at first. This is called a canary."],
+      ["k8s", "dep", "For 10 minutes, errors and speed are compared with the old version. If they get worse, it rolls back by itself."],
+      ["dep", "k8s", "All good? Then 25%, 50%, and finally everyone."]
+    ] }
+  ],
+  "breaks": {
+    "cache": "The fingerprint must include the build tools too. Leave out the JDK version, and after an upgrade the cache hands out old results.",
+    "work": "A new machine needs about 90 seconds to start. The 200 warm workers carry the first wave of a rush.",
+    "box": "A bad package from the internet can only reach what this one step was given, not the secrets of other builds.",
+    "dep": "If the error rate rises by more than 0.5 percentage points, the old version comes back without waiting for a person.",
+    "queue": "When 1,000 engineers push before a long weekend, the steps wait here, and release builds go first."
+  }
+}

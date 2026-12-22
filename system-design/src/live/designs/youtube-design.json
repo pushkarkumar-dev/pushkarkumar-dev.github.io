@@ -1,0 +1,50 @@
+{
+  "one": "Every video is cut into 6-second pieces that never change. Copies wait near the viewers, so 99% of requests never reach storage.",
+  "load": { "n": 41700000, "unit": "streams at once" },
+  "numbers": [["41.7 million", "streams at once"], ["99%", "of pieces found at the CDN edge"], ["500 hours", "of video uploaded every minute"], ["70%", "of watch time comes from suggestions"]],
+  "nodes": {
+    "creator": { "t": "Creator", "sub": "uploads a video", "k": "people", "at": [0, 0], "what": "Sends a raw file, often several gigabytes, in pieces of 256 MB." },
+    "viewer": { "t": "Viewer", "sub": "watches", "k": "people", "at": [0, 1], "what": "The player loads a few pieces ahead and picks the quality of each one." },
+    "edge": { "t": "CDN edge", "sub": "hundreds of places", "k": "edge", "at": [1, 1], "what": "Holds the popular videos close to viewers. Pieces never change, so a copy stays good for a year." },
+    "region": { "t": "Regional cache", "sub": "bigger, further away", "k": "edge", "at": [2, 1], "what": "Stands behind all edges in one part of the world and keeps rarely watched videos for 7 days." },
+    "s3": { "t": "S3 storage", "sub": "raw files and pieces", "k": "files", "at": [3, 0], "cap": 5, "what": "Every raw upload and every finished piece. The CDN is there so that few requests come this far." },
+    "trans": { "t": "Transcoders", "sub": "one job per quality", "k": "worker", "at": [4, 1], "what": "Many workers encode the same video at the same time, each in another size." },
+    "api": { "t": "API servers", "sub": "links, views, lists", "k": "app", "at": [1, 2], "what": "Answer the small questions. The heavy video files never pass through them." },
+    "kafka": { "t": "Kafka", "sub": "videos to encode", "k": "queue", "at": [3, 2], "what": "Holds the encoding jobs, so an upload does not wait for them." },
+    "rec": { "t": "Recommender", "sub": "what to watch next", "k": "brain", "at": [1, 3], "what": "A fast model picks 500 out of 800 million videos. A slower, better one puts them in order." },
+    "count": { "t": "Redis", "sub": "counts the views", "k": "cache", "at": [2, 3], "what": "Adds up views in memory, millions every second." },
+    "db": { "t": "MySQL", "sub": "video details, totals", "k": "db", "at": [3, 3], "what": "Titles, status and view totals. It gets one update per video now and then, not one per view." }
+  },
+  "links": [["viewer", "edge"], ["edge", "region"], ["region", "s3"], ["viewer", "api"], ["api", "rec"], ["api", "count"], ["count", "db"], ["creator", "s3"], ["creator", "api"], ["api", "kafka"], ["kafka", "trans"], ["trans", "s3"]],
+  "flows": [
+    { "name": "Watch a video", "share": 80, "steps": [
+      ["viewer", "edge", "The player asks the nearest CDN edge for the next 6 seconds of video. 99% of the time they are there.", { "stop": 0.99 }],
+      ["edge", "region", "A video that few people watch is not at the edge. The edge asks the larger cache of its region."],
+      ["region", "s3", "Not there either? It comes from S3, and both caches keep a copy for the next viewer."],
+      ["edge", "viewer", "The player measures how fast each piece arrives and chooses the next one sharper or smaller."]
+    ] },
+    { "name": "Count a view", "share": 10, "steps": [
+      ["viewer", "api", "After 30 seconds of watching, the player reports one view."],
+      ["api", "count", "Redis adds one to a number in memory. A database could not write millions of views a second."],
+      ["count", "db", "Every 5 minutes, the totals are written to MySQL. That is why the number you see is a little old.", { "later": true }]
+    ] },
+    { "name": "Suggest the next video", "share": 9, "steps": [
+      ["viewer", "api", "The page asks what this person might watch next."],
+      ["api", "rec", "The recommender picks 500 candidates by taste, then scores how long you would watch each one."],
+      ["api", "viewer", "The best 20 appear beside the video, in about 150ms."]
+    ] },
+    { "name": "Upload a video", "share": 1, "steps": [
+      ["creator", "api", "A creator wants to upload. The API gives them a signed link."],
+      ["creator", "s3", "The file goes straight to S3 in pieces. If the connection drops, only the last piece is sent again."],
+      ["api", "kafka", "The creator sees 'processing' right away. The work itself goes into Kafka.", { "later": true }],
+      ["kafka", "trans", "Workers encode every size at the same time. The small ones come first, so the video can be watched early."],
+      ["trans", "s3", "The finished 6-second pieces are stored, and the video is ready."]
+    ] }
+  ],
+  "breaks": {
+    "edge": "The top 1% of videos bring about 99% of the views. If the edges missed them, the flood would be too much for any storage.",
+    "kafka": "Encoding an hour of video takes 10–20 minutes on one core. An upload that waited for it would time out in the browser.",
+    "count": "A viral video would send every view to the same row of the database. Counts may be 5 minutes behind, and that is on purpose.",
+    "api": "A 10 GB file cannot go through an API server like a small image. The API only signs the link."
+  }
+}

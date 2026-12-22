@@ -1,0 +1,4 @@
+[
+  { "name": "The AI models are down", "story": "The AI classifier goes down during a festival. Creators upload twelve times more than usual and want their posts saved.", "traffic": 12, "off": "ml", "goal": 99, "lesson": "Creators wait only for the Pre-upload scanner, so that is the box to copy. New content lines up in Kafka and gets its score when the AI classifier is back." },
+  { "name": "Midnight at the big party", "story": "It is party night all over the world. At midnight, creators upload 15 times more photos and videos than on a normal day.", "traffic": 15, "goal": 99, "lesson": "Every upload is compared with the Known-bad hashes before it is saved in the Object store, so both filled up too. The AI classifier works behind Kafka and needed no copy." }
+]

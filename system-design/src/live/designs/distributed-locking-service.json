@@ -1,0 +1,46 @@
+{
+  "one": "Only one service at a time may do the job. A lock is lent for a short time, and its number exposes anyone who comes too late.",
+  "load": { "n": 10000, "unit": "lock operations a second" },
+  "numbers": [["10,000", "lock operations a second"], ["3/5", "servers must agree on every change"], ["10–30 seconds", "is how long a lock is lent"], ["< 5 ms", "to get a lock in one datacenter"]],
+  "nodes": {
+    "a": { "t": "Service A", "sub": "wants to change an item", "k": "people", "at": [0, 0], "what": "Must hold the lock before it touches the data, and renews it while it works." },
+    "res": { "t": "Inventory table", "sub": "remembers the last token", "k": "db", "at": [0, 1], "what": "The data the lock protects. It refuses every write with a token lower than the highest one it has seen." },
+    "b": { "t": "Service B", "sub": "wants the same item", "k": "people", "at": [0, 2], "what": "Waits until the lock is free. It must never write at the same time as A." },
+    "lead": { "t": "Raft leader", "sub": "the only one who decides", "k": "clock", "at": [2, 1], "cap": 2, "spare": "The others elect a new leader in 300 to 900 ms. It already knows every lock, because the log is on all servers.", "what": "Every request goes through it, so there is one order. If two ask for a lock, one is first." },
+    "fol": { "t": "4 followers", "sub": "copy the leader's log", "k": "clock", "at": [3, 1], "what": "Nothing counts until three of the five servers have it on record. Two of them may fail." },
+    "rec": { "t": "Lock records", "sub": "who, token, until when", "k": "db", "at": [3, 0], "cap": 6, "what": "One small record per lock. All five servers keep the same records." },
+    "exp": { "t": "Expiry check", "sub": "finds leases that ended", "k": "clock", "at": [3, 2], "what": "Frees the lock when its time is up and nobody renewed it. A crashed service cannot block the others for ever." }
+  },
+  "links": [["a", "lead"], ["b", "lead"], ["a", "res"], ["b", "res"], ["lead", "rec"], ["lead", "fol"], ["lead", "exp"]],
+  "flows": [
+    { "name": "Use the lock", "share": 30, "steps": [
+      ["a", "lead", "Service A wants to change item 42 and asks for its lock."],
+      ["lead", "fol", "The leader sends the request to its followers. Once three of five servers have it, it is final."],
+      ["lead", "rec", "The lock is free, so A gets it for 30 seconds, with token 10042. The token only ever goes up."],
+      ["lead", "a", "A receives the lock and the token."],
+      ["a", "res", "A sends the token with its write. It is higher than the last one seen, so the write is accepted."],
+      ["a", "lead", "When the work is done, A gives the lock back."]
+    ] },
+    { "name": "Renew the lock", "share": 69, "steps": [
+      ["a", "lead", "A long job asks for more time every 10 seconds. That is a third of the 30 second lease."],
+      ["lead", "fol", "More time is a change too, so the majority has to agree."],
+      ["lead", "rec", "The end time moves. The token stays the same."],
+      ["lead", "a", "If no renewal gets through, A must stop at once. It may not wait until the time is up."]
+    ] },
+    { "name": "Survive a frozen service", "share": 1, "steps": [
+      ["a", "lead", "A gets the lock with token 99. Then it freezes for 18 seconds and misses its renewal."],
+      ["lead", "exp", "The 30 seconds are over and nobody asked for more time."],
+      ["lead", "fol", "The leader writes the release into the log, so all servers agree that the lock is free."],
+      ["lead", "b", "B was waiting. It gets the lock with token 100."],
+      ["b", "res", "B writes. The table now remembers 100."],
+      ["a", "res", "A wakes up, still believes it holds the lock, and writes with token 99."],
+      ["res", "a", "99 is lower than 100, so the write is refused. Nothing is damaged."]
+    ] }
+  ],
+  "breaks": {
+    "res": "The lock service cannot stop a client that woke up late. Only the protected data can, by refusing old tokens. Without that check, two services write at once.",
+    "exp": "Without an end time, a service that crashes keeps its lock for ever and nobody else can go on.",
+    "fol": "Redis Redlock trusts the clocks of its servers. If one clock jumps, two clients can hold the same lock. A majority in one log does not depend on clocks.",
+    "lead": "It is made for coordination, not for heavy traffic. For many more locks, split the names over several clusters."
+  }
+}

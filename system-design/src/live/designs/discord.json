@@ -1,0 +1,55 @@
+{
+  "one": "Each message goes to one community, called a guild. Discord finds who is online there and pushes it down their open connections.",
+  "load": { "n": 46296, "unit": "messages a second" },
+  "numbers": [["4 billion", "messages a day"], ["8 million", "connections open at the same time"], ["100ms", "at most until online members see it"], ["50,000", "people online at once in one huge guild"]],
+  "nodes": {
+    "client": { "t": "Discord app", "sub": "one open connection", "k": "people", "at": [0, 1], "what": "Sends messages with a normal request and hears everything new through one connection that stays open, a WebSocket." },
+    "voice": { "t": "Voice servers", "sub": "sound only", "k": "app", "at": [1, 0], "what": "Pass each speaker's sound on to the others without decoding it. A separate system with its own connection." },
+    "api": { "t": "Message API", "sub": "checks and saves", "k": "app", "at": [1, 1], "what": "Checks that you may write here, gives the message an ID made from the time, and saves it." },
+    "gw": { "t": "Gateway servers", "sub": "hold the connections", "k": "door", "at": [1, 2], "what": "Each one holds up to 1M open connections and pushes every event to the right people." },
+    "cass": { "t": "Cassandra", "sub": "by channel and week", "k": "db", "at": [2, 0], "what": "Keeps every message for good. Messages of one channel and one week lie together, newest first." },
+    "kafka": { "t": "Kafka", "sub": "in order, per guild", "k": "queue", "at": [2, 1], "what": "A waiting line between saving and delivering. Messages of one guild stay in order." },
+    "fan": { "t": "Fan-out service", "sub": "one message, many people", "k": "worker", "at": [3, 1], "what": "Turns one message into a delivery for every member who is online. Used for small and medium guilds." },
+    "redis": { "t": "Redis", "sub": "who is online, and where", "k": "cache", "at": [3, 2], "what": "Knows the online members of each guild and which gateway holds each person's connection." }
+  },
+  "links": [["client", "api"], ["client", "gw"], ["client", "voice"], ["api", "cass"], ["api", "kafka"], ["kafka", "fan"], ["kafka", "gw"], ["fan", "redis"], ["fan", "gw", { "bend": -0.3 }], ["gw", "redis"]],
+  "flows": [
+    { "name": "Send a message", "share": 85, "steps": [
+      ["client", "api", "You press enter. The Message API checks that you may write in this channel."],
+      ["api", "cass", "It saves the message in Cassandra. At least 2 of the 3 copies must confirm."],
+      ["api", "client", "Only then does your app hear that the message is sent."],
+      ["api", "kafka", "Now the others need it too. The API puts the message into Kafka and is done.", { "later": true }],
+      ["kafka", "fan", "The fan-out service takes it from the line."],
+      ["fan", "redis", "It asks Redis who is online in this guild and which gateway each of them is on. Offline members are not even listed."],
+      ["fan", "gw", "It calls each gateway once and names the people to reach there."],
+      ["gw", "client", "The gateways push the message down the open connections, and it appears on every screen."]
+    ] },
+    { "name": "Post in a huge guild", "share": 5, "steps": [
+      ["client", "api", "Someone posts in a guild with 50,000 people online."],
+      ["api", "cass", "Saved first, as always."],
+      ["api", "kafka", "Then into Kafka.", { "later": true }],
+      ["kafka", "gw", "Looking up 50,000 people one by one takes too long. For huge guilds, the gateways read the line themselves."],
+      ["gw", "client", "Each gateway gives the message to the members it already holds. No lookup needed."]
+    ] },
+    { "name": "Come online", "share": 8, "steps": [
+      ["client", "gw", "You open the app. It connects to a gateway and proves who you are."],
+      ["gw", "redis", "The gateway notes in Redis that you are online, and that your connection is here."],
+      ["gw", "client", "The app gets its list of guilds and is ready."],
+      ["client", "gw", "Every 41.25 seconds the app sends a sign of life."],
+      ["gw", "redis", "Each one keeps you online for another 120 seconds. When they stop coming, your status runs out by itself."]
+    ] },
+    { "name": "Join a voice channel", "share": 2, "steps": [
+      ["client", "api", "You click a voice channel."],
+      ["api", "client", "The answer is the address of the voice server for this channel."],
+      ["client", "voice", "The app opens a second connection and sends your voice straight there. It never touches Kafka."],
+      ["voice", "client", "The voice server passes on only the 3 to 5 loudest speakers."],
+      ["api", "kafka", "On the side, the guild is told that you joined.", { "later": true }]
+    ] }
+  ],
+  "breaks": {
+    "redis": "It lists online members only. With all 500,000 members of a big guild in there, every message would block Redis for tens of milliseconds.",
+    "cass": "Without a new partition each week, a busy channel piles up hundreds of millions of rows in one place, and reads run into timeouts.",
+    "fan": "One post can mean 50,000 pushes within 100ms. That is why huge guilds skip this box and the gateways read from Kafka directly.",
+    "gw": "After a short drop, the app resumes where it was: the gateway remembers the last 250 events of each session."
+  }
+}

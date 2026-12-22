@@ -1,9 +1,10 @@
 ---
-// No props — slot should contain bullet list or short paragraphs
+// No props — slot should contain bullet list or short paragraphs.
+// data-tldr: the stage above the article copies this list into its "In short" tab.
 ---
 
-<aside class="tldr" role="note" aria-label="Summary">
-  <p class="tldr__header">TL;DR</p>
+<aside class="tldr" data-tldr role="note" aria-label="Summary">
+  <p class="tldr__header">In short</p>
   <div class="tldr__body">
     <slot />
   </div>
@@ -11,29 +12,30 @@
 
 <style>
   .tldr {
-    border-left: 4px solid var(--signal);
-    margin: 2rem 0;
-    padding: 2px 0 2px 20px;
+    background: var(--panel);
+    border: 1px solid var(--rule);
+    border-top: 1.5px solid var(--ink);
+    border-radius: 0 0 4px 4px;
+    padding: 1.125rem 1.5rem 0.75rem;
   }
   .tldr__header {
-    font-size: 0.9375rem;
-    font-weight: 800;
+    margin: 0 0 0.25rem;
+    font-size: 1.25rem;
+    font-weight: 750;
     font-variation-settings: 'wdth' 112;
-    color: var(--ink);
-    margin-bottom: 8px;
+    line-height: 1.25;
   }
-  .tldr__body {
-    font-size: 1rem;
-    line-height: 1.6;
-    color: var(--ink);
-  }
+  .tldr__body { font-size: 1.0625rem; line-height: 1.5; }
+  /* one line of thought per row; two side by side when there is room */
   .tldr__body :global(ul) {
+    list-style: none;
     margin: 0;
-    padding-left: 1.2rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+    column-gap: 2.5rem;
   }
-  .tldr__body :global(li) { margin: 0; }
-  .tldr__body :global(p) { margin: 0; }
+  .tldr__body :global(li) { margin: 0; padding: 0.7rem 0; border-top: 1px solid var(--rule); }
+  .tldr__body :global(p) { margin: 0.5rem 0; }
+  @media (max-width: 900px) { .tldr { padding: 1rem 1rem 0.5rem; } }
 </style>

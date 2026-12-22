@@ -1,54 +1,37 @@
 ---
+// The table comes either as markdown between the tags or as data: rows of cells with `columns`
+// (some articles say `headers`), or rows of objects whose keys name the columns.
+type Row = string[] | Record<string, string>;
 export interface Props {
   title?: string;
+  caption?: string;
+  columns?: string[];
+  headers?: string[];
+  rows?: Row[];
 }
-const { title } = Astro.props;
+const { caption, title = caption, rows = [], headers } = Astro.props;
+const words = (key: string) => { const s = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase(); return s[0].toUpperCase() + s.slice(1); };
+const columns = Astro.props.columns ?? headers ?? (rows[0] && !Array.isArray(rows[0]) ? Object.keys(rows[0]).map(words) : []);
 ---
 
+<!-- The table itself is styled with every other table of the article, in styles/reader.css -->
 <div class="tradeoff-table">
   {title && <p class="tradeoff-table__title">{title}</p>}
-  <div class="tradeoff-table__body">
-    <slot />
-  </div>
+  {rows.length > 0 && (
+    <table>
+      <thead><tr>{columns.map((c) => <th>{c}</th>)}</tr></thead>
+      <tbody>{rows.map((r) => <tr>{Object.values(r).map((cell, i) => <td>{i ? cell : <strong>{cell}</strong>}</td>)}</tr>)}</tbody>
+    </table>
+  )}
+  <slot />
 </div>
 
 <style>
-  .tradeoff-table { margin: 2rem 0; }
   .tradeoff-table__title {
-    margin: 0 0 8px;
-    font-size: 0.9375rem;
-    font-weight: 800;
-    font-variation-settings: 'wdth' 112;
-    color: var(--ink);
+    margin: 0 0 0.75rem;
+    font-size: 1.25rem;
+    font-weight: 750;
+    font-variation-settings: 'wdth' 110;
+    line-height: 1.3;
   }
-  .tradeoff-table__body {
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-  }
-  /* Style the markdown table rendered inside the slot */
-  .tradeoff-table__body :global(table) {
-    width: 100%;
-    min-width: 500px;
-    border-collapse: collapse;
-    font-size: 0.9375rem;
-    line-height: 1.5;
-    margin: 0;
-  }
-  .tradeoff-table__body :global(th) {
-    padding: 8px 16px 8px 0;
-    text-align: left;
-    font-weight: 700;
-    color: var(--ink);
-    border-top: 1.5px solid var(--ink);
-    border-bottom: 1.5px solid var(--ink);
-    white-space: nowrap;
-  }
-  .tradeoff-table__body :global(td) {
-    padding: 10px 16px 10px 0;
-    color: var(--ink);
-    border-bottom: 1px solid var(--rule);
-    vertical-align: top;
-  }
-  .tradeoff-table__body :global(td:first-child) { font-weight: 700; }
-  .tradeoff-table__body :global(strong) { font-weight: 700; }
 </style>

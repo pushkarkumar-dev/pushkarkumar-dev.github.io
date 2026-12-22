@@ -1,0 +1,47 @@
+{
+  "one": "Nothing is worked out while you swipe. Your next videos are already chosen, and the first 3 are already on your phone.",
+  "load": { "n": 463000, "unit": "feed refreshes a second" },
+  "numbers": [["1 billion", "people a day, each with their own feed"], ["50", "chosen videos wait for every user"], ["300ms", "at most until the next video plays"], ["100 million", "new videos a day"]],
+  "nodes": {
+    "viewer": { "t": "Viewer", "sub": "swipes", "k": "people", "at": [0, 0], "what": "Watches one video while the app already loads the next 3." },
+    "feed": { "t": "Feed API", "sub": "takes the next 15", "k": "app", "at": [1, 0], "what": "Reads a finished list and returns it. It never runs a model, so it is always fast." },
+    "list": { "t": "Ready feed", "sub": "50 videos per user", "k": "cache", "at": [2, 0], "what": "A list in Redis for every user, with the videos they will see next." },
+    "rec": { "t": "Recommender", "sub": "finds, then ranks", "k": "brain", "at": [4, 0], "what": "One model finds videos close to your taste, a second one scores them. Who you follow does not matter." },
+    "cdn": { "t": "CDN edge", "sub": "videos, close by", "k": "edge", "at": [1, 1], "what": "Sends the video. The top 1,000 of each region stay in memory, not on disk." },
+    "kafka": { "t": "Kafka", "sub": "work to do", "k": "queue", "at": [3, 1], "what": "Holds the slow work: feeds that run low and new videos to process." },
+    "safe": { "t": "Safety check", "sub": "picture, sound, text", "k": "brain", "at": [4, 1], "what": "Models that look for violence, adult content and hate speech. Unclear cases go to a person." },
+    "creator": { "t": "Creator", "sub": "posts a video", "k": "people", "at": [0, 2], "what": "Uploads a video. The first one has the same chance as one from a star with 10 million followers." },
+    "s3": { "t": "Video storage", "sub": "S3", "k": "files", "at": [1, 2], "what": "Keeps the original for a while and all finished versions." },
+    "trans": { "t": "Transcoder", "sub": "FFmpeg workers", "k": "worker", "at": [3, 2], "what": "Turns each upload into several qualities, cut in short pieces." },
+    "up": { "t": "Upload API", "sub": "never sees the video", "k": "app", "at": [1, 3], "cap": 6, "what": "Hands out upload links and starts the work. The video itself goes around it." }
+  },
+  "links": [["viewer", "feed"], ["feed", "list"], ["viewer", "cdn"], ["list", "kafka"], ["kafka", "rec"], ["rec", "list"], ["creator", "s3"], ["creator", "up"], ["up", "kafka"], ["kafka", "trans"], ["trans", "s3"], ["s3", "cdn"], ["kafka", "safe"], ["safe", "rec"]],
+  "flows": [
+    { "name": "Swipe to the next video", "share": 99, "steps": [
+      ["viewer", "feed", "You swipe. Now and then the app asks for the next 15 videos."],
+      ["feed", "list", "They are already waiting in your own list in Redis. No model has to run now."],
+      ["feed", "viewer", "All 15 come back at once, each with a signed link."],
+      ["viewer", "cdn", "The app loads the next 3 from a CDN edge while you watch this one. When you swipe, the video is there."],
+      ["list", "kafka", "When fewer than 10 are left, your list asks for more. You do not wait for this.", { "later": true }],
+      ["kafka", "rec", "The recommender gathers about 270 videos and scores each one. Will you watch it to the end?"],
+      ["rec", "list", "The best 50 go into your list."]
+    ] },
+    { "name": "Post a video", "share": 1, "steps": [
+      ["creator", "s3", "The video goes in pieces straight into storage."],
+      ["creator", "up", "The app says that everything has arrived, and the creator can close it."],
+      ["up", "kafka", "The rest is a message in Kafka, handled when a worker is free.", { "later": true }],
+      ["kafka", "trans", "One worker makes 5 versions, from small to sharp."],
+      ["trans", "s3", "They are saved next to the original."],
+      ["s3", "cdn", "And pushed to the CDN edges."],
+      ["kafka", "safe", "At the same time, models check the pictures, the sound and the text on screen."],
+      ["safe", "rec", "A safe video is shown to 1,000 people first. If more than half finish it and enough like it, it goes to 100K."]
+    ] }
+  ],
+  "breaks": {
+    "list": "The ranking model alone takes 50–200ms. Running it at every swipe would break the 300ms promise, so the list is made ahead.",
+    "rec": "If it falls behind and a list runs empty, people see what is popular in their region. No error, no spinner.",
+    "cdn": "Asking for a video only after the last one ends means 200–800ms of loading at every swipe on a phone.",
+    "safe": "With 100 million uploads a day, people cannot check everything. The models remove clear cases within 60 seconds.",
+    "up": "Raw video never passes through the API servers. They only sign the links, so uploads cannot block them."
+  }
+}

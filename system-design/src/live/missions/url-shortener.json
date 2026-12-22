@@ -1,0 +1,4 @@
+[
+  { "name": "A link goes viral", "story": "A celebrity shares one short link. Ten times the normal traffic arrives, and almost all of it is people opening links.", "traffic": 10, "goal": 99, "lesson": "Only the redirect path needed help. Click counting waits in Kafka and catches up later, so copies there would be wasted." },
+  { "name": "The cache is gone", "story": "Redis crashes on a normal day. Every click it used to answer now goes to the MySQL replica. Keep the links working.", "traffic": 1, "off": "cache", "goal": 99, "lesson": "One cache does the work of many databases. That is why the design keeps more than 95% of redirects away from MySQL." }
+]

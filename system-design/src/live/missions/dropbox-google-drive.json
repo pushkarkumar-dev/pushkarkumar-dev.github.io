@@ -1,0 +1,4 @@
+[
+  { "name": "The last hour before a deadline", "story": "A deadline is close, and people save their files again and again. Eight times the normal traffic arrives.", "traffic": 8, "goal": 99, "lesson": "File data goes straight to the Block store, so the API servers stay free. The Metadata DB does the hard work. It is split by user, so more machines can share it." },
+  { "name": "The other devices hear nothing", "story": "The Sync service is down, so no device hears about changes, and fourteen times the normal traffic arrives. Saving must go on.", "traffic": 14, "off": "sync", "goal": 99, "lesson": "No change is lost. Sync events keeps each one with a number, and a device asks later for all after its last one. The API servers and the Metadata DB needed copies to save them." }
+]

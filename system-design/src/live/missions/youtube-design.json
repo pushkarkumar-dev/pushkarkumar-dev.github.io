@@ -1,0 +1,4 @@
+[
+  { "name": "A rainy Sunday", "story": "Nobody wants to go outside, so people watch one video after the other. Nine times the normal traffic.", "traffic": 9, "goal": 99, "lesson": "The CDN edge has 99% of the pieces ready and needed no copy. The Recommender needed the most: for every person, a slow model has to put 500 videos in order." },
+  { "name": "The Transcoders are down", "story": "All encoding stops on the day a music video goes viral. Fifteen times the normal traffic, and creators keep uploading.", "traffic": 15, "off": "trans", "goal": 95, "lesson": "Viewers do not notice, because new videos wait in Kafka until the Transcoders are back. The API servers needed two copies: every view, every suggestion and every upload asks them." }
+]

@@ -1,0 +1,4 @@
+[
+  { "name": "The night before the exam", "story": "Students everywhere finish their shared notes on the last evening. Six times the normal number of edits comes in.", "traffic": 6, "goal": 99, "lesson": "An edit counts only when it is in the Revision log, so every letter ends there. The OT service first shifts each edit to fit. The Document lock is held for a very short time and needed no copy." },
+  { "name": "The cursors disappear", "story": "The Cursor channel crashes while ten times the normal number of people are writing. Nobody sees the cursors of the others, but the text must go on.", "traffic": 10, "off": "cur", "goal": 99, "lesson": "Cursors take their own road, so losing it stops no letter. All copies went to the path of an edit: WebSocket servers, OT service, Document lock and, most of all, the Revision log." }
+]

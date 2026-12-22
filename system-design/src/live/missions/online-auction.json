@@ -1,0 +1,4 @@
+[
+  { "name": "One guitar, many fans", "story": "The old guitar of a famous band is for sale, and thousands want it. Twelve times the normal bids arrive.", "traffic": 12, "goal": 99, "lesson": "The copies went to the Bid service and PostgreSQL. The WebSocket servers are over their limit too, but they work after the bid. Watchers see the price late, and every bid still counts." },
+  { "name": "All auctions end tonight", "story": "Thousands of auctions close in the same hour, and everybody bids at the end. Twenty times the normal bids arrive.", "traffic": 20, "goal": 99, "lesson": "Redis live state needed one copy, PostgreSQL three. A script in Redis decides a bid in about 0.5 ms and nobody waits. With locks in a database, the bidders would stand in line." }
+]

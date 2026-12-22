@@ -1,0 +1,48 @@
+{
+  "one": "Customer, restaurant and driver have to meet in time. The driver is chosen to arrive when the food is ready, not to be the closest.",
+  "load": { "n": 875000, "unit": "driver locations a second" },
+  "numbers": [["875,000", "driver locations a second"], ["63.4", "orders a second on average"], ["10×", "more orders on Super Bowl Sunday"], ["20-second", "window to accept an offer"]],
+  "nodes": {
+    "eater": { "t": "Customer app", "sub": "orders and watches", "k": "people", "at": [0, 1], "what": "Places the order, then follows the driver on a map." },
+    "order": { "t": "Order service", "sub": "keeps the order's state", "k": "app", "at": [1, 1], "cap": 14, "what": "Moves an order from placed to delivered, one allowed step at a time." },
+    "db": { "t": "PostgreSQL", "sub": "menus and orders", "k": "db", "at": [1, 0], "cap": 12, "what": "The truth about what is on the menu right now and what was ordered." },
+    "kafka": { "t": "Kafka", "sub": "every step is an event", "k": "queue", "at": [2, 1], "what": "Every change of an order is announced here, so the services do not have to know each other." },
+    "tablet": { "t": "Restaurant tablet", "sub": "accept, prepare, ready", "k": "people", "at": [2, 0], "what": "Shows new orders in the kitchen. The restaurant accepts and says how long it needs." },
+    "disp": { "t": "Dispatch service", "sub": "who arrives on time?", "k": "app", "at": [3, 0], "cap": 9, "what": "Compares each driver's travel time with the time the kitchen still needs. The smallest gap wins." },
+    "route": { "t": "Routing service", "sub": "travel time in traffic", "k": "app", "at": [4, 0], "cap": 6, "what": "Works out how long a drive takes on real roads. Every order needs this for many drivers." },
+    "geo": { "t": "Redis Geo", "sub": "one map per city", "k": "cache", "at": [3, 1], "cap": 14, "what": "Knows where every driver is right now, and who is free." },
+    "loc": { "t": "Location service", "sub": "a position every 4 s", "k": "app", "at": [3, 2], "cap": 12, "what": "Takes in the positions of 3.5 million active drivers." },
+    "dash": { "t": "Dasher app", "sub": "the driver's phone", "k": "people", "at": [4, 1], "what": "Receives offers and keeps sending its position. Drivers are called Dashers here." },
+    "track": { "t": "Order tracking", "sub": "holds the live map", "k": "app", "at": [1, 2], "cap": 12, "what": "Keeps a connection open to each customer who is waiting and pushes the driver's position." }
+  },
+  "links": [["eater", "order"], ["order", "db"], ["order", "kafka"], ["kafka", "tablet"], ["kafka", "disp"], ["disp", "geo"], ["disp", "route"], ["disp", "dash"], ["dash", "loc"], ["loc", "geo"], ["loc", "kafka"], ["kafka", "track"], ["track", "eater"]],
+  "flows": [
+    { "name": "Order food", "share": 12, "steps": [
+      ["eater", "order", "A customer orders dinner."],
+      ["order", "db", "The dishes are checked in PostgreSQL, never in a cache. One may have sold out a minute ago."],
+      ["order", "kafka", "The saved order is announced in Kafka."],
+      ["order", "eater", "The customer knows the order is in."],
+      ["kafka", "tablet", "It pops up in the kitchen. The restaurant accepts and says how many minutes it needs."],
+      ["kafka", "disp", "That answer is the signal to look for a driver."]
+    ] },
+    { "name": "Find the right driver", "share": 8, "steps": [
+      ["disp", "geo", "Dispatch starts with everybody nearby. Redis returns the 50 closest drivers, and the busy ones drop out."],
+      ["disp", "route", "How long does each of them need to get there in this traffic?"],
+      ["disp", "dash", "The offer goes to the driver who would arrive as the food is ready."],
+      ["dash", "disp", "The driver has 20 seconds to accept. After that, the next best one is asked."]
+    ] },
+    { "name": "Watch the driver come", "share": 80, "steps": [
+      ["dash", "loc", "While working, the phone sends its position every 4 seconds."],
+      ["loc", "geo", "The new position replaces the old one on the map of that city.", { "skip": true }],
+      ["loc", "kafka", "Is the driver carrying an order? Then the position is also sent on for that order."],
+      ["kafka", "track", "The tracking service that holds this customer's connection picks it up."],
+      ["track", "eater", "The pin moves on the customer's map, 2 to 4 seconds after the driver did."]
+    ] }
+  ],
+  "breaks": {
+    "disp": "The closest driver may be there in 3 minutes while the kitchen needs 25. That is 22 minutes of waiting, and the food cools in the bag.",
+    "route": "Every order asks for the travel time of many drivers. On Super Bowl Sunday there are ten times as many orders, so this must be warmed up before.",
+    "geo": "One map for all 3.5 million drivers would be slow, and nobody in San Francisco needs a driver from Miami. So each city has its own.",
+    "db": "Checkout always asks the database. A stale menu would confirm a dish that is gone, and that cancellation hurts all three sides."
+  }
+}

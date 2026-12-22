@@ -1,0 +1,4 @@
+[
+  { "name": "Snow day", "story": "Schools are closed and everybody is at home with a phone. Twelve times the normal number of feed requests arrive.", "traffic": 12, "goal": 99, "lesson": "Only the Feed API needed copies. It takes the next 15 videos from the Ready feed and never runs a model. The slow work was done before, so two copies are enough for twelve times the traffic." },
+  { "name": "The Recommender stops", "story": "The Recommender crashes on the busiest evening of the year. Eighteen times the normal number of people are swiping.", "traffic": 18, "off": "rec", "goal": 99, "lesson": "Swiping goes on without the Recommender, because the lists were made ahead. If a list runs empty, people see what is popular in their region. Only the Feed API needed copies." }
+]

@@ -1,0 +1,48 @@
+{
+  "one": "One leader watches the clock and claims each job before it fires it. If the leader dies, another node takes over.",
+  "load": { "n": 16667, "unit": "job triggers a second" },
+  "numbers": [["10M", "scheduled jobs"], ["16,667", "triggers a second at the top of the hour"], ["5 seconds", "late at most, from plan to trigger"], ["15 seconds", "until a dead leader loses its lock"]],
+  "nodes": {
+    "owner": { "t": "Job owner", "sub": "an engineer or a team", "k": "people", "at": [0, 1], "what": "Registers a job: when it should run, and which URL to call." },
+    "lead": { "t": "Scheduler leader", "sub": "the only one that fires", "k": "clock", "at": [1, 1], "spare": "The other scheduler nodes stay warm. When the lock runs out, one of them becomes the leader.", "what": "One of several equal nodes. Only the one that holds the lock may start jobs." },
+    "zset": { "t": "Redis sorted set", "sub": "sorted by next run time", "k": "cache", "at": [1, 0], "what": "One entry per job, with the time it runs next. The jobs that are due are always at the front." },
+    "lock": { "t": "Leader lock", "sub": "etcd, expires in 15 s", "k": "clock", "at": [0, 2], "what": "Only one node can hold it. The leader renews it every 5 seconds to show that it is alive." },
+    "db": { "t": "Postgres", "sub": "jobs and their history", "k": "db", "at": [2, 2], "what": "The source of truth: every job, who claimed it, and how each run ended." },
+    "queue": { "t": "Kafka", "sub": "triggers waiting to run", "k": "queue", "at": [2, 1], "what": "Separates starting a job from running it. It soaks up the rush at the top of the hour." },
+    "work": { "t": "Worker pool", "sub": "runs the jobs", "k": "worker", "at": [3, 1], "what": "Takes triggers from Kafka at its own pace. Important jobs have their own pool." },
+    "svc": { "t": "Job's own service", "sub": "the URL that gets called", "k": "outside", "at": [4, 1], "what": "Does the real work, for example a payment report. It must cope with being called twice." },
+    "dag": { "t": "DAG resolver", "sub": "job B waits for job A", "k": "app", "at": [2, 0], "what": "Knows which jobs depend on others and starts them when everything before them is done." }
+  },
+  "links": [["owner", "lead"], ["zset", "lead"], ["lead", "zset"], ["lead", "lock"], ["lead", "db"], ["lead", "queue"], ["queue", "work"], ["work", "svc"], ["work", "db"], ["queue", "dag"], ["dag", "lead"]],
+  "flows": [
+    { "name": "A job is due", "share": 90, "steps": [
+      ["zset", "lead", "Jobs are sorted by their next run time. Every second the leader takes the ones that are due, 100 at a time."],
+      ["lead", "lock", "It may do this only while it holds the lock. One leader means one trigger per job."],
+      ["lead", "db", "First it claims the job in Postgres. If someone has already claimed it, the leader skips it."],
+      ["lead", "queue", "Only after the claim does the trigger go into Kafka."],
+      ["lead", "zset", "The job goes back into the sorted set with its next run time."],
+      ["queue", "work", "Workers take triggers at their own pace. At midnight the line gets long, and that is fine."],
+      ["work", "svc", "The worker calls the job's URL. A key made of job ID and planned time lets it ignore a repeat."],
+      ["work", "db", "How the run ended goes into the history."]
+    ] },
+    { "name": "Register a job", "share": 5, "steps": [
+      ["owner", "lead", "Someone registers a job: every night at 02:00, call this URL."],
+      ["lead", "db", "The job is saved in Postgres."],
+      ["lead", "zset", "Its next run time goes into Redis. Batch jobs get up to 5 random minutes extra, so they do not all start at once."],
+      ["lead", "owner", "The owner gets the job ID and the next run time."]
+    ] },
+    { "name": "Start job B after job A", "share": 5, "steps": [
+      ["queue", "dag", "Job A finishes and leaves a success event in Kafka. The resolver reads it. Nobody has to keep asking."],
+      ["dag", "lead", "Is everything job B needs done? Then the resolver asks for job B, with the planned time and not the current time."],
+      ["lead", "queue", "Job B gets a trigger like any other job."],
+      ["queue", "work", "A worker runs it, right after job A and not a minute too early."]
+    ] }
+  ],
+  "breaks": {
+    "lead": "The new leader first looks for jobs that were missed, then fires them with the time they should have run. All within 30 seconds.",
+    "lock": "Without it every node fires every job. With 10 nodes, a job that runs once a minute runs 10 times.",
+    "db": "Fire first and save later, and a crash in between makes the next leader fire the same job again. So it claims first.",
+    "queue": "1 million jobs can be due within 60 seconds. Kafka keeps them safe while the workers catch up.",
+    "zset": "It is only a working copy. A new leader can build it again from Postgres."
+  }
+}

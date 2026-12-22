@@ -1,0 +1,56 @@
+{
+  "one": "The phones lock and unlock every message. The servers only carry closed envelopes, and keep them until the other phone is back.",
+  "load": { "n": 1160000, "unit": "messages a second" },
+  "numbers": [["100 billion", "messages a day"], ["1.16 million", "messages a second"], ["30 days", "a message waits for an offline phone"], ["1,024", "members in a group at most"]],
+  "nodes": {
+    "a": { "t": "Sender's phone", "sub": "locks the message", "k": "people", "at": [0, 1], "what": "Encrypts every message before it leaves. The keys never leave the phones." },
+    "keys": { "t": "Key server", "sub": "public keys only", "k": "app", "at": [1, 0], "cap": 12, "what": "Hands out the public keys that phones left there in advance. It never has a private key, so it cannot read anything." },
+    "csa": { "t": "Chat server A", "sub": "holds the sender's line", "k": "app", "at": [1, 1], "what": "Keeps one connection open per phone. It sees who writes to whom, but not what." },
+    "reg": { "t": "Redis registry", "sub": "who is connected where", "k": "cache", "at": [2, 0], "what": "Knows which chat server each phone is connected to. Entries run out after 90 seconds without a sign of life." },
+    "kafka": { "t": "Kafka", "sub": "in order, per recipient", "k": "queue", "at": [2, 1], "what": "Keeps every message safe until it is delivered or stored. If a server crashes, the message is still here." },
+    "s3": { "t": "S3", "sub": "locked photos and videos", "k": "files", "at": [2, 2], "what": "Stores each photo or video once, encrypted. The key to open it is not here." },
+    "cass": { "t": "Cassandra", "sub": "waiting messages", "k": "db", "at": [3, 0], "what": "Holds messages for phones that are offline. All messages for one person lie together." },
+    "csb": { "t": "Chat server B", "sub": "holds the other line", "k": "app", "at": [3, 1], "what": "The server that the recipient's phone is connected to. It delivers, or stores for later." },
+    "b": { "t": "Recipient's phone", "sub": "unlocks the message", "k": "people", "at": [4, 1], "what": "The only place where the message can be read." }
+  },
+  "links": [["a", "csa"], ["a", "keys"], ["a", "s3", { "bend": 0.25 }], ["csa", "reg"], ["csa", "kafka"], ["kafka", "csb"], ["csb", "cass"], ["csb", "b"], ["b", "s3", { "bend": -0.25 }]],
+  "flows": [
+    { "name": "Send a message", "share": 80, "steps": [
+      ["a", "csa", "Your phone locks the message so that only the other phone can open it. Then it sends it."],
+      ["csa", "kafka", "Before anything else, the server puts it safely into Kafka."],
+      ["csa", "a", "You see one tick: the server has it."],
+      ["csa", "reg", "Redis says which chat server holds the other phone's connection.", { "skip": true }],
+      ["kafka", "csb", "That server takes the message from Kafka."],
+      ["csb", "b", "It pushes it to the phone, which unlocks it. All this in under 1 second."],
+      ["csb", "a", "The phone confirms, and you see two ticks."]
+    ] },
+    { "name": "Write to an offline phone", "share": 10, "steps": [
+      ["a", "csa", "You write to someone whose phone is off."],
+      ["csa", "kafka", "The message goes into Kafka, as always."],
+      ["csa", "reg", "Redis has no entry for that phone, so it is not connected.", { "skip": true }],
+      ["kafka", "csb", "A chat server takes the message."],
+      ["csb", "cass", "Instead of delivering, it stores the locked message in Cassandra for up to 30 days."],
+      ["cass", "csb", "The phone comes back online and asks for what it missed. One read finds everything."],
+      ["csb", "b", "The messages arrive in order. Each one is deleted from the server once the phone confirms it."]
+    ] },
+    { "name": "Send a photo", "share": 8, "steps": [
+      ["a", "s3", "Your phone locks the photo with a new key and uploads it once, even for a group of 1,024."],
+      ["a", "csa", "The key and the link travel inside a normal locked message."],
+      ["csa", "kafka", "To the servers it looks like any other message."],
+      ["kafka", "csb", "It takes the usual way."],
+      ["csb", "b", "The other phone unlocks the message and finds the key."],
+      ["b", "s3", "It downloads the photo and opens it with that key."]
+    ] },
+    { "name": "First chat with someone", "share": 2, "steps": [
+      ["a", "keys", "Before the first message, your phone fetches the other person's public keys. They may be offline."],
+      ["keys", "a", "From these keys both phones work out the same secret. It is never sent anywhere."],
+      ["a", "csa", "Now the first message can go out, already locked."]
+    ] }
+  ],
+  "breaks": {
+    "kafka": "Without it, a chat server that crashes between receiving and delivering takes the message with it, and nobody would notice.",
+    "cass": "After an outage, 50M phones may reconnect within 60 seconds, and each one reads here. So phones wait a random moment before they return.",
+    "csa": "The server can only see locked messages. Even when a government demands it, WhatsApp cannot hand over what was written.",
+    "keys": "Each phone leaves 100 one-time keys. If they run out, chats still start, but the first message is a little less protected."
+  }
+}

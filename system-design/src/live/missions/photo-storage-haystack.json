@@ -1,0 +1,4 @@
+[
+  { "name": "The CDN forgets its photos", "story": "The CDN cache fails on a normal day. Every photo view now goes on to the Haystack store. Keep the photos loading.", "traffic": 1, "off": "hot", "goal": 99, "lesson": "The CDN cache answers more than 95% of the views of new photos. Without it, they are all read from the Haystack files, and disk reads are the limit of this design." },
+  { "name": "A viral photo without a cache", "story": "A photo goes viral while the CDN cache is down. One and a half times the normal traffic arrives. A few views may fail.", "traffic": 1.5, "off": "hot", "goal": 95, "lesson": "Only the Haystack files needed copies. The Index in memory knows where each photo starts, so a view costs one disk read. A normal file system needs at least three." }
+]

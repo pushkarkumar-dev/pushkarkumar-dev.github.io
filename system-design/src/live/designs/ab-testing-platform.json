@@ -1,0 +1,48 @@
+{
+  "one": "Show two versions of a page and measure which one wins. A hash of the user ID picks the version, so nothing has to be looked up.",
+  "load": { "n": 100000, "unit": "events a second" },
+  "numbers": [["100K", "events a second at peak"], ["< 1ms", "to pick a version for a user"], ["1,000", "experiments running at the same time"], ["10,000", "buckets the hash can land in"]],
+  "nodes": {
+    "user": { "t": "Web or mobile app", "sub": "someone opens a page", "k": "people", "at": [0, 1], "what": "Shows one version of a page and reports what the user does with it." },
+    "assign": { "t": "Assignment service", "sub": "inside the app server", "k": "app", "at": [1, 0], "cap": 12, "what": "Turns a user ID into a version with arithmetic. It needs no database and no network call, so the page never waits." },
+    "config": { "t": "Experiment config", "sub": "in memory, from Redis", "k": "cache", "at": [2, 0], "what": "The running experiments, and how each one splits its users between the versions." },
+    "collector": { "t": "Event collector", "sub": "takes clicks and sales", "k": "app", "at": [1, 1], "what": "Accepts events from the apps and answers right away. All the counting comes later." },
+    "kafka": { "t": "Kafka", "sub": "100K events a second", "k": "queue", "at": [2, 1], "what": "Holds the events until the hourly and the nightly job have read them." },
+    "live": { "t": "Live counters", "sub": "Kafka Streams and Redis", "k": "cache", "at": [3, 2], "what": "Numbers for the dashboard, updated every hour, to watch a test while it runs." },
+    "spark": { "t": "Spark batch job", "sub": "every night at 2AM UTC", "k": "worker", "at": [3, 1], "what": "Turns a day of raw events into one small row per experiment, version and metric." },
+    "snap": { "t": "Metric snapshots", "sub": "PostgreSQL, daily totals", "k": "db", "at": [4, 1], "what": "Keeps a count, a sum and a sum of squares for each day. The statistics need nothing more." },
+    "srm": { "t": "Split check (SRM)", "sub": "is 50/50 really 50/50?", "k": "worker", "at": [5, 0], "what": "Compares the real split of users with the planned one. If they do not match, it hides the results." },
+    "stats": { "t": "Stats analyzer", "sub": "Welch's t-test, CUPED", "k": "app", "at": [5, 1], "what": "Tells a real difference from luck. CUPED uses each user's past behavior to remove noise, so a test needs fewer users." },
+    "team": { "t": "Product team", "sub": "ship it or drop it?", "k": "people", "at": [6, 2], "what": "Starts the test, decides up front how many users it needs, and reads the result." }
+  },
+  "links": [["user", "assign"], ["assign", "config"], ["user", "collector"], ["collector", "kafka"], ["kafka", "live"], ["kafka", "spark"], ["spark", "snap"], ["snap", "srm"], ["srm", "stats"], ["stats", "snap"], ["team", "live"], ["team", "stats"]],
+  "flows": [
+    { "name": "Show a page", "share": 70, "steps": [
+      ["user", "assign", "Someone opens a page. The app hashes the user ID and the experiment ID into one of 10,000 buckets."],
+      ["assign", "config", "The experiment settings, already in memory, say which buckets see the new version.", { "skip": true }],
+      ["assign", "user", "The page appears with that version. This user gets the same one every time, and nobody had to store it."]
+    ] },
+    { "name": "Count what users do", "share": 29, "steps": [
+      ["user", "collector", "The user clicks or buys. The app sends an event that names the experiments this user is in."],
+      ["collector", "kafka", "The collector puts the event in Kafka and is done with it."],
+      ["collector", "user", "The app gets its OK at once."],
+      ["kafka", "live", "One job adds the event to the live counters for the dashboard.", { "skip": true }],
+      ["kafka", "spark", "At night, Spark reads the whole day."],
+      ["spark", "snap", "It saves three totals per version instead of billions of events."],
+      ["snap", "srm", "First question: did the split work? 10,000 users against 8,000 in a 50/50 test means something is broken."],
+      ["srm", "stats", "Only when the split is right may the analyzer compare the two versions."]
+    ] },
+    { "name": "Decide who won", "share": 1, "steps": [
+      ["team", "live", "While the test runs, the team watches the hourly counters, but does not pick a winner yet.", { "skip": true }],
+      ["team", "stats", "When the planned number of users is reached, they ask for the result."],
+      ["stats", "snap", "The analyzer adds up a few rows of daily totals. That works for any range of days."],
+      ["stats", "team", "The answer shows the split check first, then the difference, and whether it is too big to be luck."]
+    ] }
+  ],
+  "breaks": {
+    "assign": "It runs on every page view. Even 5 ms more would be felt, so the version is computed in memory and never read from a database.",
+    "srm": "A split of 47/53 instead of 50/50 means some users went missing for a reason. Even a great result has to be thrown away.",
+    "stats": "Looking every day and stopping at the first good number gives a false winner 20–30% of the time, not 5%. So the sample size is fixed before the start.",
+    "snap": "Daily totals can be added together. A test over any dates sums a few rows instead of reading billions of raw events again."
+  }
+}

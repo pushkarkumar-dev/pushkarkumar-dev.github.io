@@ -1,0 +1,47 @@
+{
+  "one": "Take a URL, fetch the page, collect its links, repeat. The hard part is to be polite and never to visit a page twice.",
+  "load": { "n": 385, "unit": "pages a second" },
+  "numbers": [["1 billion", "pages a month"], ["385", "pages a second"], ["1 req/sec", "for each site, to stay polite"], ["~18 GB", "to remember 10 billion URLs"]],
+  "nodes": {
+    "seed": { "t": "Seed URLs", "sub": "a few known pages", "k": "people", "at": [0, 1], "what": "Where the crawl starts. All other pages are found by following links." },
+    "front": { "t": "URL frontier", "sub": "Kafka, pages to visit", "k": "queue", "at": [1, 1], "what": "The to-do list. It survives crashes, and important pages wait in a faster lane." },
+    "fetch": { "t": "Fetcher", "sub": "10 machines, 20 threads", "k": "worker", "at": [2, 1], "cap": 1.5, "what": "Download pages. They keep nothing themselves, so if one dies, another takes over its URL." },
+    "polite": { "t": "Politeness check", "sub": "next allowed visit", "k": "clock", "at": [2, 0], "what": "Knows for every site when the next visit is allowed. All fetchers share it, so together they stay polite." },
+    "web": { "t": "The web", "sub": "other people's servers", "k": "outside", "at": [1, 0], "what": "Sites that are built for their own users. Too many requests are an attack, and they will block you." },
+    "raw": { "t": "S3", "sub": "raw HTML for 3 months", "k": "files", "at": [3, 0], "what": "Keeps every page as it was downloaded, compressed from 100 KB to about 30 KB." },
+    "parse": { "t": "HTML parser", "sub": "finds text and links", "k": "worker", "at": [3, 1], "cap": 12, "what": "Reads the page and cleans up every link, so that two spellings of a URL become one." },
+    "seen": { "t": "Seen before?", "sub": "Bloom filter and Redis", "k": "cache", "at": [2, 2], "what": "A Bloom filter is a quick test for 'seen before'. It never misses a repeat, but skips about 0.1% of new URLs." },
+    "out": { "t": "Crawled pages", "sub": "Kafka, for the readers", "k": "queue", "at": [4, 1], "what": "One message per page. Search index and price monitor read it at their own speed." },
+    "table": { "t": "URL table", "sub": "Cassandra", "k": "db", "at": [1, 2], "cap": 12, "what": "Facts about each URL: last visit, how often it changes, how important it is." },
+    "again": { "t": "Recrawl scheduler", "sub": "which pages are due", "k": "clock", "at": [0, 2], "cap": 20, "what": "Sends pages back to the frontier. Pages that change often come back sooner." }
+  },
+  "links": [["seed", "front"], ["front", "fetch"], ["fetch", "polite"], ["fetch", "web"], ["fetch", "raw"], ["fetch", "parse"], ["parse", "out"], ["parse", "seen"], ["seen", "front"], ["seen", "table"], ["again", "table"], ["again", "front"]],
+  "flows": [
+    { "name": "Crawl a page", "share": 50, "steps": [
+      ["seed", "front", "A URL is put on the list of pages to visit."],
+      ["front", "fetch", "A fetcher takes the next one. Pages that many others link to come first."],
+      ["fetch", "polite", "May we visit this site now? If not, the URL goes back on the list and the fetcher takes another."],
+      ["fetch", "web", "It downloads the page, but only if the site's robots.txt allows it."],
+      ["fetch", "raw", "The raw page is stored in S3."],
+      ["fetch", "parse", "The parser takes out the text and the links."],
+      ["parse", "out", "A message says that the page is ready. The search index picks it up from there."]
+    ] },
+    { "name": "Follow its links", "share": 45, "steps": [
+      ["parse", "seen", "Every link on the page is checked: have we seen this URL before?"],
+      ["seen", "front", "Only new ones go back to the frontier. This circle is how the crawl grows."],
+      ["seen", "table", "The new URL also gets a row in the URL table.", { "later": true }]
+    ] },
+    { "name": "Visit a page again", "share": 5, "steps": [
+      ["again", "table", "Which pages are due? A news homepage every 15 minutes, an 'About' page every 30 days."],
+      ["again", "front", "The ones that are due go into the fast lane."],
+      ["front", "fetch", "A fetcher takes the URL again."],
+      ["fetch", "web", "It asks whether the page has changed. If not, the answer is about 200 bytes instead of 100 KB."]
+    ] }
+  ],
+  "breaks": {
+    "polite": "If each machine keeps its own timer, ten machines send ten requests a second to one site. The timer has to be shared.",
+    "seen": "A calendar links to the next day for ever. Clean URLs and a limit of 10 hops from the seed keep the crawler out of such traps.",
+    "front": "If a fetcher crashes in the middle of a page, its URL was not marked as done. Kafka gives it to another one.",
+    "again": "One schedule for all pages wastes visits on pages that never change, while the news is already old."
+  }
+}

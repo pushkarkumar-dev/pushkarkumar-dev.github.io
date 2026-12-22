@@ -1,0 +1,4 @@
+[
+  { "name": "A much bigger index", "story": "The search team wants far more pages. The crawl runs at eighteen times the normal traffic, and every page brings many new links.", "traffic": 18, "goal": 99, "lesson": "Every link on every page is checked in Seen before?, so these checks grow fast. The Fetcher falls behind too, but its URLs wait safely in the URL frontier." },
+  { "name": "All fetchers crash", "story": "The Fetcher machines crash during a crawl with twenty times the normal traffic. The HTML parser still has many saved pages to read.", "traffic": 20, "off": "fetch", "goal": 99, "lesson": "The crash loses nothing. The URL frontier keeps every URL until its page is done. The URL table needed a copy, because it says which pages are due for a new visit." }
+]

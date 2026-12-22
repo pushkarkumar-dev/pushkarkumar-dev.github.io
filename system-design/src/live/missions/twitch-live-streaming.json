@@ -1,0 +1,4 @@
+[
+  { "name": "Tournament weekend", "story": "Many streamers go live for the same weekend of games, and their fans come along. Five times the normal streams and chat messages.", "traffic": 5, "goal": 99, "lesson": "The Transcoder needed the most copies. It makes 5 qualities of every stream while it is live, and that is the heaviest work here. The CDN edges only hand out finished pieces and needed none." },
+  { "name": "Chat loses its memory", "story": "The database with the old chat messages is down during a big final. Eight times the normal streams and messages arrive.", "traffic": 8, "off": "hist", "goal": 99, "lesson": "Chat goes on without Chat history. Redis Pub/Sub delivers a message first, and it is stored later. So nothing had to replace the database, and only the busy boxes needed copies." }
+]

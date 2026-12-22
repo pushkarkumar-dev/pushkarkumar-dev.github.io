@@ -1,0 +1,4 @@
+[
+  { "name": "Everybody plans the summer", "story": "It is the first warm evening, and many people start to look for a summer home. Fifteen times the normal traffic, nearly all searches.", "traffic": 15, "goal": 99, "lesson": "People search far more often than they book, so Elasticsearch needed the most copies. It may run up to 30 seconds behind, because PostgreSQL decides if a night is free." },
+  { "name": "Search without the calendar", "story": "The Availability check is down before a long weekend. Twenty times the normal number of guests want to search and book.", "traffic": 20, "off": "avail", "goal": 99, "lesson": "No copy had to replace Availability. Guests may now see a home that is taken, which is only annoying. PostgreSQL still checks every night when they book, so no night is sold twice." }
+]

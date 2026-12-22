@@ -1,0 +1,4 @@
+[
+  { "name": "Redis goes dark", "story": "The whole Redis cluster fails on a normal day. The reads it used to answer now go to the database. Keep the profiles open.", "traffic": 1, "off": "redis", "goal": 99, "lesson": "It takes four more databases to replace one Redis cluster on a normal day. Only the hottest keys are still found in Caffeine. All other reads fall on the Primary DB." },
+  { "name": "App servers forget it all", "story": "A bad update switches off Caffeine in all app servers, and eight times the normal traffic arrives. A few requests may fail.", "traffic": 8, "off": "l1", "goal": 95, "lesson": "Caffeine kept the hottest keys away from the network. Now the Redis cluster gets those reads too. For one very hot key more Redis does not help: it stays on one node." }
+]

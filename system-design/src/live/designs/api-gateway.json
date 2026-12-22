@@ -1,0 +1,46 @@
+{
+  "one": "The gateway guards the way in from outside. Small proxies guard the calls between services. You need both.",
+  "load": { "n": 1000000, "unit": "requests a second" },
+  "numbers": [["1 M req/sec", "through the gateway"], ["< 1 ms", "extra time per hop"], ["5%", "of traffic tries a new version first"], ["10%", "of requests may be retries, at most"]],
+  "nodes": {
+    "client": { "t": "Client", "sub": "browser or mobile app", "k": "people", "at": [0, 1], "what": "Comes from the open internet. Nothing it sends is trusted yet." },
+    "gw": { "t": "API gateway", "sub": "Kong or Envoy", "k": "door", "at": [1, 1], "what": "The one way in. It ends HTTPS, checks the token, applies limits and picks the right service." },
+    "redis": { "t": "Redis counters", "sub": "requests per API key", "k": "cache", "at": [1, 0], "what": "All gateways count in one place, so a limit holds no matter which gateway a client reaches." },
+    "pay": { "t": "Payments service", "sub": "95% of the traffic", "k": "app", "at": [2, 1], "what": "The version that is known to work. It contains only business code, no security code." },
+    "canary": { "t": "New version", "sub": "5% of the traffic", "k": "app", "at": [2, 2], "what": "The next release. If it is broken, only a few users notice." },
+    "proxy": { "t": "Envoy sidecars", "sub": "a proxy per service", "k": "door", "at": [3, 1], "what": "One small proxy sits beside every service and handles all its calls: encryption, retries, load balancing." },
+    "inv": { "t": "Inventory service", "sub": "called by payments", "k": "app", "at": [4, 1], "what": "Never seen from outside. It accepts calls only from services that are on its list." },
+    "cp": { "t": "Control plane", "sub": "Istio", "k": "clock", "at": [2, 0], "cap": 20, "what": "Tells the gateway and all proxies what to do and gives them new certificates. No request passes through it." },
+    "conf": { "t": "Config store", "sub": "routes and rules", "k": "db", "at": [3, 0], "cap": 20, "what": "Every route and every traffic split is written down here." },
+    "roll": { "t": "Rollout controller", "sub": "watches the error rate", "k": "worker", "at": [1, 2], "cap": 30, "what": "Gives the new version more traffic step by step, or takes it all away when errors go up." }
+  },
+  "links": [["client", "gw"], ["gw", "redis"], ["gw", "pay"], ["gw", "canary"], ["gw", "roll"], ["pay", "proxy"], ["proxy", "inv"], ["conf", "cp"], ["cp", "gw"], ["cp", "proxy"]],
+  "flows": [
+    { "name": "Call the payments API", "share": 94, "steps": [
+      ["client", "gw", "An app calls the payments API. The gateway ends the HTTPS connection and checks who is calling."],
+      ["gw", "redis", "How many requests has this API key made? Too many means error 429.", { "skip": true }],
+      ["gw", "pay", "The path /api/v1/payments says where to go, and the gateway passes the request on."],
+      ["pay", "proxy", "Payments needs the inventory service. Its proxy catches the call before it leaves."],
+      ["proxy", "inv", "The proxies on both sides show certificates and encrypt the call. The services know nothing about it.", { "skip": true }],
+      ["gw", "client", "The answer goes back out through the gateway."]
+    ] },
+    { "name": "Test a new version", "share": 5, "steps": [
+      ["client", "gw", "Another request comes in. This user is one of the 5%."],
+      ["gw", "canary", "The gateway sends it to the new version."],
+      ["gw", "client", "A cookie keeps the user on that version for the whole visit."],
+      ["gw", "roll", "The gateway reports how many requests to the new version fail.", { "later": true }],
+      ["roll", "gw", "More than 1% over 5 minutes? Then all traffic goes back to the old version, without a human."]
+    ] },
+    { "name": "Change a rule", "share": 1, "steps": [
+      ["conf", "cp", "A team saves a new route.", { "later": true }],
+      ["cp", "gw", "The control plane sends it to the gateway. Open connections stay open."],
+      ["cp", "proxy", "The proxies get their part, and fresh certificates before the old ones run out."]
+    ] }
+  ],
+  "breaks": {
+    "gw": "If it is down, everything behind it is down. Keep prices and order rules out of it, so it rarely needs to change.",
+    "inv": "When half of the calls fail, the proxy stops calling for 30 seconds and a fallback answers. That gives the service room to recover.",
+    "proxy": "Three tries on two levels make 9 calls out of one. So retries get a budget of 10% of all requests. When it is used up, a call fails at once.",
+    "cp": "Requests go on without it. But certificates last only 24 hours, so it has to be back before they run out."
+  }
+}

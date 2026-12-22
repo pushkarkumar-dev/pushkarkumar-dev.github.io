@@ -1,0 +1,49 @@
+{
+  "one": "Gives a model the same facts in training and in real use. One definition fills two stores: the newest values and the full history.",
+  "load": { "n": 1000000, "unit": "feature reads a second" },
+  "numbers": [["1M", "feature reads a second"], ["< 10ms", "to read them for one prediction"], ["30 seconds", "from an event to a fresh feature"], ["5,000", "features shared by 50 teams"]],
+  "nodes": {
+    "model": { "t": "Model servers", "sub": "need facts, right now", "k": "brain", "at": [0, 0], "cap": 40, "what": "Make live predictions. For each one they need features: small facts about a user, such as purchases in the last 7 days." },
+    "fs": { "t": "Feature server", "sub": "gRPC, small local cache", "k": "app", "at": [1, 0], "cap": 12, "what": "Fetches all features for one user in a single trip. It keeps the most wanted ones in its own memory for 1 second." },
+    "redis": { "t": "Online store", "sub": "Redis, newest values", "k": "cache", "at": [2, 0], "cap": 4, "what": "Only the latest value of every feature, in memory, spread over 10 Redis nodes by user." },
+    "flink": { "t": "Streaming job", "sub": "Flink, sliding windows", "k": "worker", "at": [3, 0], "what": "Keeps counts that must be fresh, such as failed logins in the last 5 minutes." },
+    "kafka": { "t": "Kafka", "sub": "user events", "k": "queue", "at": [4, 0], "what": "Carries clicks, logins and purchases to the streaming job the moment they happen." },
+    "mon": { "t": "Drift monitor", "sub": "missing or odd values", "k": "worker", "at": [2, 1], "cap": 14, "what": "Compares each feature with 7 days ago and warns people when values go missing or change shape." },
+    "reg": { "t": "Feature registry", "sub": "one definition for all", "k": "db", "at": [4, 1], "cap": 14, "what": "Says what each feature means, who owns it, how fresh it must be and which models use it." },
+    "eng": { "t": "ML engineer", "sub": "trains a new model", "k": "people", "at": [0, 2], "what": "Asks for training data and does not have to rebuild the features by hand." },
+    "join": { "t": "Point-in-time join", "sub": "Spark, looks up the past", "k": "worker", "at": [1, 2], "cap": 14, "what": "For every past event it finds the feature value as it was at that moment." },
+    "lake": { "t": "Offline store", "sub": "Hive, the full history", "k": "files", "at": [2, 2], "what": "Every value a feature ever had, with its time. This is the source of truth for training." },
+    "spark": { "t": "Daily batch job", "sub": "Spark, big totals", "k": "worker", "at": [3, 2], "cap": 14, "what": "Computes features that may be a day old, such as purchases in the last 30 days." }
+  },
+  "links": [["model", "fs"], ["fs", "redis"], ["kafka", "flink"], ["flink", "redis"], ["flink", "lake"], ["spark", "reg"], ["spark", "lake"], ["spark", "redis"], ["lake", "mon"], ["eng", "join"], ["join", "lake"]],
+  "flows": [
+    { "name": "Feed a live prediction", "share": 82, "steps": [
+      ["model", "fs", "A payment must be checked for fraud. The model asks for about 20 facts on this user."],
+      ["fs", "redis", "They are read from Redis in one round trip. Everything was computed earlier, so there is nothing to calculate."],
+      ["fs", "model", "The model has its facts in under 10 ms, and is told how fresh each one is."]
+    ] },
+    { "name": "Keep features fresh", "share": 17, "steps": [
+      ["kafka", "flink", "A user fails to log in. The event reaches the streaming job through Kafka."],
+      ["flink", "redis", "The new count is in the online store within 30 seconds, ready for the next prediction."],
+      ["flink", "lake", "The same value, with its time, is added to the history. Nothing old is overwritten."]
+    ] },
+    { "name": "Run the daily batch", "share": 0.2, "steps": [
+      ["spark", "reg", "Once a day the batch job reads the definitions: what to compute, and how fresh it has to be.", { "later": true }],
+      ["spark", "lake", "It adds up the raw events and stores one new day of history.", { "later": true }],
+      ["spark", "redis", "The same numbers are copied to the online store. Computed once, used in both places.", { "later": true }],
+      ["lake", "mon", "A check looks for missing or strange values before they quietly hurt a model."]
+    ] },
+    { "name": "Build training data", "share": 0.8, "steps": [
+      ["eng", "join", "An engineer wants to train on 1 billion past events and lists the features needed."],
+      ["join", "lake", "For each event, the join takes the value known at that moment, never a later one."],
+      ["join", "eng", "The training data shows what the model would have seen live, with no hints from the future."]
+    ] }
+  ],
+  "breaks": {
+    "redis": "Without features, predictions get much worse. In a flash sale with 10 times the load, 10 nodes are not enough, so replicas must answer reads too.",
+    "join": "Using today's values for old events lets the model see the future. It looks great in tests and then fails in real use.",
+    "reg": "When training and serving compute a feature in two different ways, the model gets worse and no error appears. Shared definitions prevent that.",
+    "mon": "A broken feature throws no error. Without checks, accuracy drops for weeks before anyone notices.",
+    "fs": "A few famous users or items get most of the reads, all on one Redis node. A 1-second local cache takes those reads away from it."
+  }
+}

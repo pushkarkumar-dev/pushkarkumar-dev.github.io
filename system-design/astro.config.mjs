@@ -21,6 +21,7 @@ export default defineConfig({
 
   vite: {
     plugins: [tailwindcss()],
+    server: { fs: { allow: ['..'] } }, // the sounds are shared with the DSA page
   },
 
   markdown: {

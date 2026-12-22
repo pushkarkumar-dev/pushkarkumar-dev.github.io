@@ -1,0 +1,53 @@
+{
+  "one": "Every payment gets an answer within 50 ms. Rules stop the obvious, a model scores the rest, and a graph finds fraud rings later.",
+  "load": { "n": 50000, "unit": "payments a second" },
+  "numbers": [["50,000", "payments a second at peak"], ["50ms", "for the whole decision"], ["0.3%", "of good payments may be stopped, at most"], ["~98%", "of fraud caught by all three layers"]],
+  "nodes": {
+    "client": { "t": "Payment client", "sub": "someone pays by card", "k": "people", "at": [0, 1], "what": "The payment system. It holds the payment until it hears approve, review or block." },
+    "gw": { "t": "Fraud gateway", "sub": "50 ms for everything", "k": "door", "at": [1, 1], "what": "The single way in. It asks the rules and collects the facts for the model." },
+    "rules": { "t": "Rule engine", "sub": "fixed limits, under 5 ms", "k": "app", "at": [2, 0], "what": "Clear rules the operations team can edit without a new release. They need no model." },
+    "feat": { "t": "Velocity counters", "sub": "recent activity, in Redis", "k": "cache", "at": [2, 2], "what": "Running counts per user, device and address, such as payments in the last hour. Every payment adds to them." },
+    "ml": { "t": "ML scorer", "sub": "XGBoost, 500 trees", "k": "brain", "at": [3, 2], "what": "Turns more than 200 signals into one risk score. It runs on normal processors, no GPU needed." },
+    "dec": { "t": "Decision", "sub": "approve, review or block", "k": "app", "at": [4, 1], "what": "Joins the rules and the score into one answer. The limits can be changed without touching the model." },
+    "kafka": { "t": "Kafka", "sub": "every decision made", "k": "queue", "at": [5, 1], "what": "Passes each decision on to the slower work, after the payment already has its answer." },
+    "graph": { "t": "Graph analyzer", "sub": "who shares a device?", "k": "worker", "at": [5, 0], "what": "Links accounts that share a device, email or phone number, and looks for groups with a lot of fraud." },
+    "acc": { "t": "Account service", "sub": "freezes accounts", "k": "app", "at": [6, 0], "what": "Freezes every account in a fraud ring, not only the one that was caught." },
+    "cases": { "t": "Analyst team", "sub": "people judge the maybes", "k": "worker", "at": [6, 1], "cap": 1.5, "what": "People who look at the payments the model was unsure about. Their answer also teaches the model." },
+    "train": { "t": "Daily retraining", "sub": "new model, tested first", "k": "worker", "at": [5, 2], "what": "Trains on the last 90 days of confirmed fraud, then tests the new model next to the old one." }
+  },
+  "links": [["client", "gw"], ["gw", "rules"], ["gw", "feat"], ["feat", "ml"], ["rules", "dec"], ["ml", "dec"], ["dec", "kafka"], ["kafka", "graph"], ["graph", "acc"], ["acc", "cases"], ["kafka", "cases"], ["cases", "train"], ["train", "ml"]],
+  "flows": [
+    { "name": "Check a payment", "share": 97, "steps": [
+      ["client", "gw", "Someone pays by card. The shop waits, so there are 50 ms for the whole check."],
+      ["gw", "rules", "The rules look first. This payment breaks none of them."],
+      ["gw", "feat", "About 50 counters are read in one trip: how much did this user, device and address do lately?"],
+      ["feat", "ml", "The model compares that with normal behavior and gives a risk score in 1–3 ms."],
+      ["ml", "dec", "Under 0.40 is approved, 0.80 and more is blocked. In between, the buyer must confirm who they are."],
+      ["dec", "client", "The payment goes through."],
+      ["dec", "kafka", "A copy of the decision goes to Kafka for the slower checks. The buyer does not wait for them.", { "later": true }]
+    ] },
+    { "name": "Stop an obvious attack", "share": 1, "steps": [
+      ["client", "gw", "An account that was taken over sends one payment after another."],
+      ["gw", "rules", "A rule fires: more than 50 payments in one hour."],
+      ["rules", "dec", "The rule says block. That took under 5 ms, and the model was never asked."],
+      ["dec", "client", "The payment is refused."]
+    ] },
+    { "name": "Find a fraud ring", "share": 1, "steps": [
+      ["kafka", "graph", "Each payment shows which device, email and phone number belong to an account."],
+      ["graph", "acc", "Once an hour, linked accounts are grouped. 5 or more accounts with at least 30% fraud make a ring."],
+      ["acc", "cases", "All accounts in the ring are frozen and the risk team is told."]
+    ] },
+    { "name": "Learn from a hard case", "share": 1, "steps": [
+      ["kafka", "cases", "A payment scored in the middle. An analyst looks at it: fraud or fine?"],
+      ["cases", "train", "The answer becomes a training example, the most useful kind there is."],
+      ["train", "ml", "Each day a new model is trained. It runs silently for 24 hours before it may decide anything."]
+    ] }
+  ],
+  "breaks": {
+    "gw": "It stands in front of every payment. If it is down, payments fail or go through unchecked, and both are unacceptable.",
+    "rules": "Rules alone catch only about 60% of fraud. Attackers find a limit of 50 payments an hour and then make exactly 49.",
+    "graph": "50 accounts with one odd payment each look almost normal. Only the shared devices and emails show that one criminal runs them all.",
+    "cases": "The cases the model was unsure about teach it the most. Without the analysts' answers it can never learn from them.",
+    "ml": "Catching fraud is half of the job. With 1% false alarms, 500 honest payments would be blocked every second."
+  }
+}

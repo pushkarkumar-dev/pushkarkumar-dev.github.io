@@ -1,0 +1,104 @@
+---
+import '../../styles/stage.css';
+import { createSim } from '../../live/sim.js';
+
+export interface Props { title: string; category: string; categoryName: string; difficulty: string; minutes: number; slug: string; design: any; missions: any[]; near: { slug: string; name: string; here: boolean }[] }
+const { title, category, categoryName, difficulty, minutes, slug, design, missions, near } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+
+/* what is worth breaking first: ten times the traffic, then the boxes the article explains, worst damage first */
+const sim = createSim(design), ids = Object.keys(design.nodes).filter((id) => design.nodes[id].k !== 'people');
+const harm = Object.fromEntries(ids.map((id) => { sim.reset(); sim.switch(id, true); sim.settle(3); return [id, 1 - sim.answered + Math.min(.3, sim.waiting / 20)]; }));
+const tries = ids.filter((id) => design.breaks[id]).sort((a, b) => harm[b] - harm[a]).concat(ids.filter((id) => !design.breaks[id]).sort((a, b) => harm[b] - harm[a])).slice(0, 5);
+---
+<section class="bench" id="bench" data-mode="follow" data-slug={slug} aria-label="The running design">
+  <div class="shelf">
+    <a class="back" href={`${base}/`}>All designs</a>
+    <a class="shelf-cat" href={`${base}/?category=${category}`}>{categoryName}</a>
+    <nav class="books" id="books" aria-label="More designs in this category">{near.map((n) => <a href={`${base}/${n.slug}/`} aria-current={n.here ? 'page' : undefined}>{n.name}</a>)}</nav>
+  </div>
+  <div class="title">
+    <div><h1>{title}</h1><p>{design.one}</p></div>
+    <dl class="facts">{design.numbers.map(([v, t]: [string, string]) => <div><dt>{t}</dt><dd>{v}</dd></div>)}</dl>
+  </div>
+
+  <section class="stage" aria-label="The system">
+    <div class="say" id="say" aria-live="polite"><p id="sayText">{design.flows[0].steps[0][2]}</p><div class="say-do" id="sayDo" hidden></div></div>
+    <div class="view">
+      <canvas id="liveStage" aria-hidden="true"></canvas>
+      <div class="holds" id="holds" role="group" aria-label="The boxes of this system"></div>
+      <div class="card" id="card" hidden role="dialog" aria-labelledby="cardName">
+        <button class="x" id="cardClose" type="button" aria-label="Close"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M2 2l10 10M12 2L2 12"/></svg></button>
+        <h2 id="cardName"></h2><p class="kind" id="cardKind"></p><p id="cardWhat"></p>
+        <div id="cardWhy"><h3>From the design</h3><p id="cardWhyText"></p></div>
+        <div class="card-do"><button class="btn" id="cardOff" type="button">Switch it off</button><button class="btn" id="cardCopy" type="button">Add a copy</button><button class="btn" id="cardLess" type="button" hidden>Take one away</button></div>
+      </div>
+    </div>
+    <div class="made">
+      <p>Traffic and limits are simulated.<span> The paths come from the design.</span></p>
+      <button class="flip" id="guess" type="button" aria-pressed="false" title="The trip stops and asks you where it goes next">Guess first</button>
+      <button class="flip" id="sound" type="button" aria-pressed="false" title="A soft note for every step, a hum when something breaks">Sound</button>
+    </div>
+  </section>
+
+  <section class="side">
+    <div class="tabs" id="tabs" role="tablist" aria-label="Ways to look at this design">
+      <button role="tab" type="button" id="tabFollow" aria-controls="paneFollow" aria-selected="true">Follow</button><button role="tab" type="button" id="tabBreak" aria-controls="paneBreak" aria-selected="false" tabindex="-1">Break it</button><button role="tab" type="button" id="tabMission" aria-controls="paneMission" aria-selected="false" tabindex="-1" hidden={!missions.length}>Missions</button><button role="tab" type="button" id="tabShort" aria-controls="paneShort" aria-selected="false" tabindex="-1">In short</button>
+    </div>
+    <div class="pane" id="paneFollow" role="tabpanel" aria-labelledby="tabFollow">
+      <div class="picks" role="group" aria-label="What happens">{design.flows.map((f: any, i: number) => <button type="button" data-pick-flow={i} aria-pressed={i === 0 ? 'true' : 'false'}>{f.name}</button>)}</div>
+      {design.flows.map((f: any, i: number) => (
+        <ol class="trip" data-flow={i} hidden={i > 0}>{f.steps.map((s: any, j: number) => <li><button type="button" class="hop" data-i={j}><i>Step {j + 1}</i><b>{design.nodes[s[1]].t}</b><span>{s[2]}</span></button></li>)}</ol>
+      ))}
+    </div>
+    <div class="pane" id="paneBreak" role="tabpanel" aria-labelledby="tabBreak" hidden>
+      <h3>Send more traffic</h3>
+      <ul class="tries"><li><button type="button" data-try="*" aria-pressed="false"><b>Ten times a normal day</b><span>Which box fills up first?</span></button></li></ul>
+      <h3>Switch a box off</h3>
+      <ul class="tries">
+        {tries.map((id) => <li><button type="button" data-try={id} aria-pressed="false"><b>{design.nodes[id].t}</b><span>{design.nodes[id].sub.charAt(0).toUpperCase() + design.nodes[id].sub.slice(1)}</span></button></li>)}
+      </ul>
+      <p class="hint">Or click any box in the picture. The ring around it shows how full it is.</p>
+    </div>
+    <div class="pane" id="paneMission" role="tabpanel" aria-labelledby="tabMission" hidden>
+      <p class="lead">The system is in trouble. Pick a box and add copies of it until enough requests are answered again. Use as few copies as you can.</p>
+      <ul class="tries">{missions.map((m: any, i: number) => <li><button type="button" data-start={i} aria-pressed="false"><b>{m.name}</b><span>{m.story}</span><em></em></button></li>)}</ul>
+      <div id="taskNow" hidden>
+        <h3>Your copies</h3>
+        <p class="hint" id="taskNone">None yet. The ring around a box shows how full it is.</p>
+        <ul class="copies" id="taskCopies"></ul>
+        <button class="btn" id="taskShow" type="button">Show the best way</button>
+        <div id="taskWhy" hidden><h3>What it shows</h3><p id="taskLesson"></p></div>
+      </div>
+    </div>
+    <div class="pane read" id="paneShort" role="tabpanel" aria-labelledby="tabShort" hidden><div id="short"></div></div>
+    <a class="read-on" id="readOn" href="#main-content">Read the full design<span>{difficulty.charAt(0).toUpperCase() + difficulty.slice(1)} level, {minutes} minutes</span></a>
+  </section>
+
+  <div class="deck">
+    <div class="time" id="deckFollow">
+      <button class="btn main" id="play" type="button">Play</button>
+      <button class="btn" id="prev" type="button" aria-label="One step back"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M14 2v14L5 9zM3 2h2.4v14H3z"/></svg></button>
+      <button class="btn" id="next" type="button" aria-label="One step on"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4 2v14l9-7zM12.6 2H15v14h-2.4z"/></svg></button>
+      <div class="track"><input id="scrub" type="range" min="0" value="0" aria-label="Step" /></div>
+      <span class="count" id="count"></span>
+      <button class="btn" id="speed" type="button">Speed: normal</button>
+    </div>
+    <div class="load" id="deckBreak" hidden>
+      <label class="rate" for="traffic"><b id="rate"></b> <span>{design.load.unit}</span><i id="times">a normal day</i></label>
+      <div class="track"><input id="traffic" type="range" min="0" max="100" step="0.5" value="19" aria-label="Traffic" /></div>
+      <div class="gauge" aria-hidden="true"><span id="gaugeText"></span><div><i id="gaugeFill"></i><u id="gaugeGoal"></u></div></div>
+      <dl class="meters"><div><dt>of 100 answered</dt><dd id="mOk">100</dd></div><div><dt>speed</dt><dd id="mSlow">normal</dd></div><div class="m-wait"><dt>waiting line</dt><dd id="mWait">empty</dd></div><div class="m-copies"><dt>copies used</dt><dd id="mCopies">0</dd></div></dl>
+      <button class="btn" id="reset" type="button">Reset</button>
+    </div>
+  </div>
+  <script type="application/json" id="missions" set:html={JSON.stringify(missions).replace(/</g, '\\u003c')} />
+  <script type="application/json" id="design" set:html={JSON.stringify(design).replace(/</g, '\\u003c')} />
+</section>
+
+<script>
+  import { mount } from '../../live/bench.js';
+  let stop: null | (() => void) = null;
+  document.addEventListener('astro:page-load', () => { stop?.(); stop = mount(); });
+  document.addEventListener('astro:before-swap', () => { stop?.(); stop = null; });
+</script>

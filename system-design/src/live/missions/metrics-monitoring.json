@@ -1,0 +1,4 @@
+[
+  { "name": "Everyone opens a dashboard", "story": "The website feels slow, and every team wants to know why. The monitoring system gets five times its normal load.", "traffic": 5, "goal": 99, "lesson": "Grafana stores nothing and asks Prometheus for the numbers. The newest ones are in the Head block, so these two had to keep up. Thanos is there for older numbers." },
+  { "name": "A storm of alerts", "story": "Many services fail in the same minute. The load is eight times the normal level, and the engineer on call must hear about it.", "traffic": 8, "goal": 99, "lesson": "An alert helps only if it reaches a person. So the whole way needs room: Prometheus checks the rules, AlertManager groups the alerts, and the PagerDuty, Slack box wakes up a person." }
+]

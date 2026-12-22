@@ -10,23 +10,32 @@ import Diagram from '../components/content/Diagram.astro';
 import Mermaid from '../components/content/Mermaid.astro';
 import Bookmark from '../components/content/Bookmark.astro';
 import RelatedQuestions from '../components/content/RelatedQuestions.astro';
+import LiveStage from '../components/live/LiveStage.astro';
 
 export async function getStaticPaths() {
   const questions = await getCollection('system-design');
+  const short = (t: string) => { const s = t.replace(/^Design\s+(an?\s+)?/, ''); return s.charAt(0).toUpperCase() + s.slice(1); };
   return questions.map(q => ({
     params: { slug: q.id },
-    props: { question: q },
+    props: {
+      question: q,
+      near: questions.filter(o => o.data.category === q.data.category).map(o => ({ slug: o.id, name: short(o.data.title), here: o.id === q.id })),
+    },
   }));
 }
 
-const { question } = Astro.props;
+// The running version of each design, one file per article (checked by tools/sd_check.mjs)
+const designs = import.meta.glob('../live/designs/*.json', { eager: true, import: 'default' }) as Record<string, any>;
+const MISSIONS = import.meta.glob('../live/missions/*.json', { eager: true, import: 'default' }) as Record<string, any[]>;
+const NAMES: Record<string, string> = { foundations: 'Foundations', social: 'Social', media: 'Media', storage: 'Storage', commerce: 'Commerce', 'search-maps': 'Search and maps', realtime: 'Real-time', infra: 'Infrastructure', ai: 'AI systems' };
+
+const { question, near } = Astro.props;
+const design = designs[`../live/designs/${question.id}.json`];
 const { data } = question;
-const { Content, headings } = await render(question);
+const { Content } = await render(question);
 
 const base = import.meta.env.BASE_URL;
 const ogImageUrl = new URL(`${base}/og/${question.id}.png`, Astro.site);
-
-const tocHeadings = headings.filter(h => h.depth === 2 || h.depth === 3);
 
 const mdxComponents = {
   Tldr, Capacity, TradeoffTable, Pitfall, Curveball,
@@ -46,17 +55,20 @@ const mdxComponents = {
   ogImage={ogImageUrl.toString()}
 >
 
-  <!-- Named slot: TOC links for sidebar -->
-  <Fragment slot="toc">
-    {tocHeadings.map(h => (
-      <a
-        href={`#${h.slug}`}
-        class:list={['toc-link', h.depth === 3 && 'toc-h3']}
-      >
-        {h.text}
-      </a>
-    ))}
-  </Fragment>
+  {design && (
+    <LiveStage
+      slot="stage"
+      title={data.title}
+      category={data.category}
+      categoryName={NAMES[data.category]}
+      difficulty={data.difficulty}
+      minutes={data.estimatedReadMinutes}
+      slug={question.id}
+      design={design}
+      missions={MISSIONS[`../live/missions/${question.id}.json`] || []}
+      near={near}
+    />
+  )}
 
   <!-- Default slot: article body -->
   <Content components={mdxComponents} />

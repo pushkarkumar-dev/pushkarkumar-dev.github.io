@@ -1,0 +1,50 @@
+{
+  "one": "A small part of the data gets most of the reads. Keep that part in memory, in two layers, and the database hardly notices.",
+  "load": { "n": 1000000, "unit": "cache operations a second" },
+  "numbers": [["1 M ops/sec", "for the whole cluster"], ["< 1 ms", "for 99 of 100 reads"], ["110 GB", "of cache for a 500 GB database"], ["30 s", "is how long a local copy may live"]],
+  "nodes": {
+    "user": { "t": "User", "sub": "opens a profile", "k": "people", "at": [0, 1], "what": "Reads about 100 times more often than writes. That is why a cache pays off." },
+    "app": { "t": "App servers", "sub": "check the caches first", "k": "app", "at": [1, 1], "cap": 12, "what": "Look in local memory, then in Redis, and only then in the database." },
+    "l1": { "t": "Caffeine", "sub": "memory of the app itself", "k": "cache", "at": [2, 0], "what": "A tiny cache inside each app server. The hottest keys are answered here, without a network call." },
+    "redis": { "t": "Redis cluster", "sub": "shared by all app servers", "k": "cache", "at": [3, 1], "cap": 5, "what": "Holds the hot data in memory. The keys are split over shards, so more machines mean more room." },
+    "rep": { "t": "Read replicas", "sub": "a copy of each shard", "k": "cache", "at": [4, 0], "what": "Follow their shard. If the shard dies, its replica takes over in under 30 seconds." },
+    "db": { "t": "Primary DB", "sub": "the real data", "k": "db", "at": [3, 2], "what": "The only place that must be right. The cache is a fast copy that may be a little old." },
+    "cdc": { "t": "Change reader", "sub": "Debezium", "k": "worker", "at": [4, 2], "cap": 12, "what": "Reads the change log of the database, so no change is missed." },
+    "bus": { "t": "Kafka", "sub": "keys that changed", "k": "queue", "at": [5, 2], "what": "Carries a message for every key whose data is no longer fresh." },
+    "inv": { "t": "Cache cleaner", "sub": "deletes old copies", "k": "worker", "at": [4, 1], "cap": 12, "what": "Listens for changed keys and removes them from Redis and from local memory." }
+  },
+  "links": [["user", "app"], ["app", "l1"], ["app", "redis"], ["app", "db"], ["redis", "rep"], ["db", "cdc"], ["cdc", "bus"], ["bus", "inv"], ["inv", "redis"], ["inv", "l1", { "bend": 0.25 }]],
+  "flows": [
+    { "name": "Read a profile", "share": 99, "steps": [
+      ["user", "app", "Someone opens a profile. An app server needs the data."],
+      ["app", "l1", "It looks in its own memory first. A few very hot keys get a large part of all reads, and they end here.", { "stop": 0.6 }],
+      ["app", "redis", "Not there? It asks Redis, which all app servers share. Most of the rest is found here.", { "stop": 0.95 }],
+      ["app", "db", "Only a real miss reaches the database."],
+      ["app", "redis", "The value is put into the cache, so the next reader finds it.", { "later": true }],
+      ["app", "user", "The profile is shown."],
+      ["redis", "rep", "Each shard keeps a copy on a replica, in case it dies.", { "later": true }]
+    ] },
+    { "name": "Change a profile", "share": 0.7, "steps": [
+      ["user", "app", "Someone changes their name. Every cached copy is now old."],
+      ["app", "db", "The new name is saved, with a note about the change in the same transaction."],
+      ["app", "user", "The user gets an OK."],
+      ["db", "cdc", "The change reader finds the note in the database log.", { "later": true }],
+      ["cdc", "bus", "It announces the key that changed."],
+      ["bus", "inv", "The cache cleaner hears about it, usually in under 500 ms."],
+      ["inv", "redis", "It deletes the key from Redis."],
+      ["inv", "l1", "It drops the local copies too. The next read brings the new name."]
+    ] },
+    { "name": "Write through the cache", "share": 0.3, "steps": [
+      ["user", "app", "Some data must never look old, for example login records."],
+      ["app", "redis", "The app server writes the new value to Redis."],
+      ["app", "db", "And to the database, before it answers."],
+      ["app", "user", "The user waits for two writes. That is the price for a cache that is always right."]
+    ] }
+  ],
+  "breaks": {
+    "redis": "When a hot key runs out, 10,000 requests a second can turn into 2,000 database queries at once. A short lock lets only one of them refill the key.",
+    "l1": "A celebrity's profile lives on one Redis node. More nodes do not help, because the same key always goes to the same node. A local copy does.",
+    "inv": "An expiry time alone is no promise. A key set to 60 seconds can be old for 60 seconds. If 5 is the limit, old keys must be deleted actively.",
+    "db": "The database is asked only on a cold start or after a change. When the caches fail, all the reads arrive here at once."
+  }
+}

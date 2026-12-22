@@ -1,0 +1,48 @@
+{
+  "one": "Millions of cars report where they are every 4 seconds. A rider gets the driver who arrives first, not the one who looks closest.",
+  "load": { "n": 1250000, "unit": "driver locations a second" },
+  "numbers": [["1.25 million", "driver locations a second"], ["289", "trip requests a second"], ["20", "nearby drivers compared per trip"], ["15 seconds", "for a driver to accept"]],
+  "nodes": {
+    "rider": { "t": "Rider app", "sub": "wants a car", "k": "people", "at": [0, 1], "what": "Asks for a trip, then watches the car come closer." },
+    "trip": { "t": "Trip service", "sub": "from request to payment", "k": "app", "at": [1, 1], "cap": 9, "what": "Creates the trip and starts the search for a driver." },
+    "surge": { "t": "Surge prices", "sub": "new every 60 seconds", "k": "cache", "at": [1, 0], "what": "A price factor for each small area, from the number of waiting riders and free drivers there." },
+    "db": { "t": "Trip records", "sub": "Redis, then PostgreSQL", "k": "db", "at": [2, 0], "cap": 8, "what": "The state of every trip. Redis has it at once, PostgreSQL keeps it for good." },
+    "kafka": { "t": "Kafka", "sub": "trips and positions", "k": "queue", "at": [2, 1], "what": "Hands new trips to the matching service and driver positions to whoever needs them." },
+    "match": { "t": "Matching service", "sub": "one offer at a time", "k": "app", "at": [3, 0], "cap": 8, "what": "Finds drivers nearby, sorts them by arrival time and asks them one after the other." },
+    "eta": { "t": "ETA service", "sub": "minutes, not meters", "k": "app", "at": [4, 0], "cap": 5, "what": "Works out the real driving time. A 30-second cache saves 60 to 70% of the work." },
+    "geo": { "t": "Driver positions", "sub": "Redis, one set per city", "k": "cache", "at": [3, 1], "cap": 4, "what": "The latest position of every driver. Finding the ones nearby takes about a millisecond." },
+    "loc": { "t": "Location service", "sub": "takes in every ping", "k": "app", "at": [3, 2], "cap": 12, "what": "Receives positions over a connection that stays open to every driver." },
+    "car": { "t": "Driver app", "sub": "5 million on the road", "k": "people", "at": [4, 1], "what": "Sends its position every 4 seconds and receives trip offers." },
+    "track": { "t": "Trip tracking", "sub": "the moving car", "k": "app", "at": [1, 2], "cap": 12, "what": "Picks out the positions that belong to a running trip and sends them to its rider." }
+  },
+  "links": [["rider", "trip"], ["trip", "surge"], ["trip", "db"], ["trip", "kafka"], ["kafka", "match"], ["match", "geo"], ["match", "eta"], ["match", "car"], ["car", "loc"], ["loc", "geo"], ["loc", "kafka"], ["kafka", "track"], ["track", "rider"]],
+  "flows": [
+    { "name": "Ask for a ride", "share": 10, "steps": [
+      ["rider", "trip", "A rider wants to go home."],
+      ["trip", "surge", "The price factor for this area is read and fixed. It will not change during the trip."],
+      ["trip", "db", "The trip is saved. It now says: searching."],
+      ["trip", "kafka", "The search itself runs through Kafka, so a rush of riders waits in line instead of failing."],
+      ["trip", "rider", "The rider knows the price and sees that a driver is being looked for."],
+      ["kafka", "match", "The matching service takes the next trip."]
+    ] },
+    { "name": "Find the best driver", "share": 8, "steps": [
+      ["match", "geo", "Who is within 5 km? Redis returns the 20 closest drivers."],
+      ["match", "eta", "How long would each really take? A river in between can make the closest one the slowest."],
+      ["match", "car", "The first to arrive gets the offer and has 15 seconds to accept. After that, the next driver is asked."],
+      ["match", "rider", "A driver said yes. The rider sees who is coming."]
+    ] },
+    { "name": "See the car move", "share": 82, "steps": [
+      ["car", "loc", "Every driver's phone reports its position every 4 seconds."],
+      ["loc", "geo", "The new position overwrites the old one, in the set of that city.", { "skip": true }],
+      ["loc", "kafka", "The same position is also published for everybody else who needs it."],
+      ["kafka", "track", "The tracking service keeps only drivers who are on a trip."],
+      ["track", "rider", "The rider's map gets the position, direction and speed, and moves the car smoothly until the next one."]
+    ] }
+  ],
+  "breaks": {
+    "geo": "In one worldwide set, all 1.25 million updates a second would hit a single key. With one set per city, the load spreads by itself.",
+    "eta": "By distance, a driver 800m away wins, even with a river between: 12 minutes. The one at 1.4km needs only 3.",
+    "match": "Asking many drivers at once would send two cars to the same rider. One offer at a time costs seconds and keeps the drivers' trust.",
+    "surge": "Riders pay the factor they saw when they confirmed. If it could still rise during the ride, they would not trust the price."
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "one": "Takes in mail from any server in the world. Cheap checks drop most spam first, so the slow ML model sees only the rest.",
+  "load": { "n": 173000, "unit": "emails a second" },
+  "numbers": [["15 billion", "emails a day"], ["99.9%", "of incoming mail is spam or malware"], ["200ms", "to check one email"], ["1.8 billion", "mailboxes"]],
+  "nodes": {
+    "world": { "t": "Other mail servers", "sub": "Outlook, Yahoo and others", "k": "outside", "at": [0, 0], "cap": 30, "what": "Any server on the internet may bring mail, and anyone can forge a sender's name." },
+    "mx": { "t": "SMTP receivers", "sub": "the front door for mail", "k": "door", "at": [1, 0], "what": "Speak SMTP, the language of mail servers. They keep nothing, so more of them can be added easily." },
+    "spam": { "t": "Spam pipeline", "sub": "cheap checks, then ML", "k": "brain", "at": [2, 0], "what": "Checks the sender, the signature, known spam and links. Only what survives is scored by an ML model." },
+    "ingest": { "t": "Ingest service", "sub": "files the mail", "k": "app", "at": [3, 0], "what": "Finds out which conversation a mail belongs to and stores it in the right places." },
+    "relay": { "t": "SMTP relay workers", "sub": "deliver to the world", "k": "worker", "at": [1, 1], "what": "Sign every outgoing mail, choose which IP address sends it, and try again when the other side is busy." },
+    "kafka": { "t": "Kafka", "sub": "mail to send or to index", "k": "queue", "at": [2, 1], "what": "Two waiting lines: new mail for the search index, and outgoing mail for the relay workers." },
+    "cass": { "t": "Cassandra", "sub": "sender, subject, folder", "k": "db", "at": [3, 1], "what": "Only the light facts about each mail. All mail in one folder of one user lies together." },
+    "s3": { "t": "S3", "sub": "full mails, attachments", "k": "files", "at": [4, 1], "what": "Holds the large parts. Cassandra keeps only the address of each one." },
+    "user": { "t": "Mail app", "sub": "read, search, send", "k": "people", "at": [0, 2], "what": "Shows the inbox. It talks to the Mail API and never to other mail servers." },
+    "es": { "t": "Elasticsearch", "sub": "search index", "k": "db", "at": [2, 2], "what": "Finds words in all your mail. The mail of one user sits in one shard, so a search asks one place only." },
+    "api": { "t": "Mail API", "sub": "checks and limits", "k": "app", "at": [3, 2], "what": "The one door for the mail app: sending, opening the inbox and searching." }
+  },
+  "links": [["world", "mx"], ["mx", "spam"], ["spam", "ingest"], ["ingest", "s3"], ["ingest", "cass"], ["ingest", "kafka"], ["kafka", "es"], ["kafka", "relay"], ["relay", "world"], ["user", "api", { "bend": 0.62 }], ["api", "cass"], ["api", "s3"], ["api", "es"], ["api", "kafka"]],
+  "flows": [
+    { "name": "Receive an email", "share": 60, "steps": [
+      ["world", "mx", "Another mail server knocks. If the address does not exist, the receiver says no before taking the mail."],
+      ["mx", "spam", "Known bad senders, forged signatures and dangerous links are caught first. These checks are quick and cheap."],
+      ["spam", "ingest", "The ML model gives the rest a score. Above 0.8, the mail is marked for the spam folder."],
+      ["ingest", "s3", "The full mail and its attachments go to S3."],
+      ["ingest", "cass", "Cassandra gets the short version: sender, subject, folder and conversation."],
+      ["ingest", "kafka", "A note goes into Kafka so that search learns about the mail. Delivery does not wait for this.", { "later": true }],
+      ["kafka", "es", "Workers add new mail to the index in groups. You can find it 5 to 10 seconds later."]
+    ] },
+    { "name": "Open the inbox", "share": 20, "steps": [
+      ["user", "api", "You open the app."],
+      ["api", "cass", "The list comes from Cassandra in one read, because one folder lies in one place."],
+      ["api", "s3", "You tap a mail. Now, and only now, the full text is fetched from S3."],
+      ["api", "user", "The mail opens."]
+    ] },
+    { "name": "Send an email", "share": 15, "steps": [
+      ["user", "api", "You press send. The API checks the mail and your sending limit."],
+      ["api", "kafka", "It goes into the line for outgoing mail. From here on it cannot get lost."],
+      ["api", "user", "The app is free again. It does not wait for the other side."],
+      ["kafka", "relay", "A relay worker takes it. First check: has this address bounced for good before? Then it is not sent."],
+      ["relay", "world", "Password resets and newsletters leave from different IP addresses, so one cannot ruin the name of the other."],
+      ["relay", "kafka", "Is the other side busy? Then the mail waits and is tried again after 1 minute, 5 minutes, 30 minutes and so on."]
+    ] },
+    { "name": "Search your mail", "share": 5, "steps": [
+      ["user", "api", "You search for a word, a sender or a date."],
+      ["api", "es", "The user number says which of 1000 shards holds your mail. Only that one is asked."],
+      ["api", "user", "The results come back in under 1 second."]
+    ] }
+  ],
+  "breaks": {
+    "spam": "The ML model needs 50–150ms for one mail. The early checks remove the vast majority of spam, so it only has to look at a small part.",
+    "s3": "A 500 KB body stored in Cassandra is read and rewritten each time the database merges its files. At this rate it would fall behind for good.",
+    "relay": "If all mail leaves from the same IP addresses, one bad campaign is enough and everyone's password resets land in spam.",
+    "es": "Mail is private, so a search never needs more than one user's shard. More shards do not make a search slower."
+  }
+}

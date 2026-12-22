@@ -1,0 +1,54 @@
+{
+  "one": "Nobody can score 10 million videos in 100 ms. So a quick search picks about 1,000, and a careful model ranks only those.",
+  "load": { "n": 50000, "unit": "recommendation requests a second" },
+  "numbers": [["10M", "videos to choose from"], ["~1K", "left after the quick search"], ["< 100ms", "for the whole list"], ["50K", "requests a second at peak"]],
+  "nodes": {
+    "user": { "t": "Viewer", "sub": "opens the home page", "k": "people", "at": [0, 1], "what": "Gets a personal list, and teaches the system with every click, watch and skip." },
+    "rs": { "t": "Recommender", "sub": "puts the list together", "k": "app", "at": [2, 1], "what": "Asks the others in turn. It never trains anything, it only reads what was prepared before." },
+    "trend": { "t": "Trending list", "sub": "what everyone watches", "k": "cache", "at": [1, 0], "what": "The most watched videos of the last 24 hours. The safe choice when nothing personal is available." },
+    "rank": { "t": "Ranking model", "sub": "scores about 1K videos", "k": "brain", "at": [2, 0], "what": "The careful second step. It predicts how likely this viewer is to watch each candidate." },
+    "vs": { "t": "Vector index", "sub": "Faiss, 10M videos", "k": "db", "at": [3, 0], "what": "The quick first step. Every video is a point, and similar videos are close together." },
+    "emb": { "t": "Taste vectors", "sub": "Redis, one per viewer", "k": "cache", "at": [3, 1], "what": "Each viewer's taste as 256 numbers, on the same map as the videos." },
+    "feat": { "t": "Feature store", "sub": "fresh facts and counts", "k": "cache", "at": [2, 2], "what": "Details for ranking, such as views today and what this viewer usually finishes. Training uses the same ones." },
+    "kafka": { "t": "Kafka", "sub": "clicks, watches, skips", "k": "queue", "at": [1, 2], "what": "Collects what viewers do, without slowing them down." },
+    "work": { "t": "Refresh worker", "sub": "update within 30 seconds", "k": "worker", "at": [3, 2], "what": "Turns each click into fresh counts and a fresh taste vector." },
+    "logs": { "t": "Interaction logs", "sub": "S3, kept 90 days", "k": "files", "at": [4, 2], "what": "The full history of what people watched and skipped, for training." },
+    "train": { "t": "Two-tower training", "sub": "every day, offline", "k": "brain", "at": [4, 1], "cap": 14, "what": "Learns one vector per viewer and one per video, so that people land close to what they like." }
+  },
+  "links": [["user", "rs"], ["rs", "trend"], ["rs", "rank"], ["rs", "vs"], ["rs", "emb"], ["rs", "feat"], ["user", "kafka"], ["kafka", "work", { "bend": 0.6 }], ["work", "feat"], ["work", "emb"], ["work", "logs"], ["logs", "train"], ["train", "emb"], ["train", "vs"]],
+  "flows": [
+    { "name": "Open the home page", "share": 68, "steps": [
+      ["user", "rs", "Someone opens the app. There are 10 million videos and 100 ms to pick the right 20."],
+      ["rs", "emb", "First, what does this viewer like? Their taste is stored as a list of 256 numbers.", { "skip": true }],
+      ["rs", "vs", "The index finds the videos closest to that taste. 10 million become about 1,000 in a few milliseconds.", { "skip": true }],
+      ["rs", "feat", "For those it reads fresh details, such as how many people watched each one today.", { "skip": true }],
+      ["rs", "rank", "Now a careful model can score each one, because only about 1,000 are left.", { "skip": true }],
+      ["rs", "user", "Videos already seen drop out, no more than 2 in 10 share a category, and the best appear on screen."]
+    ] },
+    { "name": "Learn from a click", "share": 29, "steps": [
+      ["user", "kafka", "The viewer watches one video and skips another. Both say something about their taste."],
+      ["kafka", "work", "A worker reads the events as they come in."],
+      ["work", "emb", "The taste vector moves a little. Within 30 seconds, the next list already shows it.", { "skip": true }],
+      ["work", "feat", "Counts such as clicks per category go up.", { "skip": true }],
+      ["work", "logs", "The event is also kept for the next training."]
+    ] },
+    { "name": "Train overnight", "share": 0.2, "steps": [
+      ["logs", "train", "Every day the model learns again from what people really watched.", { "later": true }],
+      ["train", "vs", "Each video gets a new vector, and the index is rebuilt.", { "skip": true }],
+      ["train", "emb", "Viewers get new vectors too. All of this happens while nobody is waiting for it.", { "skip": true }]
+    ] },
+    { "name": "Welcome a new viewer", "share": 2.8, "steps": [
+      ["user", "rs", "Someone opens the app for the first time."],
+      ["rs", "emb", "There is no taste vector, because there is no history yet.", { "skip": true }],
+      ["rs", "trend", "So they get what is trending, and what similar people like."],
+      ["rs", "user", "After 5 clicks or watches, the personal list takes over."]
+    ] }
+  ],
+  "breaks": {
+    "vs": "Scoring all 10 million videos would take 20 seconds, even at 2 millionths of a second each. The index makes the list short first.",
+    "kafka": "Without clicks coming back, the system never learns if its picks were good. The lists go stale within days.",
+    "feat": "If training and serving count clicks in two different ways, the model looks good in tests and fails live. Both must read the same store.",
+    "trend": "If personal picks fail, viewers see trending videos, not an error. In a huge live event it can replace the personal list for everyone.",
+    "train": "Training is far too slow for a live request. It runs apart, and the live path only reads the finished vectors."
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "one": "One event becomes a push, an email or a text. Each channel has its own queue, so a broken one never slows down the others.",
+  "load": { "n": 58000, "unit": "notifications a second" },
+  "numbers": [["58,000", "notifications a second at peak"], ["5 seconds", "from the event to an urgent push"], ["10 push/hour", "at most for each user"], ["24h", "an ID is remembered, to catch repeats"]],
+  "nodes": {
+    "src": { "t": "Event sources", "sub": "orders, logins, marketing", "k": "people", "at": [0, 1], "what": "Services that have something to tell a user. They do not care how it gets there." },
+    "api": { "t": "Notification API", "sub": "one door for everyone", "k": "door", "at": [1, 1], "cap": 12, "what": "Takes the event and answers at once with 'queued'. The sending happens later." },
+    "check": { "t": "Preference check", "sub": "allowed, and not too much", "k": "app", "at": [2, 1], "cap": 12, "what": "Decides which channels to use and holds back marketing when a user has had enough." },
+    "redis": { "t": "Redis", "sub": "limits and sent IDs", "k": "cache", "at": [3, 0], "what": "Counts messages per user and channel, and remembers which ones were already sent." },
+    "users": { "t": "User settings", "sub": "opt-outs, quiet hours", "k": "db", "at": [3, 2], "cap": 12, "what": "What each user wants: which channels, how often, and no noise at night in their own time zone." },
+    "kafka": { "t": "Kafka", "sub": "a queue per channel", "k": "queue", "at": [3, 1], "what": "Separate queues for push, email and SMS, and for urgent and marketing. Nothing gets lost while a worker is busy." },
+    "push": { "t": "Push worker", "sub": "sends to phones", "k": "worker", "at": [4, 0], "what": "Looks up the user's devices and hands the message to Google or Apple." },
+    "mail": { "t": "Email worker", "sub": "sends emails", "k": "worker", "at": [4, 2], "what": "Fills in the template and hands the email to SendGrid. SMS and in-app have workers like this too." },
+    "fcm": { "t": "FCM and APNs", "sub": "Google and Apple", "k": "outside", "at": [5, 0], "what": "The only way to a phone. They say so when an app was deleted, and then email is used instead." },
+    "grid": { "t": "SendGrid", "sub": "delivers the email", "k": "outside", "at": [5, 2], "what": "Someone else's service with its own limits and its own bad days." },
+    "track": { "t": "Delivery tracker", "sub": "sent, delivered, failed", "k": "db", "at": [5, 1], "what": "One row per message and channel. Support can see what happened to it." },
+    "dlq": { "t": "Dead letters", "sub": "failed five times", "k": "queue", "at": [4, 1], "what": "Messages that could not be sent. Many of them here means that someone gets called." }
+  },
+  "links": [["src", "api"], ["api", "check"], ["check", "redis"], ["check", "users"], ["check", "kafka"], ["kafka", "push"], ["kafka", "mail"], ["push", "redis"], ["mail", "users"], ["push", "fcm"], ["mail", "grid"], ["push", "track"], ["mail", "track"], ["mail", "dlq"]],
+  "flows": [
+    { "name": "Order confirmation", "share": 65, "steps": [
+      ["src", "api", "The order service reports that an order is confirmed."],
+      ["api", "check", "The event is checked. An order or a password reset is urgent, so the marketing limits do not count."],
+      ["check", "users", "Which channels has this user switched on? Push is one of them."],
+      ["check", "kafka", "The message goes into the queue for urgent push."],
+      ["api", "src", "The order service hears 'queued' and goes on. It never waits for a phone."],
+      ["kafka", "push", "A push worker picks the message up."],
+      ["push", "redis", "Was this ID sent in the last 24 hours? Then it is a repeat, and the worker drops it."],
+      ["push", "fcm", "Google or Apple brings it to the phone."],
+      ["push", "track", "The result is saved, so anyone can look it up."]
+    ] },
+    { "name": "Marketing email", "share": 32, "steps": [
+      ["src", "api", "Marketing starts a campaign for many users."],
+      ["api", "check", "Every recipient is checked one by one."],
+      ["check", "redis", "One marketing email a day is the limit. It is checked before the queue, so no place in it is wasted."],
+      ["check", "kafka", "The email waits in the marketing queue. Urgent messages have a different one."],
+      ["kafka", "mail", "The email worker takes it when it has time."],
+      ["mail", "users", "It checks the opt-out again right before sending. The user may have said no a minute ago."],
+      ["mail", "grid", "SendGrid sends the email."],
+      ["mail", "track", "The result is saved."]
+    ] },
+    { "name": "Email while SendGrid is down", "share": 3, "steps": [
+      ["src", "api", "Another email comes in."],
+      ["api", "check", "It is allowed."],
+      ["check", "kafka", "It waits in the email queue."],
+      ["kafka", "mail", "The worker picks it up."],
+      ["mail", "grid", "No answer. The worker tries again after 1, 2, 4, 8 and 16 seconds, to give SendGrid time."],
+      ["mail", "dlq", "After 5 failures the message is put aside, so it does not block the ones behind it."],
+      ["dlq", "mail", "Every hour a job tries these messages once more."],
+      ["mail", "track", "If that fails too, the message is marked as failed, with the reason."]
+    ] }
+  ],
+  "breaks": {
+    "kafka": "Without separate queues, one stuck email provider would also delay password resets.",
+    "redis": "After a timeout nobody knows whether the message went out. Trying again without an ID check sends the same push three times.",
+    "users": "A campaign can queue 50M messages before someone opts out. Only a check at the last moment catches that.",
+    "dlq": "Errors that a retry cannot fix, such as a deleted app, are not repeated. The rest get five tries."
+  }
+}

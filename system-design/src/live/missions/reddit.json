@@ -1,0 +1,4 @@
+[
+  { "name": "A question for everyone", "story": "One funny question brings everybody to the same page. Ten times the normal traffic, with votes and comments every second.", "traffic": 10, "goal": 99, "lesson": "The Feed lists and Vote counters in Redis needed no copy, because sorting and counting are quick there. PostgreSQL needed the most. It keeps every vote and serves the posts the cache does not have." },
+  { "name": "The posts are forgotten", "story": "The Post cache crashes on a busy evening, with twice the normal traffic. Every title and every thread must now come from somewhere else.", "traffic": 2, "off": "pcache", "goal": 99, "lesson": "The Post cache shares one copy of a post with all readers. Without it, PostgreSQL has to read each post again and again. One small cache saves the work of several databases." }
+]

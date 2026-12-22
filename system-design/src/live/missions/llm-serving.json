@@ -1,0 +1,4 @@
+[
+  { "name": "The evening before exams", "story": "Students send four times the normal number of prompts, and everyone watches the screen for an answer.", "traffic": 4, "goal": 99, "lesson": "Every new token reads all the weights from GPU memory, so the Inference engine filled up first. The KV cache keeps what the model remembers about each request, so it needed room too." },
+  { "name": "A big app switches you on", "story": "A popular app starts to use your model overnight. Prompts and texts for embedding both rise to six times the normal level.", "traffic": 6, "goal": 99, "lesson": "The Embedding server and the Safety classifier run apart from the Inference engine, so each one needs its own copy. The API gateway never touches the model, and it needed none." }
+]

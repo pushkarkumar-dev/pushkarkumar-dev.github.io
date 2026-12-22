@@ -1,0 +1,4 @@
+[
+  { "name": "The pictures come from afar", "story": "The CloudFront CDN goes down on a sunny weekend, with twice the normal traffic. Every picture now has to come from S3.", "traffic": 2, "off": "cdn", "goal": 99, "lesson": "The CDN normally answers 95% of all picture requests, so S3 is rarely asked. Without it, S3 gets them all. The API servers needed no copy, because photos never pass through them." },
+  { "name": "Every feed starts empty", "story": "The Redis feed lists crash on a normal day. The app must work out each feed at the moment someone opens it.", "traffic": 1, "off": "redis", "goal": 99, "lesson": "Without ready lists, every visit starts the Ranking service, and it reads the posts from Postgres. Both needed many copies. That is why feeds are ranked ahead of time and kept in Redis." }
+]

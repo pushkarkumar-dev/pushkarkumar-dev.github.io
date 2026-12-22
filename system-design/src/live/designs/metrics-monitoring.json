@@ -1,0 +1,54 @@
+{
+  "one": "One server visits every service every 15 seconds, notes its numbers in very little memory, and calls you when they look bad.",
+  "load": { "n": 5000000, "unit": "samples a second" },
+  "numbers": [["5 M", "samples a second"], ["1.37 bytes", "per sample instead of 16"], ["10 M", "different series at the same time"], ["15 s", "between two visits to a service"]],
+  "nodes": {
+    "eng": { "t": "Engineer", "sub": "on call", "k": "people", "at": [0, 1], "what": "Looks at dashboards, and gets a page when something breaks." },
+    "gra": { "t": "Grafana", "sub": "dashboards", "k": "door", "at": [1, 1], "what": "Draws the charts. It stores nothing itself and asks for the numbers it needs." },
+    "prom": { "t": "Prometheus", "sub": "collects, checks, answers", "k": "app", "at": [2, 1], "cap": 2.5, "spare": "A second Prometheus with the same list of targets runs next to it.", "what": "The heart of the system. It fetches the numbers, checks the alert rules and answers questions." },
+    "svc": { "t": "Services", "sub": "each has a /metrics page", "k": "app", "at": [3, 1], "what": "Every service shows its current counters on a plain text page. It does not have to send anything." },
+    "mem": { "t": "Head block", "sub": "last 2 hours, in memory", "k": "cache", "at": [2, 2], "cap": 4, "what": "The newest samples of every series, packed tightly. It needs about 3 KB per series." },
+    "pg": { "t": "Pushgateway", "sub": "a mailbox for short jobs", "k": "door", "at": [3, 2], "what": "Keeps the last numbers of jobs that have already ended." },
+    "job": { "t": "Batch jobs", "sub": "run for seconds", "k": "app", "at": [4, 2], "what": "Often finished before Prometheus comes by again." },
+    "am": { "t": "AlertManager", "sub": "sorts and groups alerts", "k": "app", "at": [1, 2], "what": "Drops repeats, joins alerts that belong together and stays quiet during planned work." },
+    "pd": { "t": "PagerDuty, Slack", "sub": "reach a person", "k": "outside", "at": [0, 2], "what": "Wakes up the right person." },
+    "th": { "t": "Thanos", "sub": "one view of old and new", "k": "app", "at": [2, 0], "what": "Copies finished blocks to cheap storage, and answers questions about months ago." },
+    "s3": { "t": "Object store", "sub": "S3, for up to 2 years", "k": "files", "at": [3, 0], "what": "Old numbers, averaged by minute and by hour, so a year of data stays small." }
+  },
+  "links": [["eng", "gra"], ["gra", "prom"], ["prom", "svc"], ["prom", "mem"], ["prom", "pg"], ["job", "pg"], ["prom", "am"], ["am", "pd"], ["pd", "eng"], ["prom", "th"], ["gra", "th"], ["th", "s3"]],
+  "flows": [
+    { "name": "Collect the numbers", "share": 85, "steps": [
+      ["prom", "svc", "Every 15 seconds Prometheus visits each service. It pulls the numbers. The service never has to send them.", { "later": true }],
+      ["svc", "prom", "The service answers with a short page of counters. No answer means the service is down, and that is worth knowing."],
+      ["prom", "mem", "Each sample goes into memory. Only the small change since the last one is stored, about 1.37 bytes.", { "later": true }],
+      ["prom", "th", "Every 2 hours a finished block is ready, and Thanos copies it.", { "later": true, "skip": true }],
+      ["th", "s3", "It ends up in S3. Later it is averaged by minute and then by hour.", { "skip": true }]
+    ] },
+    { "name": "Open a dashboard", "share": 9, "steps": [
+      ["eng", "gra", "An engineer opens a dashboard."],
+      ["gra", "prom", "Grafana asks Prometheus for the last hour."],
+      ["prom", "mem", "That hour is still in memory, so the answer takes less than a second."],
+      ["gra", "th", "To compare with last year, Grafana asks Thanos instead.", { "skip": true }],
+      ["th", "s3", "It reads the hourly averages from S3, not billions of single samples.", { "skip": true }],
+      ["gra", "eng", "The charts appear."]
+    ] },
+    { "name": "Send an alert", "share": 3, "steps": [
+      ["prom", "mem", "Every 15 seconds Prometheus runs its alert rules over the newest samples."],
+      ["prom", "am", "The error rate is too high, and it stays high for 2 minutes. Prometheus reports it."],
+      ["am", "pd", "AlertManager joins all alerts of the same service into one."],
+      ["pd", "eng", "The engineer on call gets one message, not a flood of them."]
+    ] },
+    { "name": "Run a short job", "share": 3, "steps": [
+      ["job", "pg", "A job that lives for 30 seconds can be gone before the next visit. It leaves its numbers here before it ends."],
+      ["pg", "prom", "Prometheus picks them up on its next round, like from any other service."],
+      ["prom", "mem", "From here on they are normal samples.", { "later": true }]
+    ] }
+  ],
+  "breaks": {
+    "mem": "Add the user ID as a label, and 10 M users become 10 M series. At 3 KB each, one metric eats 30 GB of memory.",
+    "svc": "Visiting 10,000 targets every second would mean 10,000 extra requests a second. So the visits are 15 seconds apart.",
+    "prom": "One server can hold about 10 M series and 2 weeks of data. Beyond that you need a second layer such as Thanos.",
+    "pg": "It is designed for short batch jobs only, not as a general place to push metrics.",
+    "am": "Without grouping and quiet times, one broken service sends a stream of separate alerts."
+  }
+}

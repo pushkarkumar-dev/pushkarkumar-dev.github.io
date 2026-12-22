@@ -1,0 +1,4 @@
+[
+  { "name": "Everybody likes the photo", "story": "A sweet photo goes around the world. Five times the normal traffic arrives, and with it a flood of likes and comments.", "traffic": 5, "goal": 99, "lesson": "TAO saves every like, and the ML ranker builds each list that is not ready. Both needed one copy. Telling friends happens later through Kafka, so the Fan-out service may fall behind." },
+  { "name": "The ready lists are gone", "story": "The Redis feed cache crashes on a normal day. Now every feed has to be put together from the start while people wait.", "traffic": 1, "off": "cache", "goal": 99, "lesson": "Almost every visit used to read a ready list. Without it, each story must be checked and ranked for each viewer again. The ML ranker does the heaviest part, so it needed the most copies." }
+]

@@ -1,0 +1,4 @@
+[
+  { "name": "An album everybody wants", "story": "A famous singer brings out a new album tonight. Eight times the normal traffic: people play the songs and add them to playlists.", "traffic": 8, "goal": 99, "lesson": "The CDN edge sends the music and needed no copy, because popular songs wait there. The Playback service and the User service needed one each: every play asks for a new link and checks the plan." },
+  { "name": "No CDN on a busy evening", "story": "The CDN edge goes down while twice the normal number of people are listening. Every song must now come from the main storage.", "traffic": 2, "off": "cdn", "goal": 99, "lesson": "The CDN edge normally answers 90% of plays. Without it, ten times more songs come from Audio files, so all the copies went there. The other boxes never carry music and did not notice." }
+]

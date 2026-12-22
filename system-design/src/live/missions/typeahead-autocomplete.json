@@ -1,0 +1,4 @@
+[
+  { "name": "Everybody types at once", "story": "A quiz show asks a hard question, and people all over the country start typing. Twelve times the normal traffic hits the search box.", "traffic": 12, "goal": 99, "lesson": "Only the Suggest API needed copies. The Ready lists needed none, because an answer is one quick read from memory. All the counting and sorting was done before anyone typed." },
+  { "name": "The counting stops", "story": "The Hourly count breaks on the busiest evening of the year. Twenty times the normal traffic arrives, and nobody can count searches.", "traffic": 20, "off": "count", "goal": 99, "lesson": "The broken Hourly count needed no repair to keep people typing. They get slightly older suggestions, and new searches wait in Kafka. Only the Suggest API and the Ready lists had to grow." }
+]

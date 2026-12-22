@@ -1,0 +1,50 @@
+{
+  "one": "A file is cut into 4 MB blocks, each named by its content. Only blocks the server has never seen are uploaded.",
+  "load": { "n": 3.5, "unit": "GB of uploads a second" },
+  "numbers": [["100M", "users"], ["4 MB", "sent for a small edit in a 1 GB file"], ["30%", "of storage saved, equal blocks kept once"], ["30 seconds", "until your other devices have the change"]],
+  "nodes": {
+    "client": { "t": "Your laptop", "sub": "you save a file", "k": "people", "at": [0, 1], "what": "The app cuts files into blocks and remembers which ones it has already sent." },
+    "api": { "t": "API servers", "sub": "stateless", "k": "app", "at": [2, 1], "cap": 12, "what": "Handle names, versions and permissions. File data never passes through them." },
+    "idx": { "t": "Block index", "sub": "Redis, known blocks", "k": "cache", "at": [3, 1], "what": "Knows which blocks are already stored. If Redis has no answer, the API looks in Postgres." },
+    "meta": { "t": "Metadata DB", "sub": "Postgres, split by user", "k": "db", "at": [3, 0], "what": "The truth about folders, versions and who may see what. A version is just a list of block names." },
+    "s3": { "t": "Block store", "sub": "S3, named by content", "k": "files", "at": [1, 0], "what": "The blocks themselves. The name is a hash (a fingerprint) of the bytes, so equal blocks are stored once." },
+    "gc": { "t": "Block cleanup", "sub": "every 10 minutes", "k": "worker", "at": [2, 0], "cap": 12, "what": "Deletes blocks that no file uses any more, but only when they are at least one hour old." },
+    "ev": { "t": "Sync events", "sub": "what changed, in order", "k": "queue", "at": [2, 2], "what": "A growing list of changes per user, in Postgres or Kafka. Every change has a number." },
+    "sync": { "t": "Sync service", "sub": "an open line per device", "k": "app", "at": [1, 2], "what": "Keeps a connection open to every active device, so it can tell them about a change right away." },
+    "dev": { "t": "Your phone", "sub": "wants the same files", "k": "people", "at": [0, 2], "what": "Any other device of yours. It remembers the number of the last change it has seen." }
+  },
+  "links": [["client", "api"], ["client", "s3"], ["api", "idx"], ["api", "meta"], ["api", "ev"], ["ev", "sync"], ["dev", "sync"], ["dev", "api", { "bend": -0.1 }], ["dev", "s3"], ["meta", "gc"], ["gc", "s3"]],
+  "flows": [
+    { "name": "Save a changed file", "share": 80, "steps": [
+      ["client", "api", "You save a file. The app cuts it into 4 MB blocks and sends only their fingerprints."],
+      ["api", "idx", "Which of these blocks are already stored? It does not matter who uploaded them first.", { "skip": true }],
+      ["api", "client", "The answer is a short list of missing blocks. After a small edit that is one block, not the whole file."],
+      ["client", "s3", "The app uploads the missing blocks straight to S3, with a signed link."],
+      ["client", "api", "Then it says: this file is now made of these blocks."],
+      ["api", "meta", "The new version is saved, and every block in it counts one more user. Both happen together or not at all."],
+      ["api", "ev", "The change is added to the list of events.", { "later": true }],
+      ["ev", "sync", "The sync service sees the new event."],
+      ["sync", "dev", "Your other devices hear about it at once and fetch what they need."]
+    ] },
+    { "name": "Come back online", "share": 15, "steps": [
+      ["dev", "api", "A phone was offline for hours. It sends the number of the last change it has seen."],
+      ["api", "ev", "Everything after that number is what it missed."],
+      ["api", "dev", "The phone gets the list, in the right order."],
+      ["dev", "s3", "It downloads only the blocks it does not have yet."]
+    ] },
+    { "name": "Delete a file", "share": 5, "steps": [
+      ["client", "api", "You delete a file."],
+      ["api", "meta", "The version is removed, and every block in it counts one user less. No bytes are deleted yet."],
+      ["api", "client", "For you, the file is gone."],
+      ["meta", "gc", "Every 10 minutes the cleanup looks for blocks that nobody uses any more.", { "later": true }],
+      ["gc", "s3", "Only those leave S3. A block that another file still needs stays."]
+    ] }
+  ],
+  "breaks": {
+    "s3": "Uploads go here directly. Otherwise the API servers would have to carry gigabytes of file data for everyone.",
+    "meta": "If two devices changed the same file, both versions are kept and one is named a conflicted copy. No edit is silently lost.",
+    "gc": "Users share blocks. Delete one without counting who still references it, and you corrupt another user's file.",
+    "idx": "It lets the server say 'I already have that'. An equal file from a second user needs no upload at all.",
+    "ev": "The numbers in this list make a crash harmless. The device asks again from the last number it saved."
+  }
+}

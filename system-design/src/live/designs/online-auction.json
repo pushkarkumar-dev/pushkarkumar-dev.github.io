@@ -1,0 +1,51 @@
+{
+  "one": "Many people bid on one thing at the same moment. A tiny script in Redis lets exactly one win, then everybody watching hears it.",
+  "load": { "n": 50000, "unit": "bids a second" },
+  "numbers": [["10M", "auctions open at once"], ["50K", "bids a second"], ["500", "people watching one auction, on average"], ["25,000,000", "updates a second to the watchers"]],
+  "nodes": {
+    "crowd": { "t": "Bidders", "sub": "bidding and watching", "k": "people", "at": [0, 2], "what": "Some bid, most watch. Everybody wants to see the new price at once." },
+    "gw": { "t": "API gateway", "sub": "takes the bids", "k": "door", "at": [1, 2], "cap": 14, "what": "The entrance for bids." },
+    "bid": { "t": "Bid service", "sub": "runs the bid script", "k": "app", "at": [2, 2], "cap": 8, "what": "Every bid takes this one path, also the automatic ones. So the same rules hold for all of them." },
+    "live": { "t": "Redis live state", "sub": "price, leader, end time", "k": "cache", "at": [2, 1], "what": "The truth while an auction runs. A script here does one thing at a time, so two bids can never both win.", "spare": "A hot standby is kept ready and takes over when this Redis fails." },
+    "pg": { "t": "PostgreSQL", "sub": "auctions and all bids", "k": "db", "at": [3, 1], "cap": 5, "what": "The lasting archive. It runs a little behind the live state, on purpose." },
+    "sched": { "t": "Auction scheduler", "sub": "looks every 5 seconds", "k": "clock", "at": [3, 0], "cap": 14, "what": "Opens auctions, and closes them when their time is really over." },
+    "proxy": { "t": "Autobid engine", "sub": "bids up to your maximum", "k": "worker", "at": [3, 2], "cap": 6, "what": "Bids for people who set a secret maximum, always the smallest step that is enough." },
+    "kafka": { "t": "Kafka", "sub": "accepted bids, closings", "k": "queue", "at": [4, 2], "what": "Keeps every accepted bid in order. Whatever comes after a bid starts from here." },
+    "pay": { "t": "Payment service", "sub": "charge or release", "k": "outside", "at": [4, 1], "what": "Takes the winner's money and frees the money held for the others." },
+    "fan": { "t": "Fan-out service", "sub": "one channel per auction", "k": "app", "at": [3, 3], "cap": 9, "what": "Reads each new price once and announces it on that auction's channel in Redis Pub/Sub." },
+    "ws": { "t": "WebSocket servers", "sub": "a line to every watcher", "k": "app", "at": [1, 3], "cap": 3, "what": "Hold the open connections. One bid becomes about 500 messages here, so this is the biggest job." }
+  },
+  "links": [["crowd", "gw"], ["gw", "bid"], ["bid", "live"], ["bid", "pg"], ["bid", "kafka", { "bend": -0.45 }], ["kafka", "proxy"], ["proxy", "bid"], ["kafka", "fan"], ["fan", "ws"], ["ws", "crowd"], ["sched", "pg"], ["sched", "live"], ["sched", "kafka"], ["kafka", "pay"]],
+  "flows": [
+    { "name": "Place a bid", "share": 80, "steps": [
+      ["crowd", "gw", "Two people press Bid within milliseconds of each other."],
+      ["gw", "bid", "Both bids reach the bid service."],
+      ["bid", "live", "A script in Redis reads the price, checks the bid and saves it as one move. Only one of the two can be first."],
+      ["bid", "kafka", "The accepted bid is recorded in Kafka."],
+      ["bid", "crowd", "Each bidder gets a clear answer: accepted, or too low."],
+      ["bid", "pg", "PostgreSQL gets a copy for the history.", { "later": true }],
+      ["kafka", "fan", "The fan-out service announces the new price on this auction's channel."],
+      ["fan", "ws", "Every server that has a watcher of this auction is listening there."],
+      ["ws", "crowd", "All watchers see the new price in less than a second."]
+    ] },
+    { "name": "Bid automatically", "share": 15, "steps": [
+      ["kafka", "proxy", "Someone was outbid, but had set a secret maximum."],
+      ["proxy", "bid", "The engine bids for them: the new price plus the smallest step."],
+      ["bid", "live", "It runs through the same script. A fixed key per bid makes sure a repeated message never bids twice."],
+      ["bid", "kafka", "If the other side also has a maximum, this goes back and forth until one of them runs out."]
+    ] },
+    { "name": "Close an auction", "share": 5, "steps": [
+      ["sched", "pg", "Every 5 seconds the scheduler asks which auctions should be over."],
+      ["sched", "live", "Then it checks the real end time in Redis. A late bid may have moved it."],
+      ["sched", "pg", "Really over? The auction is marked as closed."],
+      ["sched", "kafka", "That news goes out through Kafka."],
+      ["kafka", "pay", "The winner pays, and the others get their held money back."]
+    ] }
+  ],
+  "breaks": {
+    "live": "With row locks in the database, bidders would queue up behind each other. The script takes about 0.5 ms and nobody waits for a lock.",
+    "ws": "The bids are not the hard part. 500 watchers for each of 50,000 bids makes 25,000,000 messages a second, so you add more of these servers.",
+    "sched": "A bid in the last minutes moves the end time, first in Redis. A scheduler that trusts PostgreSQL would close an auction people still bid on.",
+    "proxy": "Kafka may deliver a message twice. Without a fixed key for each automatic bid, the same person would bid twice."
+  }
+}

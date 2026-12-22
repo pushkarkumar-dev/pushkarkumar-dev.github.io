@@ -1,0 +1,4 @@
+[
+  { "name": "The Meaning index is down", "story": "The Meaning index breaks on a busy day with eight times the normal number of searches. People still expect good results.", "traffic": 8, "off": "dense", "goal": 99, "lesson": "The Keyword index still finds the pages that contain the words, and it needs no GPU. What is missing now are the pages that say the same thing in other words." },
+  { "name": "Everybody searches the news", "story": "Something big happens, and everybody searches for it. Thirteen times the normal number of searches arrive.", "traffic": 13, "goal": 99, "lesson": "The Neural re-ranker was full too, but search can go on with the keyword order. The Query processor, the Keyword index and Rank fusion cannot be left out, so they needed the copies." }
+]

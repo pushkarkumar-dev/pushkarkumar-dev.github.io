@@ -16,40 +16,24 @@ const { caption, alt } = Astro.props;
 </figure>
 
 <style>
-  .diagram { margin: 2.5rem 0; }
   .diagram__body {
     background: var(--panel);
     border: 1px solid var(--rule);
     border-radius: 4px;
-    padding: 1.5rem;
+    padding: 1.25rem;
     overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    display: flex;
-    align-items: center;
-    justify-content: center;
   }
-  .diagram__body :global(svg) {
-    max-width: 100%;
-    height: auto;
-    display: block;
-  }
+  .diagram__body :global(svg) { display: block; width: 100%; max-width: 62rem; min-width: 34rem; height: auto; margin: 0 auto; }
   /* Theme classes for hand-drawn SVGs in MDX (class="dg" on the <svg>) */
-  .diagram__body :global(.dg text) { font-family: var(--mono); font-size: 10px; }
-  .diagram__body :global(.dg .dg-t)  { fill: var(--ink); font-size: 11px; font-weight: 600; }
-  .diagram__body :global(.dg .dg-t2) { fill: var(--ink-2); font-size: 9px; }
-  .diagram__body :global(.dg .dg-label) { fill: var(--ink-2); font-size: 9px; }
-  .diagram__body :global(.dg .dg-box) { fill: var(--paper); stroke: var(--ink); stroke-width: 1.5; }
-  .diagram__body :global(.dg .dg-muted) { stroke: var(--rule-strong); stroke-dasharray: 4 3; }
-  .diagram__body :global(.dg .dg-key) { fill: var(--signal); stroke: var(--ink); stroke-width: 1.5; }
-  .diagram__body :global(.dg .dg-on-key) { fill: var(--on-signal); }
+  .diagram__body :global(.dg text) { font-family: var(--font); font-size: 11px; }
+  .diagram__body :global(.dg .dg-t)  { fill: var(--ink); font-size: 13px; font-weight: 700; }
+  .diagram__body :global(.dg .dg-t2) { fill: var(--ink-2); font-size: 10.5px; }
+  .diagram__body :global(.dg .dg-label) { fill: var(--ink-2); font-size: 11px; }
+  .diagram__body :global(.dg .dg-box) { fill: var(--paper); stroke: var(--ink); stroke-width: 1.2; }
+  .diagram__body :global(.dg .dg-muted) { stroke: var(--rule-strong); stroke-dasharray: 4 3; height: 66px; }  /* its third line would sit on the border */
+  .diagram__body :global(.dg .dg-key) { fill: var(--raised); stroke: var(--ink); stroke-width: 2.6; }
   .diagram__body :global(.dg .dg-line) { stroke: var(--ink-2); stroke-width: 1.5; }
   .diagram__body :global(.dg .dg-dash) { stroke-dasharray: 4 3; }
   .diagram__body :global(.dg .dg-arrowhead) { fill: var(--ink-2); }
-
-  .diagram__caption {
-    margin: 8px 0 0;
-    font-size: 0.875rem;
-    color: var(--ink-2);
-    line-height: 1.5;
-  }
+  .diagram__caption { margin-top: 0.6rem; font-size: 0.9375rem; line-height: 1.45; color: var(--ink-2); max-width: 46rem; }
 </style>

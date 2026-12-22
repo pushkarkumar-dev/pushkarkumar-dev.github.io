@@ -1,0 +1,4 @@
+[
+  { "name": "A shop opens its new search", "story": "An online shop puts its new search on the front page. Six times the normal traffic arrives, and many people filter by price.", "traffic": 6, "goal": 99, "lesson": "A search with a filter asks the Metadata index before the Shard cluster. Filtering at the end would throw good results away. So both of them have to keep up." },
+  { "name": "Every chatbot asks at once", "story": "Many chatbots look up their facts in your database. On a busy morning they send ten times the normal number of requests.", "traffic": 10, "goal": 99, "lesson": "The best match could be in any shard, so every search asks the whole Shard cluster. That is why it needed the most copies. The Query coordinator only merges short lists and needed none." }
+]

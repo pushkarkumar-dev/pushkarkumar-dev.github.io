@@ -1,0 +1,4 @@
+[
+  { "name": "Everyone is back at work", "story": "It is the first morning after a long holiday, and every team has something to say. Ten times the normal traffic arrives.", "traffic": 10, "goal": 99, "lesson": "Cassandra needed the most copies. Each message is saved there, and each channel you open is read from there. The Gateway servers and the Web API needed one copy each." },
+  { "name": "Messages stand in line", "story": "The Fan-out service crashes on a busy day, with eight times the normal traffic. People must still be able to write and read.", "traffic": 8, "off": "fan", "goal": 99, "lesson": "A message is saved in Cassandra and put into Kafka before it is passed on. So nothing is lost: the copies for each member come later. Only saving and reading needed more machines." }
+]

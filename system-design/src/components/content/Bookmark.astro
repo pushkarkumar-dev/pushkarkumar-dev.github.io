@@ -29,35 +29,24 @@ const { slug, title } = Astro.props;
 </div>
 
 <style>
-  .bookmark-wrap {
-    display: flex;
-    justify-content: flex-end;
-    margin: -0.5rem 0 1.5rem;
-  }
   .bookmark-btn {
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    min-height: 2.5rem;
+    padding: 0 0.875rem;
     font: inherit;
-    font-size: 0.875rem;
+    font-size: 0.9375rem;
     font-weight: 600;
     color: var(--ink);
     background: transparent;
     border: 1px solid var(--ink);
-    border-radius: 0;
-    padding: 6px 12px;
+    border-radius: 4px;
     cursor: pointer;
   }
   .bookmark-btn:hover { background: var(--raised); }
-  .bookmark-btn[aria-pressed="true"] {
-    background: var(--signal);
-    color: var(--on-signal);
-    border-color: var(--ink);
-  }
-  .bookmark-btn[aria-pressed="true"] .bm-path {
-    fill: var(--on-signal);
-    stroke: var(--on-signal);
-  }
+  .bookmark-btn[aria-pressed="true"] { background: var(--signal); color: var(--on-signal); border-color: var(--signal); }
+  .bookmark-btn[aria-pressed="true"] .bm-path { fill: var(--on-signal); stroke: var(--on-signal); }
 </style>
 
 <script>

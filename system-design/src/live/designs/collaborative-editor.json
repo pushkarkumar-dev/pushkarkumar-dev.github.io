@@ -1,0 +1,57 @@
+{
+  "one": "Several people type in one document at once. The server puts all edits in one order and shifts each to fit those before it.",
+  "load": { "n": 2500000, "unit": "edits a second" },
+  "numbers": [["100,000", "documents open at once"], ["2,500,000", "edits a second at the peak"], ["100ms", "until the others see your edit"], ["500", "edits between two snapshots"]],
+  "nodes": {
+    "you": { "t": "You", "sub": "typing", "k": "people", "at": [0, 1], "what": "Your own letters appear at once. The browser does not wait for the server." },
+    "others": { "t": "Other editors", "sub": "same document", "k": "people", "at": [0, 0], "what": "See your letters and your cursor while they type themselves." },
+    "ws": { "t": "WebSocket servers", "sub": "one open line each", "k": "app", "at": [1, 1], "cap": 4, "what": "Hold a connection to every editor. Two people in one document may be on different servers." },
+    "cur": { "t": "Cursor channel", "sub": "Redis Pub/Sub", "k": "cache", "at": [1, 0], "what": "Passes cursor positions around and forgets them. They are worthless a second later." },
+    "ot": { "t": "OT service", "sub": "makes edits fit", "k": "app", "at": [2, 1], "what": "If someone added 3 letters before your spot, it moves your edit by 3. This is called operational transformation." },
+    "lock": { "t": "Document lock", "sub": "in Redis, under 5 ms", "k": "clock", "at": [3, 1], "what": "Lets one edit per document through at a time, and knows the latest version number." },
+    "log": { "t": "Revision log", "sub": "PostgreSQL, only grows", "k": "db", "at": [3, 2], "what": "Every edit in order, plus a snapshot of the document. History and undo come from here." },
+    "kafka": { "t": "Kafka", "sub": "finished edits", "k": "queue", "at": [2, 0], "what": "Brings each finished edit to the WebSocket servers, in the right order for each document." },
+    "rest": { "t": "REST API", "sub": "opens a document", "k": "app", "at": [1, 2], "cap": 12, "what": "Sends the latest snapshot, so opening a document does not mean replaying every edit since the start." },
+    "snap": { "t": "Snapshot job", "sub": "every 500 edits", "k": "worker", "at": [4, 2], "cap": 12, "what": "Melts many edits into one snapshot, so the log stays small." },
+    "s3": { "t": "S3", "sub": "older history", "k": "files", "at": [4, 1], "what": "A cheap place for edits that are already part of a snapshot." }
+  },
+  "links": [["you", "ws"], ["ws", "others"], ["ws", "cur"], ["ws", "ot"], ["ot", "lock"], ["ot", "log"], ["ot", "kafka"], ["kafka", "ws"], ["you", "rest"], ["rest", "log"], ["snap", "log"], ["snap", "s3"]],
+  "flows": [
+    { "name": "Type a letter", "share": 65, "steps": [
+      ["you", "ws", "You type a letter and see it at once. The edit travels with the number of the last version you have."],
+      ["ws", "ot", "Your version is 50, but the document may already be at 55. Someone else was typing too."],
+      ["ot", "lock", "The service locks the document. From here on, there is one edit at a time."],
+      ["ot", "log", "It reads the edits you missed and shifts yours to fit. Then it saves yours as version 56."],
+      ["ot", "kafka", "The finished edit goes into Kafka."],
+      ["kafka", "ws", "Every server with an editor of this document gets it."],
+      ["ws", "you", "Your browser hears that the edit is saved."],
+      ["ws", "others", "And the others see your letter, all in the same place."]
+    ] },
+    { "name": "Move the cursor", "share": 28, "steps": [
+      ["you", "ws", "Your cursor moves. The browser reports it at most once every 100 ms."],
+      ["ws", "cur", "Cursors take a side road that saves nothing.", { "skip": true }],
+      ["cur", "ws", "The other servers hear it in an instant."],
+      ["ws", "others", "The others see your cursor jump. If one update gets lost, the next one repairs it."]
+    ] },
+    { "name": "Come back after a break", "share": 5, "steps": [
+      ["you", "rest", "You were offline and open the laptop again."],
+      ["rest", "log", "The server fetches the latest snapshot and its version number."],
+      ["rest", "you", "Your browser compares it with the version it knows."],
+      ["you", "ws", "Then it sends what you typed on the train."],
+      ["ws", "ot", "Those edits take the normal way. Each is shifted past everything that happened meanwhile."],
+      ["ot", "log", "This works while the missed edits are still in the log. If you were away too long, you start from the snapshot."]
+    ] },
+    { "name": "Tidy up the history", "share": 2, "steps": [
+      ["snap", "log", "After 500 edits, a job in the background reads them together with the last snapshot."],
+      ["snap", "log", "It plays them through once and saves the result as the new snapshot."],
+      ["snap", "s3", "The single edits move to S3, where they stay for 30 days of history."]
+    ] }
+  ],
+  "breaks": {
+    "lock": "Without it, two edits both become version 51 and the document splits for good. If a server dies, the lock opens by itself after 5 seconds.",
+    "log": "An edit counts only when it is in here. It is saved before you get the confirmation, so nothing confirmed is ever lost.",
+    "cur": "Saved cursors would bloat the log 36 times over, and undo would step through cursor moves. So they never touch it.",
+    "kafka": "Two editors of one document can sit on different servers. Without a relay, one would never see what the other types.",
+    "snap": "Snapshots make the log 10 to 20 times smaller, and opening a document does not mean replaying its whole history."
+  }
+}

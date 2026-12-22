@@ -1,0 +1,51 @@
+{
+  "one": "Your feed is ranked before you open it. The app reads a ready list, and photos never pass through the API servers.",
+  "load": { "n": 463000, "unit": "feed reads a second" },
+  "numbers": [["463,000", "feed reads a second"], ["100 million", "new posts a day"], ["95%", "of photos and videos come from the CDN"], ["1 million", "followers: above this, posts are not copied"]],
+  "nodes": {
+    "user": { "t": "Instagram app", "sub": "scrolls and posts", "k": "people", "at": [0, 1], "what": "Reads the feed, loads the pictures, and now and then uploads one." },
+    "cdn": { "t": "CloudFront CDN", "sub": "pictures close to you", "k": "edge", "at": [1, 2], "what": "Keeps copies of photos and videos near the viewers, so S3 is rarely asked." },
+    "api": { "t": "API servers", "sub": "small messages only", "k": "app", "at": [2, 1], "what": "Hand out feeds and upload links. They keep nothing themselves and never carry a photo." },
+    "pg": { "t": "Postgres", "sub": "posts and their versions", "k": "db", "at": [1, 0], "what": "The record of every post: who, when, the caption, and where its files are." },
+    "rank": { "t": "Ranking service", "sub": "scores up to 500 posts", "k": "brain", "at": [2, 0], "what": "Weighs how new a post is, how much people react to it, and how close you are to its author." },
+    "redis": { "t": "Redis feed lists", "sub": "a ranked list per user", "k": "cache", "at": [3, 0], "what": "The feed of each user as a short list of post IDs, best first. A list lives for 10 minutes." },
+    "kafka": { "t": "Kafka", "sub": "photos to work on", "k": "queue", "at": [3, 1], "what": "Holds finished uploads until a worker is free. A rush of uploads only makes the line longer." },
+    "fan": { "t": "Fan-out service", "sub": "tells the followers", "k": "worker", "at": [4, 1], "what": "Puts a new post into the lists of the followers, unless the account is too big for that." },
+    "s3": { "t": "S3", "sub": "every photo and video", "k": "files", "at": [2, 2], "cap": 8, "what": "Stores the original and all smaller versions." },
+    "trans": { "t": "Transcode workers", "sub": "make 3 sizes", "k": "worker", "at": [3, 2], "what": "Turn each upload into versions that fit small and large screens. More workers start when the line grows." }
+  },
+  "links": [["user", "api"], ["user", "cdn"], ["user", "s3", { "bend": -0.15 }], ["cdn", "s3"], ["api", "redis"], ["api", "rank"], ["rank", "pg"], ["api", "kafka"], ["kafka", "trans"], ["trans", "s3"], ["trans", "fan"], ["fan", "redis"]],
+  "flows": [
+    { "name": "Open the feed", "share": 49, "steps": [
+      ["user", "api", "The app starts and asks for the first page of your feed."],
+      ["api", "redis", "Redis already has your list, ranked ahead of time. Reading it takes less than a millisecond.", { "stop": 0.9 }],
+      ["api", "rank", "Has the list run out? Then the ranking service makes a new one."],
+      ["rank", "pg", "It reads the last 7 days of posts from the accounts you follow and scores them."],
+      ["api", "redis", "The new list is saved for the next 10 minutes.", { "later": true }],
+      ["api", "user", "The app gets the posts and the addresses of their pictures. Not the pictures themselves."]
+    ] },
+    { "name": "Load the pictures", "share": 50, "steps": [
+      ["user", "cdn", "The app asks the CDN for each picture. 95% are found close by.", { "stop": 0.95 }],
+      ["user", "s3", "A picture that is not there yet has to come from S3, farther away."],
+      ["s3", "cdn", "The CDN keeps a copy, so the next person nearby gets it quickly."],
+      ["cdn", "user", "The pictures appear while you scroll."]
+    ] },
+    { "name": "Post a photo", "share": 1, "steps": [
+      ["user", "api", "The app says it wants to upload a photo."],
+      ["api", "user", "It gets signed links, which allow this one upload straight to S3."],
+      ["user", "s3", "The photo goes to S3 in pieces. The API servers are not involved."],
+      ["user", "api", "The app reports that every piece has arrived."],
+      ["api", "kafka", "The API puts a note into Kafka. The upload is done, and the slow work happens without you."],
+      ["kafka", "trans", "A worker makes a thumbnail, a medium and a full version."],
+      ["trans", "s3", "All three are stored in S3, ready for the CDN."],
+      ["trans", "fan", "Now the post is ready for the followers."],
+      ["fan", "redis", "It goes into their lists. Accounts above 1 million followers are skipped, and their posts are mixed in at reading time."]
+    ] }
+  ],
+  "breaks": {
+    "s3": "A 100 MB Reel sent through the API servers would sit in their memory. 1,000 uploads at once would need 100 GB.",
+    "redis": "Clearing the lists of 500,000 followers at once means 500,000 new rankings at the same time. Better to let each list run out by itself.",
+    "fan": "One post from an account with 400 million followers would mean 400 million list writes. Such posts are added when a follower reads.",
+    "cdn": "About 1.8 TB/s of photos and videos go out at peak. No single origin can sustain that, so the CDN must answer nearly everything."
+  }
+}

@@ -16,10 +16,6 @@ html {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
-@media (prefers-reduced-motion: no-preference) {
-  html { scroll-behavior: smooth; }
-}
-
 body {
   margin: 0;
   min-height: 100dvh;
@@ -37,110 +33,6 @@ a:hover { text-decoration-thickness: 2px; }
 .meter { display: inline-flex; gap: 3px; }
 .meter i { width: 8px; height: 8px; border: 1.5px solid var(--ink); }
 .meter i.on { background: var(--ink); }
-
-/* ── Prose / reading content ── */
-.prose {
-  font-size: 1.125rem;
-  line-height: 1.6;
-  max-width: 70ch;
-  color: var(--ink);
-}
-
-.prose h1, .prose h2, .prose h3, .prose h4 {
-  color: var(--ink);
-  line-height: 1.2;
-  margin-top: 2em;
-  margin-bottom: 0.5em;
-  scroll-margin-top: calc(var(--nav-h) + 16px);
-}
-.prose h1 { font-size: 2rem; font-weight: 800; font-variation-settings: 'wdth' 125; letter-spacing: -0.02em; }
-.prose h2 { font-size: 1.75rem; font-weight: 800; font-variation-settings: 'wdth' 118; letter-spacing: -0.015em; }
-.prose h3 { font-size: 1.25rem; font-weight: 700; font-variation-settings: 'wdth' 106; }
-.prose h4 { font-size: 1.0625rem; font-weight: 700; }
-
-.prose p  { margin: 1em 0; }
-.prose strong { font-weight: 700; }
-
-.prose a { color: var(--ink); text-decoration: underline; }
-
-.prose code {
-  font-family: var(--mono);
-  font-size: 0.85em;
-  background: var(--raised);
-  border-radius: 2px;
-  padding: 0.1em 0.3em;
-  color: var(--ink);
-}
-
-.prose pre {
-  background: var(--panel) !important;
-  border: 1px solid var(--rule);
-  border-radius: 4px;
-  padding: 1.125rem 1.25rem;
-  overflow-x: auto;
-  font-family: var(--mono);
-  font-size: 0.875rem;
-  line-height: 1.6;
-  margin: 1.5em 0;
-}
-.prose pre code { background: none; border: none; padding: 0; color: inherit; font-size: inherit; }
-
-.prose blockquote {
-  border-left: 4px solid var(--ink);
-  margin: 1.5em 0;
-  padding: 0.25em 0 0.25em 1.25em;
-  color: var(--ink-2);
-}
-
-.prose ul, .prose ol { padding-left: 1.5em; margin: 1em 0; }
-/* Tailwind's preflight removes list markers; bring them back for reading content */
-.prose ul { list-style: disc; }
-.prose ol { list-style: decimal; }
-.prose li { margin: 0.35em 0; }
-.prose li::marker { color: var(--ink-2); }
-
-.prose table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.9375rem;
-  margin: 1.5em 0;
-}
-.prose th {
-  color: var(--ink);
-  font-weight: 700;
-  text-align: left;
-  padding: 0.6em 0.875em 0.6em 0;
-  border-bottom: 1.5px solid var(--ink);
-}
-.prose td {
-  padding: 0.55em 0.875em 0.55em 0;
-  border-bottom: 1px solid var(--rule);
-  color: var(--ink);
-  vertical-align: top;
-}
-
-.prose hr {
-  border: none;
-  border-top: 1px solid var(--rule);
-  margin: 2.5em 0;
-}
-
-/* ── KaTeX math ── */
-.prose .katex-display {
-  overflow-x: auto;
-  padding: 0.5em 0;
-  color: var(--ink);
-}
-
-/* ── Shiki dual-theme (backgrounds come from --panel, not the Shiki theme) ── */
-.astro-code, .astro-code span {
-  color: var(--shiki-light) !important;
-  background-color: transparent !important;
-}
-[data-theme='dark'] .astro-code,
-[data-theme='dark'] .astro-code span {
-  color: var(--shiki-dark) !important;
-}
 
 /* ── Scrollbar ── */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
@@ -188,48 +80,17 @@ a:hover { text-decoration-thickness: 2px; }
   color: var(--paper);
 }
 
-/* ── Print styles ── */
+/* ── Print styles (the article's own are in reader.css) ── */
 @media print {
-  /* Hide navigation chrome */
-  header, footer, .article-toc, .reading-progress,
-  .bookmark-wrap, .copy-btn, #reading-progress { display: none !important; }
-
-  /* Single-column layout */
-  .article-layout { display: block !important; padding: 0 !important; }
-  .article-main   { max-width: 100% !important; }
-
-  /* Reset colors to black-on-white */
-  *, *::before, *::after {
-    background: #fff !important;
+  .nav, .sd-footer, .skip-link { display: none !important; }
+  :root, :root[data-theme] { --paper: #fff; --panel: #fff; --raised: #fff; --ink: #000; --ink-2: #333; --rule: #bbb; --rule-strong: #777; }
+  html, body { background: #fff !important; }
+  /* see-through, not white: white boxes would cover the lower half of a fraction */
+  *:not(svg, svg *), *::before, *::after {
+    background-color: transparent !important;
+    background-image: none !important;
     color: #000 !important;
     box-shadow: none !important;
     text-shadow: none !important;
-  }
-
-  /* Keep code readable */
-  .prose pre, .prose code {
-    border: 1px solid #ccc !important;
-    white-space: pre-wrap !important;
-  }
-
-  /* Avoid page breaks inside key blocks */
-  .prose pre, table, .tldr, .capacity, .tradeoff-table,
-  .pitfall, .curveball, .mermaid-figure {
-    page-break-inside: avoid;
-    break-inside: avoid;
-  }
-
-  /* Show URLs after links */
-  .prose a[href]::after { content: ' (' attr(href) ')'; font-size: 0.8em; color: #555 !important; }
-  .prose a[href^="#"]::after { content: ''; } /* skip anchor links */
-
-  /* Expand collapsed curveballs */
-  details { display: block !important; }
-  summary { display: block; font-weight: bold; }
-
-  /* Show full headings */
-  h1, h2, h3, h4 {
-    page-break-after: avoid;
-    break-after: avoid;
   }
 }

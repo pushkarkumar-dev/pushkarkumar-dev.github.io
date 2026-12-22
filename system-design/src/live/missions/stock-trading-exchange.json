@@ -1,0 +1,4 @@
+[
+  { "name": "Everyone wants to sell", "story": "Surprising news makes everybody trade at the same time. Twenty times the normal number of orders arrives.", "traffic": 20, "goal": 99, "lesson": "The Order gateway and the Risk service check orders side by side, so copies help there. The Sequencer needed none. Giving out the next number is quick, and there must be only one row of numbers." },
+  { "name": "The engine crashes", "story": "The Matching engine crashes in a busy hour, with ten times the normal number of orders. Brokers still need their answers.", "traffic": 10, "off": "eng", "goal": 99, "lesson": "A spare engine took over. It reads the Write-ahead log in the same order and gets the same order book. Copies were needed only at the front, in the Order gateway and the Risk service." }
+]

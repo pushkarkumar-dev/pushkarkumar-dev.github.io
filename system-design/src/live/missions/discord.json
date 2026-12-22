@@ -1,0 +1,4 @@
+[
+  { "name": "A new game comes out", "story": "A long awaited game opens tonight, and every guild is awake. Twelve times the normal traffic, in text and in voice.", "traffic": 12, "goal": 99, "lesson": "Cassandra needed the most copies, because every message is saved before anyone sees it. The Voice servers needed their own copy. Sound is a separate system and never touches Cassandra or Kafka." },
+  { "name": "Nobody passes it on", "story": "The Fan-out service crashes while eight times the normal number of messages comes in. Nothing people write may get lost.", "traffic": 8, "off": "fan", "goal": 99, "lesson": "Saving and delivering are two separate steps. Messages are safe in Cassandra and wait in Kafka until the Fan-out service is back. So only the Message API and Cassandra had to grow." }
+]

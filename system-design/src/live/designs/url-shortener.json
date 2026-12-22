@@ -1,0 +1,44 @@
+{
+  "one": "A long link goes in and 7 characters come out. The cache answers almost every click, so the database stays calm.",
+  "load": { "n": 116000, "unit": "redirects a second" },
+  "numbers": [["116K", "redirects a second"], ["1.2K", "new links a second"], ["95%", "of redirects answered by the cache"], ["3.5 trillion", "possible 7-character codes"]],
+  "nodes": {
+    "client": { "t": "Browser", "sub": "someone clicks a link", "k": "people", "at": [0, 1], "what": "Creates short links, and far more often opens them." },
+    "cdn": { "t": "CDN", "sub": "very popular links", "k": "edge", "at": [1, 1], "what": "Answers the few extremely popular links close to the user." },
+    "app": { "t": "App servers", "sub": "stateless", "k": "app", "at": [2, 1], "what": "Look up the short code and send the redirect. They keep nothing themselves, so you can add more at any time." },
+    "cache": { "t": "Redis cache", "sub": "short code to long URL", "k": "cache", "at": [2, 0], "what": "Holds the hot links in memory. More than 95% of redirects stop here." },
+    "replica": { "t": "MySQL replica", "sub": "reads on a cache miss", "k": "db", "at": [3, 0], "what": "A read copy of the link table, asked only when the cache does not know the code." },
+    "ids": { "t": "ID generator", "sub": "a unique number per link", "k": "clock", "at": [2, 2], "what": "Hands out unique numbers. A number written in Base62 is the short code, so two links never collide." },
+    "db": { "t": "MySQL primary", "sub": "every link, for good", "k": "db", "at": [3, 1], "what": "The one place links are written." },
+    "queue": { "t": "Kafka", "sub": "click events", "k": "queue", "at": [3, 2], "what": "Takes a click event without making the redirect wait." },
+    "writer": { "t": "Analytics writer", "sub": "writes in batches", "k": "worker", "at": [4, 2], "what": "Reads events, groups them and stores them in bulk." },
+    "clicks": { "t": "Click events", "sub": "when, where, device", "k": "db", "at": [5, 2], "what": "Every click, kept for the stats page." }
+  },
+  "links": [["client", "cdn"], ["cdn", "app"], ["app", "cache"], ["app", "replica"], ["app", "ids"], ["app", "db"], ["db", "replica"], ["app", "queue"], ["queue", "writer"], ["writer", "clicks"]],
+  "flows": [
+    { "name": "Open a short link", "share": 99, "steps": [
+      ["client", "cdn", "Someone clicks a short link. The CDN is the first stop, and it knows only the extremely popular ones."],
+      ["cdn", "app", "The rest go on to an app server."],
+      ["app", "cache", "It asks Redis for the short code. More than 95% of the time the long URL is right there.", { "stop": 0.95 }],
+      ["app", "replica", "Not in the cache? Then it reads the link from a MySQL replica."],
+      ["app", "cache", "It writes the link back to Redis, so the next click is quick.", { "later": true }],
+      ["app", "client", "The browser gets a redirect and opens the long URL."],
+      ["app", "queue", "The click itself is dropped into Kafka. The redirect never waits for this.", { "later": true }],
+      ["queue", "writer", "Later, the analytics writer picks up the events in batches."],
+      ["writer", "clicks", "And stores them for the stats page."]
+    ] },
+    { "name": "Create a short link", "share": 1, "steps": [
+      ["client", "cdn", "Someone sends a long URL."],
+      ["cdn", "app", "The CDN has nothing to answer here, so it goes to an app server."],
+      ["app", "ids", "The server asks for the next unique number and writes it in Base62. That is the 7-character code."],
+      ["app", "db", "The pair, short code and long URL, is saved in the MySQL primary."],
+      ["db", "replica", "The replica copies it, ready for reads.", { "later": true }],
+      ["app", "client", "The short link goes back."]
+    ] }
+  ],
+  "breaks": {
+    "cache": "Reads are about 100 times more common than writes, so the cache carries the load. MySQL alone cannot serve 116K reads a second.",
+    "queue": "Never write analytics inside the redirect. A direct insert would turn a 5 ms answer into a 15 to 30 ms one.",
+    "app": "They are stateless, so when a link goes viral the first step is to add more of them."
+  }
+}

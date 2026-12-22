@@ -1,0 +1,4 @@
+[
+  { "name": "A wave of spam", "story": "Somebody floods the world with fake prizes. Five times the normal mail arrives, and the real letters are hidden somewhere in it.", "traffic": 5, "goal": 99, "lesson": "The Spam pipeline has the slowest work, because its ML model needs time for each mail. That is why cheap checks come first. Cassandra needed help too, because it notes the light facts about each mail." },
+  { "name": "No mail leaves the house", "story": "The SMTP relay workers stop on a busy Monday, with six times the normal traffic. People should still be able to read and send.", "traffic": 6, "off": "relay", "goal": 99, "lesson": "Pressing send still works, because outgoing mail waits safely in Kafka. The copies went to the boxes that take in, store and show mail. Nobody there waits for the SMTP relay workers." }
+]

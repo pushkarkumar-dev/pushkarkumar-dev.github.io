@@ -1,0 +1,47 @@
+{
+  "one": "The servers never send music. They hand out a signed link, and the song comes from a CDN nearby, ready there for 90% of plays.",
+  "load": { "n": 15000000, "unit": "streams at once" },
+  "numbers": [["15 million", "streams at once, at the peak"], ["2.4 Tbps", "of music leaves the CDN"], ["90%", "of plays answered by the CDN"], ["100 million", "tracks, each stored as 4 files"]],
+  "nodes": {
+    "app": { "t": "Spotify app", "sub": "phone or desktop", "k": "people", "at": [0, 1], "what": "Plays the current song and quietly prepares the next one." },
+    "play": { "t": "Playback service", "sub": "signs a link", "k": "app", "at": [1, 0], "what": "Picks the right audio file and signs a link that works for one hour. It never carries the music." },
+    "user": { "t": "User service", "sub": "free or Premium", "k": "app", "at": [2, 0], "what": "Knows which plan you have and so which quality you may hear." },
+    "cdn": { "t": "CDN edge", "sub": "popular songs, nearby", "k": "edge", "at": [2, 1], "what": "Keeps the popular songs close to listeners. A song file never changes, so a copy can never be out of date." },
+    "store": { "t": "Audio files", "sub": "GCS or S3", "k": "files", "at": [3, 1], "cap": 6, "what": "Every track in 3 qualities, plus one file for Apple devices." },
+    "kafka": { "t": "Kafka", "sub": "what people play", "k": "queue", "at": [1, 2], "what": "Collects every play, skip and repeat without slowing the music down." },
+    "batch": { "t": "Weekly batch job", "sub": "Hadoop and Spark", "k": "worker", "at": [2, 2], "what": "Compares the taste of 600 million people. It takes hours, so it runs on Saturday night." },
+    "dw": { "t": "Discover Weekly", "sub": "30 songs per person", "k": "db", "at": [3, 2], "what": "A Cassandra table with a finished list for every user, ready to be read in milliseconds." },
+    "pls": { "t": "Playlist service", "sub": "add, move, remove", "k": "app", "at": [1, 3], "cap": 6, "what": "Changes playlists, also when several people edit the same one." },
+    "pdb": { "t": "Playlists", "sub": "Cassandra", "k": "db", "at": [2, 3], "cap": 8, "what": "Keeps the songs of one playlist together, in order of a position number." }
+  },
+  "links": [["app", "play"], ["play", "user"], ["app", "cdn"], ["cdn", "store"], ["app", "kafka"], ["kafka", "batch"], ["batch", "dw"], ["app", "pls"], ["pls", "pdb"]],
+  "flows": [
+    { "name": "Play a song", "share": 85, "steps": [
+      ["app", "play", "You tap a song. The playback service picks the audio file that fits your device and connection."],
+      ["play", "user", "It checks your plan, because the best quality, 320 kbps, is for Premium only."],
+      ["play", "app", "The app gets a signed link. From here on, the servers have nothing more to do."],
+      ["app", "cdn", "The music streams from the nearest CDN edge. 90% of plays are popular songs that wait there already.", { "stop": 0.9 }],
+      ["cdn", "store", "A rare song is not at the edge, so the CDN fetches it from the main storage."],
+      ["app", "cdn", "With 30 seconds left, the app loads and decodes the next song. That is why you hear no gap.", { "later": true }],
+      ["app", "kafka", "The play is noted in Kafka, on the side.", { "later": true }]
+    ] },
+    { "name": "Make Discover Weekly", "share": 5, "steps": [
+      ["app", "kafka", "Every song you hear for at least 30 seconds counts as a song you like.", { "later": true }],
+      ["kafka", "batch", "On Saturday night a big job looks for people with a taste like yours and the songs they play."],
+      ["batch", "dw", "The best 30 songs you have not heard lately are saved as your list."],
+      ["dw", "app", "On Monday at 6 AM the list is there. Opening it is one quick read."]
+    ] },
+    { "name": "Edit a shared playlist", "share": 10, "steps": [
+      ["app", "pls", "You and a friend drag songs around in the same playlist."],
+      ["pls", "pdb", "A song dropped between positions 3 and 4 gets 3.5. Only one row changes, all others stay as they are."],
+      ["pls", "app", "If you both move songs at once, the last change wins and the other app shows the new order."]
+    ] }
+  ],
+  "breaks": {
+    "cdn": "Sending 2.4 Tbps of audio through the application servers would need more machines than the rest of Spotify together.",
+    "play": "It only answers with a link and stays stateless. The app then fetches the audio from the CDN and never asks this service for a byte of it.",
+    "batch": "Done for every request, this math would take hours. Done once a week, the list opens in milliseconds.",
+    "pdb": "With plain numbers 1, 2, 3, a song added near the top of a 10,000-track playlist would change every row below it.",
+    "store": "It sees only 10% of the streams, about 240 Gbps, because the CDN answers the rest."
+  }
+}

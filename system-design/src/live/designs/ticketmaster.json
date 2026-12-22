@@ -1,0 +1,48 @@
+{
+  "one": "A million fans want 20,000 seats. A virtual queue lets them in at a steady pace, and each seat can be held by only one of them.",
+  "load": { "n": 200000, "unit": "requests a second" },
+  "numbers": [["200,000", "requests a second at the peak"], ["20,000", "seats at an average event"], ["10-minute", "hold while you pay"], ["17 minutes", "to let 1M fans through"]],
+  "nodes": {
+    "fans": { "t": "Fans", "sub": "all at the same second", "k": "people", "at": [0, 1], "what": "Up to a million people press Buy at the moment the sale opens." },
+    "cdn": { "t": "CDN", "sub": "seat maps, 5 s old", "k": "edge", "at": [1, 0], "cap": 40, "what": "Answers nearly everybody who is only looking at the seat map." },
+    "book": { "t": "Booking service", "sub": "hold, pay, confirm", "k": "app", "at": [3, 1], "cap": 12, "what": "Holds seats and sells them. It only meets as many fans as the queue lets through." },
+    "seats": { "t": "Redis seats", "sub": "free, held or sold", "k": "cache", "at": [4, 0], "cap": 14, "what": "One entry per seat. A hold ends by itself after 10 minutes, even if a server crashes." },
+    "db": { "t": "MySQL", "sub": "holds and bookings", "k": "db", "at": [4, 1], "cap": 12, "what": "The lasting record of who owns which seat." },
+    "pay": { "t": "Payment service", "sub": "charges the card", "k": "outside", "at": [4, 2], "cap": 12, "what": "Takes the money. It is the slowest part of buying a ticket." },
+    "qs": { "t": "Queue service", "sub": "hands out places", "k": "app", "at": [1, 2], "cap": 14, "what": "Does one cheap thing for every fan: give out a place in line. It keeps nothing itself, so more copies are easy." },
+    "line": { "t": "Virtual queue", "sub": "a sorted list in Redis", "k": "queue", "at": [2, 2], "what": "All waiting fans, sorted by when they came. A million of them need only 200 MB." },
+    "drain": { "t": "Drain worker", "sub": "next fans, every second", "k": "worker", "at": [3, 2], "what": "Lets in only as many fans a second as the booking service can handle." }
+  },
+  "links": [["fans", "cdn"], ["fans", "book"], ["book", "seats"], ["book", "db"], ["book", "pay"], ["fans", "qs"], ["qs", "line"], ["line", "drain"]],
+  "flows": [
+    { "name": "Wait in line", "share": 20, "steps": [
+      ["fans", "qs", "The sale opens and a million fans arrive at once. They all land here, not at the booking service."],
+      ["qs", "line", "Each gets a place by time of arrival, moved a tiny bit at random. A bot with a perfect clock gains nothing."],
+      ["qs", "fans", "The fan sees a place in line and how long it will take."],
+      ["line", "drain", "Every second, the worker takes the next fans from the front."],
+      ["drain", "fans", "They get a pass that is good for 5 minutes. Nobody can book without it."]
+    ] },
+    { "name": "Look at the seat map", "share": 76, "steps": [
+      ["fans", "cdn", "Every open seat map asks for news every 5 seconds. The CDN answers nearly all of them.", { "stop": 0.99 }],
+      ["fans", "book", "Once the CDN's copy is 5 seconds old, a request goes through to the booking service."],
+      ["book", "seats", "Free or taken fits in one bit per seat. A hall with 100,000 seats is 12.5 KB."],
+      ["book", "fans", "The browser draws the hall and colours each seat."]
+    ] },
+    { "name": "Hold and buy a seat", "share": 4, "steps": [
+      ["fans", "book", "A fan with a valid pass picks two seats."],
+      ["book", "seats", "Redis holds a seat only if nobody has it yet. If two fans want the same one, the second hears at once that it is taken."],
+      ["book", "db", "The hold is written down in MySQL."],
+      ["book", "fans", "The fan has 10 minutes to pay."],
+      ["book", "pay", "The payment carries the number of the hold. A second try can never charge twice."],
+      ["book", "db", "Paid. The booking is saved."],
+      ["book", "seats", "The seat changes from held to sold, now without an end time."],
+      ["book", "fans", "The tickets belong to the fan."]
+    ] }
+  ],
+  "breaks": {
+    "line": "Without it, a million fans hit the booking service together. The seats would still be safe, but the fastest network or bot would win.",
+    "seats": "A row lock in the database holds a connection while it waits. At 200,000 requests a second, the connections run out at once and everything stops.",
+    "drain": "This is the brake. At 1,000 fans a second, a line of one million is empty after 17 minutes.",
+    "pay": "If a payment never finishes, the hold ends after 10 minutes and the seat is free again."
+  }
+}

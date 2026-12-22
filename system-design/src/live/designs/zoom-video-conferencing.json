@@ -1,0 +1,51 @@
+{
+  "one": "Everyone sends video once, to a server that passes it on without converting it. That keeps large calls quick and affordable.",
+  "load": { "n": 167000, "unit": "people joining a second" },
+  "numbers": [["10 million", "people in calls at the same time"], ["150 ms", "for your voice to arrive"], ["500", "people one SFU server can carry"], ["2.25 Mbps", "upload for three sizes of your video"]],
+  "nodes": {
+    "you": { "t": "Your Zoom app", "sub": "camera and microphone", "k": "people", "at": [0, 1], "what": "Sends your picture in three sizes at once, so nobody has to convert it later." },
+    "lb": { "t": "Load balancer", "sub": "keeps you on one server", "k": "door", "at": [1, 0], "what": "Sends each app to a signaling server and keeps it there while it stays connected." },
+    "sig": { "t": "Signaling servers", "sub": "set up the call", "k": "app", "at": [2, 0], "what": "Arrange who talks to which server. They remember nothing themselves, and sound or video never passes here." },
+    "redis": { "t": "Redis", "sub": "which meeting is where", "k": "cache", "at": [3, 0], "what": "Knows the people in each meeting and the SFU it runs on. Any signaling server can take over from here." },
+    "sfu": { "t": "SFU server", "sub": "forwards, never decodes", "k": "app", "at": [2, 1], "cap": 3, "what": "SFU means Selective Forwarding Unit. It gets one upload from each person and passes on what each viewer needs." },
+    "leaf": { "t": "Leaf SFUs", "sub": "for large webinars", "k": "app", "at": [3, 2], "what": "A second row of servers. Each one takes care of a part of the audience." },
+    "rec": { "t": "Recording service", "sub": "listens in at the SFU", "k": "worker", "at": [2, 2], "cap": 5, "what": "Records what the SFU forwards. No participant's computer has to do anything." },
+    "s3": { "t": "S3", "sub": "finished recordings", "k": "files", "at": [1, 2], "what": "Keeps the recording as an MP4 for your account." },
+    "others": { "t": "Other participants", "sub": "good and bad networks", "k": "people", "at": [4, 1], "what": "Each gets the size that fits their own connection. They send their own video the same way." }
+  },
+  "links": [["you", "lb"], ["lb", "sig"], ["sig", "redis"], ["sig", "sfu"], ["you", "sfu"], ["sfu", "others"], ["sfu", "leaf"], ["leaf", "others"], ["sfu", "rec"], ["rec", "s3"]],
+  "flows": [
+    { "name": "Speak in a meeting", "share": 60, "steps": [
+      ["you", "sfu", "Your app uploads your video once, in three sizes: 180p, 360p and 720p."],
+      ["sfu", "others", "For each person, the SFU picks the one size their connection can take and passes it on unchanged."],
+      ["others", "sfu", "A piece got lost on the way? The receiver asks for it again, or repairs it from spare data sent along."],
+      ["sfu", "sig", "Every 300 ms the SFU reports who is speaking the loudest."],
+      ["sig", "others", "The apps make that person large and everyone else small. Small pictures need far less data."]
+    ] },
+    { "name": "Join a meeting", "share": 32, "steps": [
+      ["you", "lb", "You click the meeting link."],
+      ["lb", "sig", "The app opens a connection to a signaling server and says what it can send and receive."],
+      ["sig", "redis", "Redis knows on which SFU this meeting runs. Everyone in the meeting must meet on the same one."],
+      ["sig", "sfu", "The signaling server introduces you to the SFU."],
+      ["sig", "you", "Your app gets the SFU's address."],
+      ["you", "sfu", "From now on, sound and video go straight there. The signaling server is out of the way."]
+    ] },
+    { "name": "Speak to 1,000 people", "share": 4, "steps": [
+      ["you", "sfu", "In a webinar you also upload only once, to the main SFU."],
+      ["sfu", "leaf", "One server cannot send to 1,000 people, so it sends one copy to each leaf SFU."],
+      ["leaf", "others", "Each leaf serves its own part of the audience and picks the right size for everyone."]
+    ] },
+    { "name": "Record the meeting", "share": 4, "steps": [
+      ["you", "sfu", "You speak as usual. The recording changes nothing for you."],
+      ["sfu", "rec", "The recording service gets the same streams as a participant would.", { "later": true }],
+      ["rec", "s3", "After the meeting, the tracks become one MP4 in S3."],
+      ["s3", "you", "You find it in your account."]
+    ] }
+  ],
+  "breaks": {
+    "sfu": "Without it, each person would upload to everyone else. With ten people that is nine uploads, too much for most homes.",
+    "sig": "When 1,000 people join at once, the server lets them in at 50 a second, because the first handshake with the SFU is the slow part.",
+    "redis": "The signaling servers keep all state here. If one crashes, the app reconnects and another server carries on.",
+    "leaf": "One SFU carries about 500 people. Larger webinars need this second row, at the price of one more hop."
+  }
+}

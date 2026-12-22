@@ -1,0 +1,4 @@
+[
+  { "name": "A storm of errors", "story": "A bad release fills the logs. Services write 20 times more lines, and engineers search 20 times more to find the cause.", "traffic": 20, "goal": 99, "lesson": "Kafka holds new lines until the Ingestors are ready, so writing needed no help. Searching did: Elasticsearch has to answer engineers while new lines still come in." },
+  { "name": "The Warm tier fails", "story": "The Warm tier goes down during an outage. Traffic is 19 times the normal level, and engineers search for errors from today.", "traffic": 19, "off": "warm", "goal": 99, "lesson": "The last 7 days of logs are in Elasticsearch, on fast disks. A search for errors from today never needs the Warm tier. It keeps only older logs, on cheaper disks." }
+]

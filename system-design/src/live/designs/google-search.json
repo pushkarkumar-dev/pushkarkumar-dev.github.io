@@ -1,0 +1,43 @@
+{
+  "one": "The index is cut into 1,000 parts. Every search asks all of them at once, and each one returns only its best few pages.",
+  "load": { "n": 98000, "unit": "searches a second" },
+  "numbers": [["98,000", "searches a second"], ["100 billion", "pages in the index"], ["1,000", "index shards asked for every search"], ["200ms", "at most for the whole answer"]],
+  "nodes": {
+    "user": { "t": "Browser", "sub": "someone searches", "k": "people", "at": [0, 1], "what": "Sends a few words and expects the best pages at once." },
+    "lb": { "t": "Load balancer", "sub": "spreads the searches", "k": "door", "at": [1, 1], "what": "Passes each search to one of many query processors." },
+    "qp": { "t": "Query processor", "sub": "spelling, language", "k": "app", "at": [2, 1], "cap": 8, "what": "Fixes typos, finds the language and brings the words into the form the index uses." },
+    "shards": { "t": "Index shards", "sub": "100 million pages each", "k": "db", "at": [3, 1], "what": "For every word, a list of the pages that contain it. Each shard knows only its own part of the web." },
+    "fresh": { "t": "Fresh index", "sub": "rebuilt every 4 hours", "k": "db", "at": [3, 0], "cap": 6, "what": "A small second index with new pages. The big one is weeks old, because rebuilding it takes days." },
+    "merge": { "t": "Result merger", "sub": "one final ranking", "k": "app", "at": [4, 1], "what": "Puts all partial results into one order: how well the words fit, how trusted the page is, how new it is." },
+    "snip": { "t": "Snippet generator", "sub": "the lines you read", "k": "app", "at": [5, 1], "what": "Cuts the part out of each page that contains your words and marks them." },
+    "crawler": { "t": "Web crawler", "sub": "downloads pages", "k": "worker", "at": [1, 2], "cap": 12, "what": "Visits pages all over the web, again and again." },
+    "indexer": { "t": "Indexer", "sub": "pages to word lists", "k": "worker", "at": [2, 2], "cap": 12, "what": "Reads each page, splits it into words and adds the page to the list of every word." },
+    "rank": { "t": "PageRank job", "sub": "once a week", "k": "worker", "at": [3, 2], "cap": 12, "what": "Works out how much the web trusts a page: links from important pages count more." }
+  },
+  "links": [["user", "lb"], ["lb", "qp"], ["qp", "shards"], ["qp", "fresh"], ["shards", "merge"], ["fresh", "merge"], ["merge", "snip"], ["crawler", "indexer"], ["indexer", "shards"], ["indexer", "fresh"], ["indexer", "rank"], ["rank", "shards"]],
+  "flows": [
+    { "name": "Search the web", "share": 99, "steps": [
+      ["user", "lb", "Someone types a few words and presses Enter."],
+      ["lb", "qp", "The query processor fixes the spelling and finds out the language."],
+      ["qp", "shards", "All 1,000 shards get the search at the same moment. Each looks for pages that contain all the words."],
+      ["qp", "fresh", "The same search goes to the small index of new pages.", { "skip": true }],
+      ["shards", "merge", "Every shard sends back only its best few pages, already with a score."],
+      ["fresh", "merge", "New pages join in and get a bonus for being fresh."],
+      ["merge", "snip", "The best pages of all shards are ranked once more, then their matching lines are cut out."],
+      ["snip", "user", "The results appear, in under 200 ms."]
+    ] },
+    { "name": "Add a page to the index", "share": 1, "steps": [
+      ["crawler", "indexer", "The crawler downloads a page and hands it on. No search ever waits for this.", { "later": true }],
+      ["indexer", "fresh", "The page is split into words. Important pages can be found within 4 hours.", { "skip": true }],
+      ["indexer", "shards", "The big index takes the page in later. For rare pages this can take a week."],
+      ["indexer", "rank", "The links on the page are kept too, because a link is a vote for another page."],
+      ["rank", "shards", "Once a week a job counts these votes in about 50 rounds and gives every page its score."]
+    ] }
+  ],
+  "breaks": {
+    "shards": "Split by word, the machine that owns a common word would get every search. Split by page, the work is spread evenly.",
+    "fresh": "One index cannot be complete and up to date at once. Without the small one, today's news would be missing from the results.",
+    "rank": "Words alone are easy to fake. A spam page full of 'cheap flights' has almost no real links to it, so it ranks low.",
+    "merge": "Each shard sees only its own pages. Someone has to compare the winners, or you would get 1,000 separate lists."
+  }
+}

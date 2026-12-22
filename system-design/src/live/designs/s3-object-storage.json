@@ -1,0 +1,58 @@
+{
+  "one": "Each object becomes 9 pieces on 9 machines, and any 6 of them rebuild it. A small service remembers where they are.",
+  "load": { "n": 1000000, "unit": "uploads a second" },
+  "numbers": [["11 nines", "of durability a year"], ["1.5×", "the space of the data, instead of 3×"], ["100 trillion", "objects"], ["900", "small writes a second on each data node"]],
+  "nodes": {
+    "client": { "t": "Client", "sub": "an app or a browser", "k": "people", "at": [0, 1], "what": "Stores and reads whole objects by name. An object is never changed, only replaced." },
+    "lb": { "t": "Load balancer", "sub": "any server will do", "k": "door", "at": [1, 1], "what": "Spreads the requests over the API servers." },
+    "api": { "t": "API servers", "sub": "split and join objects", "k": "app", "at": [2, 1], "cap": 12, "what": "The only part that knows what an object is. They cut it into pieces and put it together again." },
+    "meta": { "t": "Metadata service", "sub": "a Raft group of 5 nodes", "k": "db", "at": [2, 0], "cap": 3.6, "what": "Knows for every name where the pieces are. It also picks the machines for new pieces." },
+    "d1": { "t": "Data nodes 1 to 6", "sub": "the 6 data pieces", "k": "files", "at": [3, 1], "what": "Simple machines that store raw bytes. A piece is called a shard, and they do not know which object it belongs to." },
+    "d2": { "t": "Data nodes 7 to 9", "sub": "the 3 parity pieces", "k": "files", "at": [3, 2], "what": "Extra pieces, calculated from the other six. Any lost piece can be worked out again with them." },
+    "rep": { "t": "Replication agent", "sub": "works in the background", "k": "worker", "at": [2, 2], "cap": 6, "what": "Copies new objects to another part of the world." },
+    "far": { "t": "Second region", "sub": "a full copy", "k": "outside", "at": [1, 2], "what": "Holds everything once more, usually less than 60 seconds behind." },
+    "life": { "t": "Lifecycle scanner", "sub": "in quiet hours", "k": "worker", "at": [3, 0], "cap": 40, "what": "Follows rules such as: move to Glacier after 180 days." },
+    "cold": { "t": "Glacier", "sub": "10× cheaper, slow", "k": "files", "at": [4, 0], "what": "For data that is almost never read. Getting it back takes about 4 hours." }
+  },
+  "links": [["client", "lb"], ["lb", "api"], ["api", "meta"], ["api", "d1"], ["api", "d2"], ["api", "rep"], ["rep", "far"], ["life", "meta"], ["life", "d1"], ["life", "cold"]],
+  "flows": [
+    { "name": "Upload an object", "share": 50, "steps": [
+      ["client", "lb", "An app uploads a photo."],
+      ["lb", "api", "An API server cuts it into 6 pieces and calculates 3 extra ones, called parity."],
+      ["api", "meta", "Where should they go? 9 machines, spread over 3 zones and different racks."],
+      ["api", "d1", "The 6 data pieces are written at the same time."],
+      ["api", "d2", "The 3 parity pieces follow. The answer does not wait for them.", { "later": true, "skip": true }],
+      ["api", "meta", "Now the name and the 9 places are saved. From this moment the object exists."],
+      ["api", "client", "The app gets its OK."],
+      ["api", "rep", "Later, the object is copied to a second region.", { "later": true }],
+      ["rep", "far", "If one region is lost, the other still has it."]
+    ] },
+    { "name": "Read an object", "share": 45, "steps": [
+      ["client", "lb", "Someone opens the photo."],
+      ["lb", "api", "Any API server can answer, because none of them keeps anything."],
+      ["api", "meta", "One lookup by name tells it where all 9 pieces are."],
+      ["api", "d1", "It asks all machines at once and needs only the first 6 answers."],
+      ["api", "d2", "Is one machine slow or dead? A parity piece takes its place and the missing part is calculated.", { "skip": true }],
+      ["api", "client", "The first bytes go out before the last ones have arrived."]
+    ] },
+    { "name": "Upload a huge file", "share": 4, "steps": [
+      ["client", "lb", "A video is far too big for one request, so the app sends it in parts."],
+      ["lb", "api", "Each part is handled like a small object of its own."],
+      ["api", "d1", "If one part fails, only that part is sent again."],
+      ["api", "meta", "One last request joins all parts. The video appears whole, or not at all."],
+      ["api", "client", "The app gets one OK for the whole file."]
+    ] },
+    { "name": "Move old data", "share": 1, "steps": [
+      ["life", "meta", "The scanner goes through the list of objects and looks for old ones.", { "later": true }],
+      ["life", "d1", "It reads their pieces from the normal machines.", { "later": true }],
+      ["life", "cold", "It writes them to much cheaper storage and then deletes the old pieces. No app has to change.", { "later": true }]
+    ] }
+  ],
+  "breaks": {
+    "meta": "The list of names is split over many machines. That is why a new object can be missing from a LIST for a moment, or for seconds.",
+    "d1": "Any 3 of the 9 shards can fail at the same time. The other 6 are enough to reconstruct the object.",
+    "d2": "Full 3× replication costs 3 times the storage. With 3 parity shards, the same durability costs 1.5 times.",
+    "life": "Uploads that were never finished still use disk space, and no LIST shows them. A rule here deletes them after 7 days.",
+    "api": "If a machine dies during an upload, the piece is still in memory here and goes to another machine."
+  }
+}

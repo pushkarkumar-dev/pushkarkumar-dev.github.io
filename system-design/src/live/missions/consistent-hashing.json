@@ -1,0 +1,4 @@
+[
+  { "name": "Launch day of a new game", "story": "A new game starts today, and the profile of every player lives on this ring. Eight times the normal traffic arrives, and most of it is reads.", "traffic": 8, "goal": 99, "lesson": "The Hash ring needed no copy. It finds the right server in about 14 comparisons in memory. The work is on Server A, which holds the data." },
+  { "name": "Growth that does not stop", "story": "The game is now a hit in many more countries. Fifteen times the normal traffic now reaches the servers on the ring.", "traffic": 15, "goal": 99, "lesson": "More servers are cheap on a ring. When one server joins 100 others, only about 1% of the keys move. With the simple rule key % n, about 99% would move." }
+]

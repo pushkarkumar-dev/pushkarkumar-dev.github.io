@@ -1,0 +1,4 @@
+[
+  { "name": "A photo app takes off", "story": "A photo app keeps its pictures here and becomes a hit. Nine times the normal traffic arrives, about half of it new uploads.", "traffic": 9, "goal": 99, "lesson": "Every upload and every read asks the Metadata service where the pieces are, so it fills up first. The data nodes only store raw pieces and still have room." },
+  { "name": "Three machines fail together", "story": "Data nodes 7 to 9 fail, and with them three of the nine pieces of an object. Twelve times the normal traffic arrives.", "traffic": 12, "off": "d2", "goal": 99, "lesson": "The lost machines cost no data, because any 6 of the 9 pieces rebuild an object. The Load balancer and the Metadata service needed copies because of the traffic." }
+]

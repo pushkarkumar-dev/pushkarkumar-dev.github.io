@@ -1,0 +1,4 @@
+[
+  { "name": "Monday morning, nine sharp", "story": "After a long holiday, everybody is back at work and in a meeting. Six times the normal number of people join and speak.", "traffic": 6, "goal": 99, "lesson": "The SFU server fills up first, because all sound and video goes through it. Signaling servers only set up the calls and keep their state in Redis, so a copy can start at once." },
+  { "name": "A day of large webinars", "story": "Many companies speak to all their people on the same day. Eight times the normal traffic, and some webinars have 1,000 people.", "traffic": 8, "goal": 99, "lesson": "Now the Leaf SFUs needed a copy too. One SFU server carries about 500 people, so a larger webinar needs this second row. Each leaf serves its own part of the audience." }
+]

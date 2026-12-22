@@ -1,0 +1,52 @@
+{
+  "one": "Every order gets a number, and one thread matches them in that order. No locks and no database stand in the way of a trade.",
+  "load": { "n": 100000, "unit": "orders a second" },
+  "numbers": [["100,000", "orders a second"], ["3,000", "stocks"], ["60 billion", "market data events a day"], ["99.999%", "uptime while the market is open"]],
+  "nodes": {
+    "bro": { "t": "Brokers", "sub": "send buy and sell orders", "k": "people", "at": [0, 1], "what": "Send orders for their customers, written in a trading format called FIX." },
+    "gw": { "t": "Order gateway", "sub": "checks and confirms", "k": "door", "at": [1, 1], "cap": 5, "what": "Takes orders in and confirms them. A broker that sends too many is slowed down here." },
+    "risk": { "t": "Risk service", "sub": "enough money?", "k": "app", "at": [1, 0], "cap": 9, "what": "Stops orders the buyer cannot pay for, before they reach the market." },
+    "seq": { "t": "Sequencer", "sub": "1, 2, 3 and so on", "k": "clock", "at": [2, 1], "cap": 40, "what": "Gives each order the next number. That number is its official time of arrival.", "spare": "A hot standby reads the log again and takes over in under 100 ms." },
+    "ring": { "t": "Ring buffer", "sub": "one line per stock", "k": "queue", "at": [3, 1], "what": "Orders wait here in memory, in the order of their numbers." },
+    "eng": { "t": "Matching engine", "sub": "one thread per stock", "k": "app", "at": [4, 1], "cap": 8, "what": "Keeps the order book in memory: who wants to buy or sell, at what price. The best price wins, then the lower number.", "spare": "A hot standby replays the log, arrives at the very same order book and takes over in under 100 ms." },
+    "wal": { "t": "Write-ahead log", "sub": "a file that only grows", "k": "files", "at": [3, 0], "what": "Every order and every trade is written here first. The whole order book can be rebuilt from it." },
+    "kafka": { "t": "Kafka", "sub": "trades and book changes", "k": "queue", "at": [5, 1], "what": "Everything after the trade starts here, away from the fast path." },
+    "db": { "t": "PostgreSQL", "sub": "trades for the records", "k": "db", "at": [6, 1], "cap": 12, "what": "The searchable copy of all trades. The number stops the same trade from being saved twice." },
+    "md": { "t": "Market data", "sub": "best prices, live", "k": "app", "at": [5, 2], "cap": 12, "what": "Publishes the best prices and how much is offered at each." },
+    "world": { "t": "Trading firms", "sub": "and retail apps", "k": "people", "at": [6, 2], "what": "50,000 connections that want every price change, all at the same time." }
+  },
+  "links": [["bro", "gw"], ["gw", "risk"], ["gw", "seq"], ["seq", "wal"], ["seq", "ring"], ["ring", "eng"], ["eng", "wal"], ["eng", "kafka"], ["kafka", "db"], ["kafka", "md"], ["md", "world"]],
+  "flows": [
+    { "name": "Buy or sell", "share": 65, "steps": [
+      ["bro", "gw", "A broker sends an order: buy at this price or better."],
+      ["gw", "risk", "Can the buyer pay for it? If not, it ends here."],
+      ["gw", "seq", "The order gets the next number. From now on, that decides who was first, not a clock."],
+      ["seq", "wal", "Number and order are written to the log, so a crash cannot lose them."],
+      ["seq", "ring", "Then the order joins the line for its stock."],
+      ["gw", "bro", "The broker knows within a millisecond that the order has arrived."],
+      ["ring", "eng", "One thread takes the orders one by one. With nobody else touching the book, it needs no lock."],
+      ["eng", "wal", "A buyer meets a seller. The trade is written down before anybody hears of it."],
+      ["eng", "bro", "Both sides are told. The price is that of the order that was already waiting."]
+    ] },
+    { "name": "Tell the market", "share": 30, "steps": [
+      ["eng", "kafka", "The order book has changed. The engine reports it and is already at the next order.", { "later": true }],
+      ["kafka", "md", "The market data service works out the new best prices."],
+      ["md", "world", "Firms in the same building get one packet that all receive together. The others get theirs over the internet."],
+      ["kafka", "db", "PostgreSQL stores the trade when it gets to it. Trading never waits for a database."]
+    ] },
+    { "name": "Cancel an order", "share": 5, "steps": [
+      ["bro", "gw", "A broker wants an order back."],
+      ["gw", "seq", "A cancel gets a number like everything else."],
+      ["seq", "ring", "So it waits its turn behind the orders that came before it."],
+      ["ring", "eng", "If the order is still in the book, it is removed. If it was traded in the meantime, there is nothing to cancel."],
+      ["eng", "bro", "The broker hears either cancelled or order not found."]
+    ] }
+  ],
+  "breaks": {
+    "seq": "All fairness comes from this one number. The time on the order itself could be wrong or faked, so nobody relies on it.",
+    "eng": "A lock over the network takes 1 to 10 ms, far too slow here. One thread and a fixed order give the right result without any lock.",
+    "wal": "After a crash, the same orders in the same sequence lead to the same trades. That is how the exchange gets back to where it was.",
+    "gw": "One trading firm with a bug can send 500K orders a second, 5 times the design limit. Its messages are held back here.",
+    "md": "Sending each update 50,000 times would need 300 GB a second. With multicast it is sent once and everybody receives it."
+  }
+}

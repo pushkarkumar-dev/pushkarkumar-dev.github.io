@@ -1,0 +1,44 @@
+{
+  "one": "Keys and servers sit on one ring. A key belongs to the next server clockwise, so a new server takes over only a few keys.",
+  "load": { "n": 1, "unit": "times a normal day" },
+  "numbers": [["0.99%", "of keys move when server 101 joins"], ["99%", "of keys would move with key % n"], ["15,000", "spots on the ring for 100 servers"], ["1 MB", "of memory for the whole ring"]],
+  "nodes": {
+    "client": { "t": "Client", "sub": "reads and writes keys", "k": "people", "at": [0, 1], "what": "Knows only the key. It has to find out which servers hold it." },
+    "ring": { "t": "Hash ring", "sub": "150 spots per server", "k": "clock", "at": [1, 0], "cap": 30, "what": "A sorted list in memory. It finds the next server clockwise from a key in about 14 comparisons." },
+    "members": { "t": "Server list", "sub": "gossip or ZooKeeper", "k": "clock", "at": [0, 0], "what": "Knows which servers are alive and tells everybody who holds a copy of the ring." },
+    "mover": { "t": "Migration job", "sub": "copies keys over", "k": "worker", "at": [2, 0], "cap": 30, "what": "The ring only says who should own a key. This job moves the data there in the background." },
+    "a": { "t": "Server A", "sub": "first one clockwise", "k": "db", "at": [2, 1], "spare": "The client knows all three servers, so it tries the next one clockwise, the first replica.", "what": "Owns the key. It leads reads and writes and passes copies on." },
+    "b": { "t": "Server B", "sub": "second copy", "k": "db", "at": [3, 1], "what": "The next different machine clockwise. Its yes makes a write safe, because two of three copies are enough." },
+    "c": { "t": "Server C", "sub": "third copy", "k": "db", "at": [3, 2], "what": "Gets its copy a moment later. With three copies, one server can fail and reads and writes go on." },
+    "fresh": { "t": "New server", "sub": "joins the ring", "k": "db", "at": [3, 0], "cap": 12, "what": "Takes over small pieces of the ring from many servers. A machine twice as strong gets twice as many spots." }
+  },
+  "links": [["client", "ring"], ["client", "a"], ["a", "b"], ["a", "c"], ["members", "ring"], ["ring", "mover"], ["mover", "a"], ["mover", "fresh"]],
+  "flows": [
+    { "name": "Read a key", "share": 89, "steps": [
+      ["client", "ring", "The client turns the key into a number with a hash function. That number is a spot on the ring."],
+      ["ring", "client", "The next three servers clockwise from that spot hold the key. The client gets all three names."],
+      ["client", "a", "It asks the first one. That server leads the read."],
+      ["a", "b", "Server A also asks a second copy and keeps the newer version.", { "skip": true }],
+      ["a", "client", "The value goes back. Nobody had to search the other servers."]
+    ] },
+    { "name": "Write a key", "share": 10, "steps": [
+      ["client", "ring", "The same key always lands on the same spot, so a write finds the same three servers."],
+      ["client", "a", "The first server stores the value."],
+      ["a", "b", "It sends a copy to the next server and waits for its yes.", { "skip": true }],
+      ["a", "client", "Two of three copies exist, so the client gets its OK."],
+      ["a", "c", "The third copy is written a moment later. Nobody waits for it.", { "later": true }]
+    ] },
+    { "name": "Add a server", "share": 1, "steps": [
+      ["members", "ring", "A new server joins. It gets 150 spots, spread over the whole ring.", { "later": true }],
+      ["ring", "mover", "Only the keys right before those spots change owner. With 100 servers that is about 1% of them."],
+      ["mover", "a", "A background job reads these keys from the old owners, which keep answering until it is done."],
+      ["mover", "fresh", "It copies them to the new server. Then the ring counts the new server as their owner."]
+    ] }
+  ],
+  "breaks": {
+    "ring": "With the simple rule key % n, one more server gives about 99% of keys a new place. A cache is empty at once, and every request hits the database.",
+    "mover": "The ring decides who owns a key, but it moves no data. Without this job, keys that nobody reads stay stranded on the old server.",
+    "a": "After a crash it takes 5 to 30 seconds until the ring drops the server. Trying the next server in the list covers that gap.",
+    "c": "The three copies must be on three different machines. Two spots on the ring can belong to the same one, so the lookup skips repeats."
+  }
+}

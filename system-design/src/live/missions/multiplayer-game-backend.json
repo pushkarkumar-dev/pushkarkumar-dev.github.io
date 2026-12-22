@@ -1,0 +1,4 @@
+[
+  { "name": "A free weekend", "story": "The game is free for one weekend. Four times the normal number of players joins, and every match must stay smooth.", "traffic": 4, "goal": 99, "lesson": "The Game server works out every step of every match, 64 times a second, so it fills up long before anything else. When more people play, the design starts more of them." },
+  { "name": "The ratings stand still", "story": "The Stats service crashes on a holiday evening, with five times the normal number of players. New ratings cannot be worked out now.", "traffic": 5, "off": "stats", "goal": 99, "lesson": "No match needed the Stats service. Finished results wait in Kafka, and the ratings come later. Players need only a Game server with room, so all copies went there." }
+]

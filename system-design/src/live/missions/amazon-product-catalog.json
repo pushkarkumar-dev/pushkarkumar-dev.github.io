@@ -1,0 +1,4 @@
+[
+  { "name": "The big sale day", "story": "The largest sale of the year begins. Fifteen times the normal traffic: people look, search and fill their carts.", "traffic": 15, "goal": 95, "lesson": "DynamoDB stock is the first to fill up, because each reservation is one careful write there. Search, pages and stock are separate, so each one gets a copy only when it needs one." },
+  { "name": "The cache is empty", "story": "Redis crashes at the start of a small sale. Twice the normal number of shoppers are here, and no page is ready for them.", "traffic": 2, "off": "redis", "goal": 99, "lesson": "The Redis cache normally answers 90% of page views. Without it, every page asks for details, price and stock, and the four boxes that know them all needed copies." }
+]

@@ -1,0 +1,44 @@
+{
+  "one": "Copies of each file wait in 200 places near the users. The nearest one answers 95% of requests, so the origin stays quiet.",
+  "load": { "n": 10000000, "unit": "requests a second" },
+  "numbers": [["95%", "of requests answered near the user"], ["200", "locations (PoPs) around the world"], ["25K req/s", "still reach the origin, out of 10 million"], ["< 5 seconds", "to remove an old file everywhere"]],
+  "nodes": {
+    "user": { "t": "Browser", "sub": "opens a page", "k": "people", "at": [0, 1], "what": "Asks for images, scripts and video from anywhere in the world." },
+    "any": { "t": "Anycast IP", "sub": "one address, many places", "k": "door", "at": [1, 1], "cap": 30, "what": "Every location announces the same IP address. Internet routing (BGP) picks the nearest one, not DNS." },
+    "pop": { "t": "Edge PoP", "sub": "20 to 50 cache servers", "k": "edge", "at": [2, 1], "cap": 5, "spare": "BGP sends people to the next nearest PoP. That usually takes 30 to 90 seconds.", "what": "A small data center close to the user. It ends the HTTPS connection and answers from its own disks when it can." },
+    "l1": { "t": "Edge cache", "sub": "10 TB on fast SSD", "k": "cache", "at": [2, 0], "what": "Holds the files people nearby ask for most. 95% of requests end here." },
+    "shield": { "t": "Regional shield", "sub": "one PoP for a region", "k": "edge", "at": [3, 1], "cap": 9, "what": "All PoPs of a region ask this one before they ask the origin. It turns many equal requests into one." },
+    "l2": { "t": "Shield cache", "sub": "100 TB on hard disks", "k": "cache", "at": [3, 0], "what": "Bigger and slower than the edge cache. It keeps the less popular files too." },
+    "origin": { "t": "Origin servers", "sub": "the real website", "k": "app", "at": [4, 1], "what": "Where every file comes from. It is built for the small rest that no cache can answer." },
+    "control": { "t": "Control plane", "sub": "takes purge orders", "k": "clock", "at": [4, 2], "what": "Receives the order to remove old files and waits until every PoP has confirmed." },
+    "bus": { "t": "Pub/Sub bus", "sub": "one message to all PoPs", "k": "queue", "at": [3, 2], "what": "Hands the same purge message to all PoPs at once." }
+  },
+  "links": [["user", "any"], ["any", "pop"], ["pop", "l1"], ["pop", "shield"], ["shield", "l2"], ["shield", "origin"], ["origin", "control"], ["control", "bus"], ["bus", "pop"]],
+  "flows": [
+    { "name": "Load a file", "share": 99.9, "steps": [
+      ["user", "any", "A browser asks for an image. It connects to one IP address that all 200 locations share."],
+      ["any", "pop", "Internet routing carries the connection to the nearest PoP, a small data center of the CDN."],
+      ["pop", "l1", "The PoP looks on its own SSD. 95% of the time the file is there, a few milliseconds from the user.", { "stop": 0.95 }],
+      ["pop", "shield", "Not there? The PoP asks the regional shield, never the origin itself."],
+      ["shield", "l2", "The shield has ten times more disk space. Again, 95% of what arrives is found here.", { "stop": 0.95 }],
+      ["shield", "origin", "Only now the origin is asked. If many PoPs want the same file, the shield sends one request for all of them."],
+      ["shield", "l2", "The shield keeps a copy for the other PoPs of its region.", { "later": true }],
+      ["pop", "l1", "The PoP keeps one too, so the next visitor nearby does not wait.", { "later": true }],
+      ["pop", "user", "The browser gets its file."]
+    ] },
+    { "name": "Remove an old file", "share": 0.1, "steps": [
+      ["origin", "control", "A product changes. The website sends one order: remove everything with the tag product:123."],
+      ["control", "bus", "The control plane puts that order on a bus that every PoP listens to."],
+      ["bus", "pop", "Each PoP gets the message and looks the tag up in its own list."],
+      ["pop", "l1", "It throws out every page that carries the tag. One order can clear 1,000 pages."],
+      ["control", "origin", "When all 200 PoPs have confirmed, the website hears that the old version is gone."]
+    ] }
+  ],
+  "breaks": {
+    "l1": "It takes 19 out of every 20 requests. That is why the origin can be built for only 5% of the traffic.",
+    "shield": "A new file is missing in all 200 PoPs at once. Without a shield they would all ask the origin in the same second.",
+    "pop": "Open connections to a dead PoP drop, and users reconnect to the next one. In Japan that adds 10 to 30 ms.",
+    "bus": "Removing pages one by one would flood it: 1 million pages times 200 PoPs is 200 million messages. One tag avoids that.",
+    "origin": "If it is down, PoPs serve stale content for up to 24 hours instead of returning an error."
+  }
+}

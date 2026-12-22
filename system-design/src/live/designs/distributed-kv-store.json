@@ -1,0 +1,55 @@
+{
+  "one": "Every value lives on three servers, and two answers are enough. There is no leader, so one dead server stops nothing.",
+  "load": { "n": 100000, "unit": "reads a second" },
+  "numbers": [["100,000", "reads a second"], ["10,000", "writes a second"], ["N=3, R=2, W=2", "three copies, two must answer"], ["< 5 ms", "for 99 of 100 reads"]],
+  "nodes": {
+    "client": { "t": "Client", "sub": "a shopping cart", "k": "people", "at": [0, 1], "what": "Reads and writes values by key. It sends the version it last saw with every write." },
+    "co": { "t": "Coordinator", "sub": "any server can be it", "k": "app", "at": [1, 1], "spare": "Any other server can take the request, because there is no leader to replace.", "what": "The server that got the request first. It talks to the three servers that hold the key." },
+    "list": { "t": "Member list", "sub": "spread by gossip", "k": "clock", "at": [1, 0], "what": "Who is alive. Every second each server swaps its list with 2 others, so news reaches all of them in seconds." },
+    "a": { "t": "Server A", "sub": "first copy", "k": "db", "at": [2, 0], "cap": 8, "what": "Holds the first of three copies of the key." },
+    "b": { "t": "Server B", "sub": "second copy", "k": "db", "at": [2, 1], "cap": 8, "what": "Holds the second copy. All three servers are equal." },
+    "c": { "t": "Server C", "sub": "third copy", "k": "db", "at": [2, 2], "cap": 8, "what": "Holds the third copy. It may lag behind for a moment, and that is allowed." },
+    "d": { "t": "Server D", "sub": "keeps a note for C", "k": "db", "at": [1, 2], "cap": 8, "what": "Not one of the three. It steps in when one of them is down and keeps the write until that server is back." },
+    "disk": { "t": "Log and files", "sub": "on the disk of a server", "k": "files", "at": [3, 0], "what": "A write goes to a log first, then to memory, and later into sorted files. A crash loses nothing." },
+    "sync": { "t": "Copy check", "sub": "compares hash trees", "k": "worker", "at": [3, 1], "cap": 20, "what": "Finds the few keys that differ between two copies without reading them all." }
+  },
+  "links": [["client", "co"], ["co", "list"], ["co", "a"], ["co", "b"], ["co", "c"], ["co", "d"], ["d", "c"], ["a", "disk"], ["b", "sync"], ["sync", "c"]],
+  "flows": [
+    { "name": "Read a value", "share": 100, "steps": [
+      ["client", "co", "The request goes to any server. That server becomes the coordinator."],
+      ["co", "a", "It asks all three copies at the same time.", { "skip": true }],
+      ["co", "b", "Two answers are enough, so the slowest server never holds up the read.", { "skip": true }],
+      ["co", "client", "It compares the versions and sends back the newest one."],
+      ["co", "c", "A server that had an old version gets the new one in the background.", { "later": true }]
+    ] },
+    { "name": "Write a value", "share": 10, "steps": [
+      ["client", "co", "A cart changes. Any server can take the write."],
+      ["co", "a", "It counts up the version and sends the value to all three servers at once.", { "skip": true }],
+      ["a", "disk", "Each server writes the change to a log on disk before it says yes.", { "skip": true }],
+      ["co", "b", "The second yes is the one that counts. Now the write survives the loss of any one server.", { "skip": true }],
+      ["co", "client", "The client gets its OK and the new version number."],
+      ["co", "c", "The third copy arrives a little later.", { "later": true }]
+    ] },
+    { "name": "Write while C is down", "share": 1, "steps": [
+      ["client", "co", "A write comes in, but one of the three servers does not answer."],
+      ["co", "list", "The member list says that C is down."],
+      ["co", "a", "A stores the value.", { "skip": true }],
+      ["co", "b", "B stores it too. That makes two, so the write is accepted.", { "skip": true }],
+      ["co", "client", "The client notices nothing."],
+      ["co", "d", "Server D takes the third copy, with a note that it belongs to C.", { "later": true }],
+      ["d", "c", "When C is back, D hands the write over and deletes its note."]
+    ] },
+    { "name": "Repair old copies", "share": 1, "steps": [
+      ["b", "sync", "From time to time two servers compare their data. One hash stands for all the keys they share.", { "later": true }],
+      ["sync", "c", "The same hash on both sides means the same data. Then they are done."],
+      ["c", "sync", "If the hashes differ, they compare smaller and smaller parts until they find the place."],
+      ["sync", "c", "Only the keys in that part are copied."]
+    ] }
+  ],
+  "breaks": {
+    "co": "With one leader, writes stop while a new one is elected. Here any server can take a write, so there is no such pause.",
+    "d": "If D dies before it hands over the note, the note is lost. The copy check is the safety net.",
+    "sync": "Keys that nobody reads would stay different on each server for ever. The hash tree finds them without a scan of all the data.",
+    "b": "Two people can change one cart at the same time. If neither version is newer, both go back to the client, which merges them."
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "one": "Each user may send only so many requests a minute. The gateway asks one fast counter in Redis before a request goes on.",
+  "load": { "n": 200000, "unit": "requests a second" },
+  "numbers": [["200 K", "requests a second at peak"], ["< 2 ms", "extra time per request"], ["64 B", "of memory per user"], ["~98%", "accurate with two counters per user"]],
+  "nodes": {
+    "client": { "t": "Client", "sub": "calls the API", "k": "people", "at": [0, 1], "what": "Sends requests with its API key. A single stolen or broken key can send far more than its share." },
+    "gw": { "t": "API gateway", "sub": "asks before it forwards", "k": "door", "at": [1, 1], "what": "The only place where limits are enforced. The services behind it do no counting." },
+    "rl": { "t": "Rate limiter", "sub": "runs beside the gateway", "k": "app", "at": [2, 0], "cap": 12, "what": "Knows the rule and asks Redis for the count. It keeps no counts itself, so you can add more of them." },
+    "quota": { "t": "Limits in memory", "sub": "kept for 30 seconds", "k": "cache", "at": [2, 1], "what": "What each user may do, free or paid. Reading it from memory costs almost no time." },
+    "plans": { "t": "Config store", "sub": "limits per user", "k": "db", "at": [3, 1], "cap": 12, "what": "The table with everyone's plan. It is read now and then, never inside the check." },
+    "redis": { "t": "Redis cluster", "sub": "two counters per user", "k": "cache", "at": [3, 0], "what": "Counts this minute and the last one. All keys of one user sit on one shard, and each shard has a replica." },
+    "other": { "t": "Other region", "sub": "its own counters", "k": "outside", "at": [4, 0], "what": "Counts for itself and swaps numbers in the background. For a moment a user can get a little more than allowed." },
+    "api": { "t": "Backend APIs", "sub": "auth, billing, core", "k": "app", "at": [2, 2], "what": "The services being protected. One key with 50 K requests a second could flood a service built for 500." }
+  },
+  "links": [["client", "gw"], ["gw", "rl"], ["rl", "quota"], ["rl", "plans"], ["rl", "redis"], ["redis", "other"], ["gw", "api"]],
+  "flows": [
+    { "name": "Allow a request", "share": 95, "steps": [
+      ["client", "gw", "A client wants to charge a card. The request arrives at the gateway."],
+      ["gw", "rl", "The gateway first asks: may this user go on?", { "skip": true }],
+      ["rl", "quota", "The limit for this user is 1000 a minute. It is already in memory.", { "skip": true }],
+      ["rl", "redis", "One small script counts and compares in a single trip. Two requests cannot both take the last place.", { "skip": true }],
+      ["rl", "gw", "Yes, and 47 requests are left in this minute."],
+      ["gw", "api", "The request goes on to the billing service."],
+      ["gw", "client", "The answer comes back with a header that says 47 left, so a good client can slow down in time."],
+      ["rl", "plans", "Every 30 seconds the limits are read again. Someone who starts to pay gets the higher limit soon.", { "later": true }]
+    ] },
+    { "name": "Refuse a request", "share": 4, "steps": [
+      ["client", "gw", "The same client keeps sending."],
+      ["gw", "rl", "The gateway asks again.", { "skip": true }],
+      ["rl", "redis", "Redis adds this minute's count and a share of the last one. The sum is over 1000.", { "skip": true }],
+      ["rl", "gw", "The answer is no."],
+      ["gw", "client", "The client gets error 429 and the advice to try again in 34 seconds. No service behind the gateway did any work."]
+    ] },
+    { "name": "Count in two regions", "share": 1, "steps": [
+      ["client", "gw", "The user has traffic in two regions of the world."],
+      ["gw", "rl", "Each gateway asks the limiter in its own region.", { "skip": true }],
+      ["rl", "redis", "It counts there. A question to the other region would add 50 to 150 ms to every request.", { "skip": true }],
+      ["gw", "client", "The user gets an answer without that wait."],
+      ["redis", "other", "The regions swap their counts in the background. Being about 0.5% off is fine.", { "later": true }]
+    ] }
+  ],
+  "breaks": {
+    "redis": "If Redis is gone, the gateway lets requests pass. Refusing everything would turn a small failure into a full outage.",
+    "rl": "Counting per full minute has a hole: 1000 requests in the last second and 1000 in the next. The share of the last minute closes it.",
+    "gw": "Without a limit, one client that retries at once can turn a 1 second hiccup into a long outage.",
+    "quota": "The limit is needed for every request. A trip to a database each time would use up the 2 ms."
+  }
+}

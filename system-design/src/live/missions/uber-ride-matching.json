@@ -1,0 +1,4 @@
+[
+  { "name": "The last train is cancelled", "story": "A storm stops all trains, so everybody needs a car, and every driver goes to work. Thirteen times the normal traffic.", "traffic": 13, "goal": 95, "lesson": "Driver positions is the first box to fill up, because every car writes there every 4 seconds. That is why each city has its own set. The Location service takes in the same flood and needed a copy too." },
+  { "name": "The cars stop moving", "story": "Trip tracking is down after a big concert, so no rider sees their car come closer. Fifteen times the normal traffic arrives.", "traffic": 15, "off": "track", "goal": 95, "lesson": "The map stands still, but riders still get a car. Trip tracking reads from Kafka on its own, so nothing waits for it. The ETA service needed a copy, because it finds who arrives first." }
+]

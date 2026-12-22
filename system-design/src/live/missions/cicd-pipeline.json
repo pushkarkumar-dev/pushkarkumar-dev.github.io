@@ -1,0 +1,4 @@
+[
+  { "name": "Before the long weekend", "story": "A long weekend is coming, and every team wants to finish. Fifteen times the normal number of commits come in.", "traffic": 15, "goal": 99, "lesson": "The Webhook handler and the DAG scheduler deal with every push at once, so they needed copies. The steps then wait safely in Kafka until the Build workers have time for them." },
+  { "name": "The Build cache is down", "story": "The Build cache fails on a busy day with eight times the normal number of builds. Every step has to be built again.", "traffic": 8, "off": "cache", "goal": 99, "lesson": "About 70% of steps were built before, and the Build cache lets workers skip them. Without it every step runs again, so the Sandbox gets more than three times the work." }
+]

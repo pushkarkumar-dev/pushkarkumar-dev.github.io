@@ -1,0 +1,4 @@
+[
+  { "name": "One hashtag is everywhere", "story": "One big moment, and everybody posts about it. Fifteen times the normal traffic arrives, most of it new events to count.", "traffic": 15, "goal": 99, "lesson": "Kafka takes in every event, so it needed copies. Redis did not: the workers send on only their top 1000, so about 1000 times fewer updates reach it." },
+  { "name": "The CDN lets everyone through", "story": "The CDN cache fails while four times the normal traffic arrives. Every view of the trending page now goes to the servers.", "traffic": 4, "off": "cdn", "goal": 99, "lesson": "The list changes only every 30 seconds, so one copy near the users can serve them all. Without the CDN cache, the Trending API must answer every page view." }
+]

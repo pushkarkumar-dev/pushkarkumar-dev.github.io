@@ -1,0 +1,49 @@
+{
+  "one": "Kafka remembers every event. Flink counts them by the time they happened, and saves its memory every 30 seconds.",
+  "load": { "n": 1000000, "unit": "events a second" },
+  "numbers": [["1M", "events a second"], ["7-day", "history of events in Kafka, ready to replay"], ["10 million", "keys, each with its own running count"], ["1–2%", "of the state changes between two saves"]],
+  "nodes": {
+    "prod": { "t": "Apps and sensors", "sub": "send events", "k": "people", "at": [0, 1], "what": "Phones, web apps and devices. Some are offline for a while, so their events can arrive late." },
+    "queue": { "t": "Kafka", "sub": "keeps events for 7 days", "k": "queue", "cap": 4, "at": [1, 1], "what": "A long log of events in order. It can be read again from any point, which makes recovery possible." },
+    "src": { "t": "Source tasks", "sub": "one per Kafka partition", "k": "worker", "at": [2, 1], "what": "Read the events, look at the time inside them, and pass each key to the task that owns it." },
+    "win": { "t": "Window tasks", "sub": "count per minute", "k": "worker", "at": [3, 1], "cap": 3.5, "what": "Group endless events into windows of time. All events of one key go to the same task." },
+    "state": { "t": "RocksDB state", "sub": "on the local SSD", "k": "db", "at": [3, 0], "cap": 4, "what": "What Flink remembers for each key. It sits next to the task, so no network is needed to update a count." },
+    "s3": { "t": "Checkpoints", "sub": "saved in S3", "k": "files", "at": [2, 0], "what": "Snapshots of the state. After a crash the job continues from the last one." },
+    "late": { "t": "Late events", "sub": "a table to look at later", "k": "db", "at": [4, 0], "what": "Events that came too late to be counted. They are kept for someone to check, not thrown away." },
+    "sink": { "t": "Sink tasks", "sub": "write the results", "k": "worker", "at": [4, 1], "cap": 3.5, "what": "Write finished windows inside a transaction, and commit only when the checkpoint is complete." },
+    "pg": { "t": "PostgreSQL", "sub": "one row per window", "k": "db", "at": [5, 1], "cap": 4, "what": "The results that dashboards and other services read." },
+    "jm": { "t": "JobManager", "sub": "says when to save", "k": "clock", "at": [3, 2], "cap": 40, "what": "Starts a checkpoint every 30 seconds and tells the sink when it may commit." }
+  },
+  "links": [["prod", "queue"], ["queue", "src"], ["src", "win"], ["win", "state"], ["state", "s3"], ["win", "late"], ["win", "sink"], ["sink", "pg"], ["jm", "src"], ["jm", "sink"]],
+  "flows": [
+    { "name": "Count events per minute", "share": 94, "steps": [
+      ["prod", "queue", "Events stream in from phones, web apps and sensors. Kafka writes them down in order."],
+      ["queue", "src", "Flink reads all partitions at the same time, one task for each."],
+      ["src", "win", "Every event of one user goes to the same task, so that task can count alone and ask nobody."],
+      ["win", "state", "It adds the event to the running count on its own disk."],
+      ["win", "sink", "A watermark is a marker that says: nothing older should come now. When it passes, the minute is closed."],
+      ["sink", "pg", "The finished count is written to PostgreSQL."]
+    ] },
+    { "name": "Save a checkpoint", "share": 1, "steps": [
+      ["jm", "src", "Every 30 seconds the JobManager sends a special marker into the stream.", { "later": true }],
+      ["src", "win", "The marker travels with the events. Each task saves its state at the moment the marker passes."],
+      ["win", "state", "So all tasks save the same point in the stream, without stopping."],
+      ["state", "s3", "Only the files that changed since the last time are uploaded."],
+      ["jm", "sink", "Everything is saved? Then the sink may commit what it has written.", { "later": true }],
+      ["sink", "pg", "Results and the position in Kafka are committed together. After a crash, nothing is counted twice."]
+    ] },
+    { "name": "An event comes late", "share": 5, "steps": [
+      ["prod", "queue", "A phone was in a tunnel. It now sends events from some minutes ago."],
+      ["queue", "src", "Flink looks at the time in the event, not at the clock on the wall."],
+      ["src", "win", "Up to 5 minutes late, the old window is counted again and its result is corrected."],
+      ["win", "late", "Even later? Then the event goes into a separate table."]
+    ] }
+  ],
+  "breaks": {
+    "queue": "When Flink is too slow, unread events wait here. Results come later, but they stay correct and nothing is lost.",
+    "win": "Group by arrival time instead, and a phone that was offline for 10 minutes puts its events into the wrong window.",
+    "s3": "Uploading all of 1TB each time would take 10–20 minutes, far longer than the 30 seconds between two saves.",
+    "sink": "If the job crashes before the commit, the open transaction is rolled back. That is how each result is written exactly once.",
+    "state": "Memory alone ends at about 4–8GB per task. On a local SSD the state can grow to terabytes."
+  }
+}
