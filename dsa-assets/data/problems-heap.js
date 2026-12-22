@@ -142,7 +142,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "Heap key: (processing_time, original_index) — ties by original index",
       "Must preserve original index after sorting — use enumerate before sort"
     ],
-    "code": "// Sort by enqueue time; use min-heap by processing time\nArrays.sort(tasks,(a,b)->a[0]-b[0]);\nPriorityQueue<int[]> pq=new PriorityQueue<>((a,b)->a[0]!=b[0]?a[0]-b[0]:a[1]-b[1]);\nint[] order=new int[tasks.length]; int idx=0, time=0, i=0;\nwhile (idx<tasks.length) {\n    while (i<tasks.length && tasks[i][0]<=time) { pq.offer(new int[]{tasks[i][1],tasks[i][2]}); i++; }\n    if (pq.isEmpty()) { time=tasks[i][0]; continue; }\n    int[] t=pq.poll(); time+=t[0]; order[idx++]=t[1];\n}\nreturn order;",
+    "code": "int n=tasks.length;\nint[][] t=new int[n][];\nfor (int i=0;i<n;i++) t[i]=new int[]{tasks[i][0],tasks[i][1],i}; // keep the original index\nArrays.sort(t,(a,b)->a[0]-b[0]);\nPriorityQueue<int[]> pq=new PriorityQueue<>((a,b)->a[0]!=b[0]?a[0]-b[0]:a[1]-b[1]);\nint[] order=new int[n]; int done=0, next=0, time=0;\nwhile (done<n) {\n    while (next<n && t[next][0]<=time) { pq.offer(new int[]{t[next][1],t[next][2]}); next++; }\n    if (pq.isEmpty()) { time=t[next][0]; continue; }\n    int[] job=pq.poll(); time+=job[0]; order[done++]=job[1];\n}\nreturn order;",
     "variants": [
       "Task Scheduler (LC 621)"
     ],

@@ -21,7 +21,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "pitfalls": [
       "Null-terminate the first half (mid.next = None) before reversing second",
       "In merge loop: save next pointers before rewiring",
-      "fast starts at head.next (not head) to get the left-center mid for even-length lists"
+      "Stop when fast.next.next is null — for even-length lists that gives the left middle, so the first half is never the shorter one"
     ],
     "code": "// Find mid, reverse second half, merge\nListNode slow = head, fast = head;\nwhile (fast.next != null && fast.next.next != null) { slow = slow.next; fast = fast.next.next; }\nListNode second = slow.next; slow.next = null;\nListNode prev = null;\nwhile (second != null) { ListNode next=second.next; second.next=prev; prev=second; second=next; }\nListNode first = head; second = prev;\nwhile (second != null) {\n    ListNode t1=first.next, t2=second.next;\n    first.next=second; second.next=t1;\n    first=t1; second=t2;\n}",
     "variants": [
@@ -112,7 +112,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "space": "O(1)",
     "pitfalls": [
       "Don't start both at 0 — start at nums[0] (element, not index)",
-      "Phase 2: reset ONE pointer to start (nums[0]), advance BOTH by one",
+      "Phase 2: reset ONE pointer to index 0, advance BOTH by one",
       "Modifies nothing — read-only; can't sort or use HashSet (violates constraints)"
     ],
     "code": "int slow = nums[0], fast = nums[nums[0]];\nwhile (slow != fast) { slow = nums[slow]; fast = nums[nums[fast]]; }\nslow = 0;\nwhile (slow != fast) { slow = nums[slow]; fast = nums[fast]; }\nreturn slow;",

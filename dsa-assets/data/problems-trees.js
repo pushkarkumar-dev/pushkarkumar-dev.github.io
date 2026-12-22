@@ -241,7 +241,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "Path Sum (LC 112)",
       "Path Sum II (LC 113)"
     ],
-    "summary": "Count nodes in a binary tree that are greater than every ancestor on the path from the root."
+    "summary": "Count nodes in a binary tree that are greater than or equal to every ancestor on the path from the root."
   },
   {
     "id": 103,

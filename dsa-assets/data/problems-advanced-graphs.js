@@ -23,7 +23,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "Dijkstra only works with non-negative weights",
       "Answer is MAX of all shortest paths (slowest to reach all nodes)"
     ],
-    "code": "Map<Integer,List<int[]>> adj=new HashMap<>();\nfor(int[] e:times){ adj.computeIfAbsent(e[0],k->new ArrayList<>()).add(new int[]{e[1],e[2]}); }\nint[] dist=new int[n+1]; Arrays.fill(dist,Integer.MAX_VALUE); dist[k]=0;\nPriorityQueue<int[]> pq=new PriorityQueue<>((a,b)->a[0]-b[0]);\npq.offer(new int[]{0,k});\nwhile(!pq.isEmpty()){\n    int[] cur=pq.poll(); int d=cur[0],u=cur[1];\n    if(d>dist[u]) continue;\n    for(int[] e:adj.getOrDefault(u,List.of())){\n        int nd=d+e[1];\n        if(nd<dist[e[0]]){ dist[e[0]]=nd; pq.offer(new int[]{nd,e[0]}); }\n    }\n}\nint ans=0;\nfor(int i=1;i<=n;i++){ if(dist[i]==Integer.MAX_VALUE) return -1; ans=Math.max(ans,dist[i]); }\nreturn ans;",
+    "code": "Map<Integer,List<int[]>> adj=new HashMap<>();\nfor(int[] e:times){ adj.computeIfAbsent(e[0],x->new ArrayList<>()).add(new int[]{e[1],e[2]}); }\nint[] dist=new int[n+1]; Arrays.fill(dist,Integer.MAX_VALUE); dist[k]=0;\nPriorityQueue<int[]> pq=new PriorityQueue<>((a,b)->a[0]-b[0]);\npq.offer(new int[]{0,k});\nwhile(!pq.isEmpty()){\n    int[] cur=pq.poll(); int d=cur[0],u=cur[1];\n    if(d>dist[u]) continue;\n    for(int[] e:adj.getOrDefault(u,List.of())){\n        int nd=d+e[1];\n        if(nd<dist[e[0]]){ dist[e[0]]=nd; pq.offer(new int[]{nd,e[0]}); }\n    }\n}\nint ans=0;\nfor(int i=1;i<=n;i++){ if(dist[i]==Integer.MAX_VALUE) return -1; ans=Math.max(ans,dist[i]); }\nreturn ans;",
     "variants": [
       "Cheapest Flights Within K Stops (LC 787)",
       "Path with Minimum Effort (LC 1631)"
@@ -142,7 +142,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "k STOPS means k+1 edges — run k+1 rounds",
       "Dijkstra doesn't work here — the K constraint changes which path is optimal"
     ],
-    "code": "int[] dist=new int[n]; Arrays.fill(dist,Integer.MAX_VALUE); dist[src]=0;\nfor(int i=0;i<k;i++){\n    int[] tmp=dist.clone();\n    for(int[] f:flights){\n        int u=f[0],v=f[1],w=f[2];\n        if(dist[u]!=Integer.MAX_VALUE && dist[u]+w<tmp[v]) tmp[v]=dist[u]+w;\n    }\n    dist=tmp;\n}\nreturn dist[dst]==Integer.MAX_VALUE ? -1 : dist[dst];",
+    "code": "int[] dist=new int[n]; Arrays.fill(dist,Integer.MAX_VALUE); dist[src]=0;\nfor(int i=0;i<=k;i++){   // k stops = k+1 flights\n    int[] tmp=dist.clone();\n    for(int[] f:flights){\n        int u=f[0],v=f[1],w=f[2];\n        if(dist[u]!=Integer.MAX_VALUE && dist[u]+w<tmp[v]) tmp[v]=dist[u]+w;\n    }\n    dist=tmp;\n}\nreturn dist[dst]==Integer.MAX_VALUE ? -1 : dist[dst];",
     "variants": [
       "Network Delay Time (LC 743) — Dijkstra (no K constraint)",
       "Path with Maximum Probability (LC 1514)"

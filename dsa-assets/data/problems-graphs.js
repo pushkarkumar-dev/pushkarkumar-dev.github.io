@@ -17,7 +17,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "time": "O(M·N)",
     "space": "O(M·N) recursion",
     "pitfalls": [
-      "Mark '0' BEFORE recursing — prevents infinite loops on cycles (there are none in a grid, but marks avoid revisiting)",
+      "Mark '0' BEFORE recursing — otherwise two land cells next to each other keep calling each other forever",
       "Bounds check before value check in DFS",
       "BFS alternative: use a queue, same marking"
     ],
@@ -288,12 +288,12 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "Path compression in find: parent[x] = find(parent[x])",
       "Return the FIRST edge that creates a cycle — process in given order"
     ],
-    "code": "int[] parent = new int[n+1];\nfor (int i=0;i<=n;i++) parent[i]=i;\nint find(int x) { return parent[x]==x ? x : (parent[x]=find(parent[x])); }\nfor (int[] e : edges) {\n    int a=find(e[0]), b=find(e[1]);\n    if (a==b) return e;\n    parent[a]=b;\n}\nreturn new int[]{};",
+    "code": "int n = edges.length;\nint[] parent = new int[n+1];\nfor (int i=0;i<=n;i++) parent[i]=i;\nint find(int x) { return parent[x]==x ? x : (parent[x]=find(parent[x])); }\nfor (int[] e : edges) {\n    int a=find(e[0]), b=find(e[1]);\n    if (a==b) return e;\n    parent[a]=b;\n}\nreturn new int[]{};",
     "variants": [
       "Graph Valid Tree (LC 261)",
       "Number of Connected Components (LC 323)"
     ],
-    "summary": "Find the redundant directed edge whose removal makes a graph with n nodes and n edges a valid tree."
+    "summary": "Find the redundant undirected edge whose removal makes a graph with n nodes and n edges a valid tree."
   },
   {
     "id": 261,

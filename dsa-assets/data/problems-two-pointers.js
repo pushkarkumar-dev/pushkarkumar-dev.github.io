@@ -140,7 +140,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "time": "O(n)",
     "space": "O(1)",
     "pitfalls": [
-      "If no descent (fully descending) → reverse whole array (last → first permutation)",
+      "If no ascent (fully descending) → reverse whole array (last → first permutation)",
       "j scan goes right-to-left — nearest element > nums[i] from the right",
       "Reverse the suffix (don't sort) — it's already descending after the swap"
     ],
@@ -204,7 +204,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "Two separate expand calls per index (odd + even) — don't skip the even case",
       "Manacher's is O(n) but expand-around-center is accepted in interviews"
     ],
-    "code": "int n=s.length(), res=0, resL=0;\nboolean expand(int l, int r){\n    while(l>=0&&r<n&&s.charAt(l)==s.charAt(r)){\n        if(r-l+1>res){ res=r-l+1; resL=l; } l--; r++;\n    }\n}\nfor(int i=0;i<n;i++){ expand(i,i); expand(i,i+1); }\nreturn s.substring(resL,resL+res);",
+    "code": "int n=s.length(), res=0, resL=0;\nvoid expand(int l, int r){\n    while(l>=0&&r<n&&s.charAt(l)==s.charAt(r)){\n        if(r-l+1>res){ res=r-l+1; resL=l; } l--; r++;\n    }\n}\nfor(int i=0;i<n;i++){ expand(i,i); expand(i,i+1); }\nreturn s.substring(resL,resL+res);",
     "variants": [
       "Palindromic Substrings (LC 647) — count instead of longest",
       "Longest Palindromic Subsequence (LC 516)"

@@ -120,7 +120,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "variants": [
       "Search a 2D Matrix II (LC 240) — rows and cols sorted separately"
     ],
-    "summary": "Determine if a target value exists in an m×n matrix where each row and column is sorted."
+    "summary": "Determine if a target value exists in an m×n matrix where each row is sorted and starts above the last number of the row before."
   },
   {
     "id": 981,

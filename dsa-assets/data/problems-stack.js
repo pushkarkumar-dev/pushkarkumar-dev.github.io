@@ -84,7 +84,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "Division truncates toward zero: use int(a/b), NOT a//b (Python floor-divides negatives differently)",
       "Check token in a SET {'+','-','*','/'} to avoid catching negative number strings"
     ],
-    "code": "Deque<Long> stack = new ArrayDeque<>();\nfor (String tok : tokens) {\n    if (\"+-*/\".contains(tok)) {\n        long b = stack.pop(), a = stack.pop();\n        stack.push(tok.equals(\"+\") ? a+b : tok.equals(\"-\") ? a-b : tok.equals(\"*\") ? a*b : a/b);\n    } else stack.push(Long.parseLong(tok));\n}\nreturn (int) stack.pop();",
+    "code": "Deque<Long> stack = new ArrayDeque<>();\nfor (String tok : tokens) {\n    if (\"+-*/\".contains(tok)) {\n        long b = stack.pop(), a = stack.pop();\n        stack.push(tok.equals(\"+\") ? a+b : tok.equals(\"-\") ? a-b : tok.equals(\"*\") ? a*b : a/b);\n    } else stack.push(Long.parseLong(tok));\n}\nreturn stack.pop().intValue();",
     "variants": [
       "Basic Calculator (LC 224)",
       "Basic Calculator II (LC 227)"
@@ -115,7 +115,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "Merge when time ≤ (not <) stack top — equal arrival = simultaneous = same fleet",
       "Answer is len(stack), not any other count"
     ],
-    "code": "// Fleet count: cars behind faster ones join their fleet\nint fleets = 0;\ndouble[] times = new double[position.length];\nInteger[] idx = IntStream.range(0, position.length).boxed().toArray(Integer[]::new);\nArrays.sort(idx, (a,b) -> position[b] - position[a]);\ndouble prev = 0;\nfor (int i : idx) {\n    double t = (double)(target - position[i]) / speed[i];\n    if (t > prev) { fleets++; prev = t; }\n}\nreturn fleets;",
+    "code": "// Fleet count: a faster car joins the slower one ahead of it\nint fleets = 0;\ndouble[] times = new double[position.length];\nInteger[] idx = IntStream.range(0, position.length).boxed().toArray(Integer[]::new);\nArrays.sort(idx, (a,b) -> position[b] - position[a]);\ndouble prev = 0;\nfor (int i : idx) {\n    double t = (double)(target - position[i]) / speed[i];\n    if (t > prev) { fleets++; prev = t; }\n}\nreturn fleets;",
     "variants": [
       "Car Fleet II (LC 1776)"
     ],
@@ -235,7 +235,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "Strip leading zeros then return '0' if string is empty",
       "Use strict < for pop — equal digits stay in order (preserves smallest)"
     ],
-    "code": "Deque<Character> stack=new ArrayDeque<>();\nfor (char c : num.toCharArray()) {\n    while (k>0 && !stack.isEmpty() && stack.peek()<c) { stack.pop(); k--; }\n    stack.push(c);\n}\nwhile (k-->0) stack.pop();\nStringBuilder sb=new StringBuilder();\nboolean leadingZero=true;\nfor (char c : stack) { if (leadingZero && c=='0') continue; leadingZero=false; sb.append(c); }\nreturn sb.length()==0 ? \"0\" : sb.toString();",
+    "code": "Deque<Character> stack=new ArrayDeque<>();\nfor (char c : num.toCharArray()) {\n    while (k>0 && !stack.isEmpty() && stack.peek()>c) { stack.pop(); k--; }\n    stack.push(c);\n}\nwhile (k-->0) stack.pop();\nStringBuilder sb=new StringBuilder();\nwhile (!stack.isEmpty()) {\n    char d=stack.pollLast(); // oldest digit first\n    if (sb.length()==0 && d=='0') continue;\n    sb.append(d);\n}\nreturn sb.length()==0 ? \"0\" : sb.toString();",
     "variants": [
       "Remove Duplicate Letters (LC 316)",
       "Find the Most Competitive Subsequence (LC 1673)"

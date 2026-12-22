@@ -186,7 +186,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "Must restore original query order in the output (use index map)",
       "Lazy deletion: pop expired intervals only when peeking, not eagerly"
     ],
-    "code": "int[][] sorted=queries.clone(); Arrays.sort(sorted,(a,b)->a[1]-b[1]);\nTreeMap<Integer,Integer> map=new TreeMap<>();\nint[] ans=new int[queries.length]; int si=0;\nfor(int[] q:sorted){\n    while(si<ranges.length&&ranges[si][0]<=q[0]){ map.merge(ranges[si][1],1,Integer::sum); si++; }\n    Map.Entry<Integer,Integer> e=map.ceilingEntry(q[1]);\n    q[2]=e==null?-1:e.getValue();\n}\n// fill ans by original query index\nreturn ans;",
+    "code": "Arrays.sort(intervals,(a,b)->a[0]-b[0]);\nInteger[] idx=new Integer[queries.length];\nfor(int i=0;i<idx.length;i++) idx[i]=i;\nArrays.sort(idx,(a,b)->queries[a]-queries[b]);\nPriorityQueue<int[]> pq=new PriorityQueue<>((a,b)->a[0]-b[0]); // {size, end}\nint[] ans=new int[queries.length]; int next=0;\nfor(int qi:idx){\n    int q=queries[qi];\n    while(next<intervals.length&&intervals[next][0]<=q){\n        int[] iv=intervals[next++];\n        pq.offer(new int[]{iv[1]-iv[0]+1,iv[1]});\n    }\n    while(!pq.isEmpty()&&pq.peek()[1]<q) pq.poll(); // ended before q\n    ans[qi]=pq.isEmpty()?-1:pq.peek()[0];\n}\nreturn ans;",
     "variants": [
       "Meeting Rooms II (LC 253)",
       "My Calendar I (LC 729)"

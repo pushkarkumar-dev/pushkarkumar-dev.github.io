@@ -176,7 +176,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "time": "O(n)",
     "space": "O(1)",
     "pitfalls": [
-      "Use while not if to shrink — multiple zeros may need to exit before window is valid again",
+      "Shrink before you measure — the window counts only when it holds at most k zeros",
       "Binary array only — generalizes to 'at most k of some element' for other problems",
       "Answer is window size (right - left + 1), not the count of zeros or ones"
     ],

@@ -77,7 +77,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "time": "O(m·n)",
     "space": "O(m·n) → O(n) with rolling row",
     "pitfalls": [
-      "LCS ≠ LCS substring — characters don't need to be contiguous",
+      "LCS ≠ longest common substring — characters don't need to be contiguous",
       "Indices are 1-based for dp but 0-based for string access: text1[i-1]",
       "Rolling row optimization: only need previous row"
     ],

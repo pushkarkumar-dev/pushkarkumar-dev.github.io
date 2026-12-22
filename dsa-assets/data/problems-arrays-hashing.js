@@ -114,7 +114,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
       "s.index('#', i) searches from i onward — avoids matching '#' inside a previous string",
       "Decode: i advances by j+1+n, not by n alone"
     ],
-    "code": "// encode\nStringBuilder sb = new StringBuilder();\nfor (String s : strs) sb.append(s.length()).append('#').append(s);\nreturn sb.toString();\n\n// decode\nList<String> res = new ArrayList<>();\nint i = 0;\nwhile (i < s.length()) {\n    int j = s.indexOf('#', i);\n    int len = Integer.parseInt(s.substring(i, j));\n    res.add(s.substring(j+1, j+1+len));\n    i = j + 1 + len;\n}\nreturn res;",
+    "code": "String encode(List<String> strs) {\n    StringBuilder sb = new StringBuilder();\n    for (String s : strs) sb.append(s.length()).append('#').append(s);\n    return sb.toString();\n}\nList<String> decode(String s) {\n    List<String> res = new ArrayList<>();\n    int i = 0;\n    while (i < s.length()) {\n        int j = s.indexOf('#', i);\n        int len = Integer.parseInt(s.substring(i, j));\n        res.add(s.substring(j+1, j+1+len));\n        i = j + 1 + len;\n    }\n    return res;\n}",
     "variants": [
       "Serialize and Deserialize Binary Tree (LC 297)"
     ],
@@ -262,7 +262,7 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "space": "O(1)",
     "pitfalls": [
       "Only correct when majority element is GUARANTEED to exist (> n/2); add a verification pass if not guaranteed",
-      "count can go negative temporarily — that's fine, it resets on next element",
+      "count never goes below 0 — at 0 the next number becomes the candidate, so it goes straight back to 1",
       "Simpler approach (Counter.most_common) is O(n) time but O(n) space"
     ],
     "code": "int count=0, candidate=0;\nfor (int n : nums) {\n    if (count==0) candidate=n;\n    count+=(n==candidate) ? 1 : -1;\n}\nreturn candidate;",

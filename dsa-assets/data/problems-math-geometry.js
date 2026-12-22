@@ -241,9 +241,9 @@ window.PROBLEMS = (window.PROBLEMS || []).concat([
     "pitfalls": [
       "Skip diagonal corner where x == px (degenerate — not a square)",
       "Check both above and below the query row (py+side and py-side)",
-      "Multiply all three corner counts — not checking both corners means missing valid squares"
+      "Points can repeat: the row list holds a point once for every time it was added, so multiply only the counts of the other two corners"
     ],
-    "code": "Map<int[],Integer> cnt=new HashMap<>(); // Use long encoding instead\nMap<Long,Integer> counter=new HashMap<>();\nMap<Integer,List<Integer>> pby=new HashMap<>();\n\nvoid add(int x, int y){\n    long key=((long)x<<32)|((long)y&0xFFFFFFFFL);\n    counter.merge(key,1,Integer::sum);\n    pby.computeIfAbsent(y,k->new ArrayList<>()).add(x);\n}\nint count(int px, int py){\n    int ans=0;\n    for(int x:pby.getOrDefault(py,List.of())){\n        if(x==px) continue;\n        int side=Math.abs(x-px);\n        for(int dy:new int[]{side,-side}){\n            long k1=((long)x<<32)|((long)(py)&0xFFFFFFFFL);\n            long k2=((long)px<<32)|((long)(py+dy)&0xFFFFFFFFL);\n            long k3=((long)x<<32)|((long)(py+dy)&0xFFFFFFFFL);\n            ans+=counter.getOrDefault(k1,0)*counter.getOrDefault(k2,0)*counter.getOrDefault(k3,0);\n        }\n    }\n    return ans;\n}",
+    "code": "Map<Long,Integer> counter=new HashMap<>();\nMap<Integer,List<Integer>> pby=new HashMap<>();\n\nvoid add(int x, int y){\n    long key=((long)x<<32)|((long)y&0xFFFFFFFFL);\n    counter.merge(key,1,Integer::sum);\n    pby.computeIfAbsent(y,k->new ArrayList<>()).add(x);\n}\nint count(int px, int py){\n    int ans=0;\n    for(int x:pby.getOrDefault(py,List.of())){\n        if(x==px) continue;\n        int side=Math.abs(x-px);\n        for(int dy:new int[]{side,-side}){\n            long k2=((long)px<<32)|((long)(py+dy)&0xFFFFFFFFL);\n            long k3=((long)x<<32)|((long)(py+dy)&0xFFFFFFFFL);\n            ans+=counter.getOrDefault(k2,0)*counter.getOrDefault(k3,0);\n        }\n    }\n    return ans;\n}",
     "variants": [
       "Valid Square (LC 593)",
       "Count Lattice Points Inside a Circle (LC 2249)"
