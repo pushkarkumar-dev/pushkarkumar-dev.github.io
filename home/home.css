@@ -412,16 +412,18 @@ h1 {
 .sim-play:hover { background: var(--signal-deep); }
 .sim-cap { margin-top: 12px !important; min-height: 3em; font-size: 0.9375rem; line-height: 1.5; color: var(--on-plate-2); font-variant-numeric: tabular-nums; }
 .sim-note { grid-column: 1 / -1; padding-top: 16px; border-top: 1px solid #2A3642; font-size: 0.875rem; line-height: 1.5; color: var(--on-night-2); }
-/* the split picture: its layers slide apart in depth */
-.sim-stack { position: absolute; inset: 0; perspective: 1100px; }
-.sim-stack div { position: absolute; inset: 14%; transform-style: preserve-3d; transform: rotateX(8deg) rotateY(-38deg); }
-.sim-stack img { position: absolute; inset: 0; width: 100%; height: 100%; outline: 1px solid rgba(154, 166, 178, 0.45); transform: translateZ(calc((var(--k) - 2) * 74px)); }
+/* the split picture: once it is finished, its layers slide apart in depth. Each layer carries the
+   whole transform (--z from lab.js), because Safari flattens nested 3D here. */
+.sim-stack { position: absolute; inset: 0; perspective: 1200px; container-type: size; }
+.sim-stack img { position: absolute; inset: 0; width: 100%; height: 100%; outline: 1px solid rgba(154, 166, 178, 0.45); transform: rotateX(8deg) rotateY(-38deg) scale(0.62) translateZ(calc(var(--z) * 1cqw)); }
 @media (prefers-reduced-motion: no-preference) {
-  .sim-stack div { animation: sim-turn 7s ease-in-out infinite alternate; }
-  .sim-stack img { animation: sim-split 7s ease-in-out infinite alternate; }
+  .sim-stack img { transform: rotateX(0deg) rotateY(0deg) scale(1) translateZ(0); outline-color: transparent; }
+  .sim[data-state="done"] .sim-stack img { animation: sim-split 6s ease-in-out infinite alternate; }
 }
-@keyframes sim-turn { 0%, 12% { transform: none; } 70%, 100% { transform: rotateX(8deg) rotateY(-38deg); } }
-@keyframes sim-split { 0%, 12% { transform: none; outline-color: transparent; } 70%, 100% { transform: translateZ(calc((var(--k) - 2) * 74px)); } }
+@keyframes sim-split {
+  0%, 20% { transform: rotateX(0deg) rotateY(0deg) scale(1) translateZ(0); outline-color: transparent; }
+  70%, 100% { transform: rotateX(8deg) rotateY(-38deg) scale(0.62) translateZ(calc(var(--z) * 1cqw)); outline-color: rgba(154, 166, 178, 0.45); }
+}
 @media (max-width: 960px) {
   .sim { grid-template-columns: minmax(0, 1fr); padding: 20px; }
   .sim-right { order: -1; width: 100%; max-width: 480px; }
@@ -449,8 +451,8 @@ h1 {
 @media (max-width: 760px) { .race-rows { grid-template-columns: 1fr; } }
 
 /* before and after, drawn under the numbers */
-.metrics dd { order: 2; }
-.metrics dd.grow, .metrics dd.dots { order: 1; margin-top: 8px; }
+@media screen { .metrics dd { order: 2; } }
+.metrics div > dd.grow, .metrics div > dd.dots { order: 1; margin-top: 8px; }
 .metrics dd.grow { position: relative; width: 132px; height: 8px; background: #D3D8DC; border-radius: 1px; }
 .metrics dd.grow::before, .metrics dd.grow::after { content: ''; position: absolute; inset: 0 auto 0 0; border-radius: 1px; }
 .metrics dd.grow::before { width: var(--b); background: var(--signal); }

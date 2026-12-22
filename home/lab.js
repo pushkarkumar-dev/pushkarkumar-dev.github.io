@@ -97,10 +97,10 @@ export async function initGateway(root) {
       });
       media.append(wave, el('p', 'sim-quote', `“${j.text}”`), b, a);
     } else if (j.type === 'layers') {
-      const s = el('div', 'sim-stack'), d = el('div');
+      const s = el('div', 'sim-stack');
       s.setAttribute('role', 'img'); s.setAttribute('aria-label', j.alt);
-      j.src.forEach((u, k) => { const im = el('img'); im.src = u; im.alt = ''; im.style.setProperty('--k', k); d.append(im); });
-      s.append(d); media.append(s);
+      j.src.forEach((u, k) => { const im = el('img'); im.src = u; im.alt = ''; im.style.setProperty('--z', (k - 2) * 17); s.append(im); });
+      media.append(s);
     } else {
       const v = el('video');
       v.muted = true; v.loop = true; v.playsInline = true; v.src = j.src; v.poster = j.poster;

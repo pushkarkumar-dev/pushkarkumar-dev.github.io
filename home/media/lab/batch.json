@@ -117,10 +117,16 @@
    "gpu": 2,
    "start": 49.2,
    "end": 99.4,
-   "type": "image",
-   "src": "home/media/lab/image.webp",
-   "model": "Qwen-Image.",
-   "alt": "Studio photo of a small black desk robot with a yellow visor.",
+   "type": "layers",
+   "src": [
+    "home/media/lab/layer-0.webp",
+    "home/media/lab/layer-1.webp",
+    "home/media/lab/layer-2.webp",
+    "home/media/lab/layer-3.webp",
+    "home/media/lab/layer-4.webp"
+   ],
+   "model": "Qwen-Image. A later job split the photo into the five layers you see.",
+   "alt": "Studio photo of a small black desk robot with a yellow visor, coming apart into background, treads, body, head and visor.",
    "why": "This was last in line and first planned for the second desktop card. The laptop card came free earlier, so the queue changed its mind and used that one."
   }
  ]

@@ -20,9 +20,10 @@ batch = {
          'src': M + 'voice.m4a', 'peaks': peaks, 'model': 'Higgs Audio.',
          'text': 'Hi. You just sent a job through the gateway. It picked a graphics card, loaded a voice model, and this is what came back. No cloud was involved.',
          'why': 'Both desktop cards were taken, so this went to the laptop card, once its memory was cleared.'},
-        {'name': 'Image', 'ask': 'Photograph a desk robot', 'gpu': 2, 'start': 49.2, 'end': 99.4, 'type': 'image',
-         'src': M + 'image.webp', 'model': 'Qwen-Image.',
-         'alt': 'Studio photo of a small black desk robot with a yellow visor.',
+        {'name': 'Image', 'ask': 'Photograph a desk robot', 'gpu': 2, 'start': 49.2, 'end': 99.4, 'type': 'layers',
+         'src': [M + f'layer-{k}.webp' for k in range(5)],          # back to front
+         'model': 'Qwen-Image. A later job split the photo into the five layers you see.',
+         'alt': 'Studio photo of a small black desk robot with a yellow visor, coming apart into background, treads, body, head and visor.',
          'why': 'This was last in line and first planned for the second desktop card. The laptop card came free earlier, so the queue changed its mind and used that one.'},
     ],
 }
