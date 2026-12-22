@@ -151,6 +151,7 @@ function showStill(i) {
 
 const meterBar = $('#meter .meter-bar i');
 const meterValue = $('#meterValue');
+const meterLive = $('#meterLive');
 const topics = $$('#topics button');
 
 let mind = null;
@@ -200,6 +201,14 @@ async function go(el, { picture = Number(el.dataset.step), instant = false } = {
   await fade(0, 1500, turn);
 }
 
+// once the noise is gone, the corner says what the live picture is doing
+setInterval(() => {
+  const text = noise && stage.s < 0.01 && !root.classList.contains('is-reading') ? noise.status() : '';
+  meterLive.hidden = !text; meterBar.parentElement.hidden = meterValue.parentElement.hidden = !!text;
+  if (text && meterLive.textContent !== text) meterLive.textContent = text;
+}, 200);
+$('#noise').addEventListener('click', () => { if (stage.s < 0.2) noise?.poke(); });
+
 // The opening: the portrait forms by itself once it has loaded.
 reveal(stepEls[0]);
 if (noise) {
@@ -209,8 +218,10 @@ if (noise) {
     fade(0, 2200, stage.turn);
   });
   window.addEventListener('load', () => { for (let i = 1; i < PICTURES.length; i++) noise.load(i); });
-  // the gateway picture is live: jobs run through its cables
-  noise.load(1).then(async () => noise.layer(1, (await import('./wires.js')).createWires)).catch((err) => console.warn('wires unavailable:', err.message));
+  // every picture is live (home/live). The numbers are how near his face is in each: that depth stays still.
+  const LIVE = [['portrait', 0.996], ['gateway', 0.894], ['serving', 0.933], ['agents', 0.902], ['academy', 0.922], ['scale', 0.965]];
+  const wake = async (i) => { try { await noise.live(i, (await import(`./live/${LIVE[i][0]}.js`)).default, LIVE[i][1]); } catch (err) { console.warn(`${LIVE[i][0]} stays still:`, err.message); } };
+  noise.load(0).then(async () => { const left = new Set(LIVE.keys()); while (left.size) { const i = left.has(stage.i) ? stage.i : Math.min(...left); left.delete(i); await wake(i); } });   // the one on screen first
 } else {
   show(0, 0);
   root.classList.add('is-open');

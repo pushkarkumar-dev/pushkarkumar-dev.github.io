@@ -1,19 +1,17 @@
 // ============================================================
-// Light on the gateway picture: jobs running through the real cables.
+// The gateway picture: jobs running through the real cables.
 //
 // A small scheduler runs here, the way the gateway works. A job comes in
 // on a front cable, waits in the box if every GPU is busy, and leaves on
 // the bundle of the GPU that will be free first. The result comes back the
 // same way, paler. It is an illustration: the page never contacts the GPUs.
 //
-//   const wires = await createWires(gl)      then, after the picture is drawn:
-//   wires.draw(view, dt, alpha)              view: where the picture is, in device pixels
-//
 // The paths follow each cable in media/me/1.webp, in its pixels. The mask
 // 1-wires.webp holds the cables (red), so a hand in front hides the light,
 // and the vents of the box (green). Remake both if the picture changes.
 // ============================================================
-const PIC = [1536, 1024];
+import { AT, JOB, RESULT, bind, buffer, curve, image, pick, program, texture } from './gl.js';
+
 const PATHS = {      // in: up to a front port. a, b, c: from the box to each machine. top: other traffic
   in: [
     [1015,1024,1016,1007.2,1017.8,987.9,1019.7,972.1,1021.9,956.3,1024.6,940.5,1028.6,920.8,1032.4,905.2,1036.7,889.7,1043,870.7,1049.1,856,1056.3,841.9,1067.4,825.1,1077.8,812.7,1089.2,801.3,1101.4,790.9,1116.7,779.1,1129.5,768.7],
@@ -46,38 +44,26 @@ const PATHS = {      // in: up to a front port. a, b, c: from the box to each ma
     [1247.9,47.2,1256.6,61.8,1264.6,75.1,1272.4,93.5,1275.3,109.2,1278,124.9,1282.4,140.3,1286.6,155.8,1290.2,171.5,1294.6,191.1,1298.1,206.8,1301.9,222.4,1306,237.9,1310.8,253.1,1316.3,268.2,1323.8,287,1330.2,302.2,1337.4,316.8,1345.6,330.5,1355.2,342.7,1366.4,353.6,1382.4,365.5,1396.1,373.5,1411.9,381.1],
   ],
 };
-const MASK = 'home/media/me/1-wires.webp';
 const VENTS = [1280, 722, 1392, 802];        // left, top, right, bottom
-const MAX = 40, HALF = 22, SPEED = 430;      // lights at once; half a ribbon's width and light per second, in picture pixels
+const MAX = 48, HALF = 22, SPEED = 430;      // lights at once; half a ribbon's width and light per second, in picture pixels
 
-const VS = `#version 300 es
-in vec4 aAt;            // x, y in the picture; across the cable; along it
-in float aPath;
-uniform vec2 uRes, uOrigin;
-uniform float uScale;
-out vec2 vPic; out vec2 vOn; flat out int vPath;
-void main() {
-  vPic = aAt.xy; vOn = aAt.zw; vPath = int(aPath);
-  vec2 p = (uOrigin + aAt.xy * uScale) / uRes;
-  gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
-}`;
-const FS = `#version 300 es
-precision highp float;
+const VS = `
+in vec4 aAt; in float aPath; out vec2 vPic; out vec2 vOn; flat out int vPath; ${AT}
+void main() { vPic = aAt.xy; vOn = aAt.zw; vPath = int(aPath); gl_Position = at(aAt.xy); }`;       // aAt: x, y, across the cable, along it
+const FS = `
 uniform sampler2D uMask;
 uniform vec4 uLight[${MAX}];       // path, head, tail (negative: a result on its way back), strength
 uniform int uCount;
-uniform float uVents, uAlpha;
-uniform vec2 uFade;                // where the picture itself fades: right edge, bottom edge
+uniform float uVents;
 in vec2 vPic; in vec2 vOn; flat in int vPath;
 out vec4 o;
-const vec3 JOB = vec3(0.04, 0.34, 1.0), RESULT = vec3(0.12, 0.74, 1.0);
+const vec3 JOB = vec3(${JOB.map((n) => n.toFixed(2))}), RESULT = vec3(${RESULT.map((n) => n.toFixed(2))});
 void main() {
-  vec2 uv = vPic / vec2(${PIC.map((n) => n.toFixed(1)).join(', ')});
-  vec4 m = texture(uMask, uv);
+  vec4 m = texture(uMask, vPic / vec2(1536.0, 1024.0));
   vec3 c = vec3(0.0);
   float cover = 0.0;                 // the cable is pale: light has to replace its colour, or blue turns white
   if (vPath < 0) {
-    c = JOB * uVents * (m.g * 1.5 + 0.10 * smoothstep(1.0, 0.2, length(vOn)));
+    c = JOB * uVents * (m.g * 1.7 + 0.12 * smoothstep(1.0, 0.2, length(vOn)));
   } else {
     float across = vOn.x * vOn.x;
     float core = exp(-across / 7.0) * m.r, body = exp(-across / 26.0) * m.r, halo = exp(-across / 110.0) * (0.35 + 0.65 * m.r);
@@ -93,37 +79,27 @@ void main() {
       cover = max(cover, l.w * body * min(1.0, tail * 1.6) * 0.92);
     }
   }
-  float on = uAlpha;
-  if (uFade.x > 0.5) on *= 1.0 - smoothstep(0.87, 1.0, uv.x);
-  if (uFade.y > 0.5) on *= 1.0 - smoothstep(0.88, 1.0, uv.y);
-  o = vec4(c, cover) * on;
+  o = vec4(c, cover);
 }`;
 
 // a smooth ribbon along each path
 function ribbons() {
   const verts = [], paths = [];
-  const push = (x, y, side, s, id) => verts.push(x, y, side, s, id);
   for (const [kind, list] of Object.entries(PATHS)) for (const p of list) {
-    const pts = [], n = p.length / 2, at = (i) => { const k = Math.max(0, Math.min(n - 1, i)) * 2; return [p[k], p[k + 1]]; };
-    for (let i = 0; i < n - 1; i++) for (let j = 0; j < 4; j++) {        // Catmull-Rom, four steps between points
-      const t = j / 4, [a, b, c, d] = [at(i - 1), at(i), at(i + 1), at(i + 2)];
-      pts.push([0, 1].map((k) => 0.5 * (2 * b[k] + (c[k] - a[k]) * t + (2 * a[k] - 5 * b[k] + 4 * c[k] - d[k]) * t * t + (3 * b[k] - a[k] - 3 * c[k] + d[k]) * t * t * t)));
-    }
-    pts.push(at(n - 1));
-    const id = paths.length;
+    const pts = curve(p), id = paths.length;
     let s = 0, last = null;
     pts.forEach(([x, y], i) => {
       const q = pts[Math.max(0, i - 1)], r = pts[Math.min(pts.length - 1, i + 1)], l = Math.hypot(r[0] - q[0], r[1] - q[1]) || 1;
       const nx = -(r[1] - q[1]) / l * HALF, ny = (r[0] - q[0]) / l * HALF;
       if (i) s += Math.hypot(x - q[0], y - q[1]);
       const now = [[x + nx, y + ny, HALF, s, id], [x - nx, y - ny, -HALF, s, id]];
-      if (last) { push(...last[0]); push(...last[1]); push(...now[0]); push(...now[0]); push(...last[1]); push(...now[1]); }
+      if (last) for (const v of [last[0], last[1], now[0], now[0], last[1], now[1]]) verts.push(...v);
       last = now;
     });
     paths.push({ id, kind, length: s });
   }
   const [l, t, r, b] = VENTS;
-  for (const [x, y] of [[0, 0], [1, 0], [0, 1], [0, 1], [1, 0], [1, 1]]) push(l + (r - l) * x, t + (b - t) * y, x * 2 - 1, y * 2 - 1, -1);
+  for (const [x, y] of [[0, 0], [1, 0], [0, 1], [0, 1], [1, 0], [1, 1]]) verts.push(l + (r - l) * x, t + (b - t) * y, x * 2 - 1, y * 2 - 1, -1);
   return { verts: new Float32Array(verts), paths };
 }
 
@@ -132,11 +108,12 @@ function createJobs(paths) {
   const of = (kind) => paths.filter((p) => p.kind === kind);
   const ins = of('in'), gpus = ['a', 'b', 'c'].map((k) => ({ cables: of(k), free: 0 })), top = of('top');
   const pick = (list) => list[Math.floor(Math.random() * list.length)];
-  let t = 0, next = 0, nextTop = 0.6, jobs = [], passing = [], vents = 0, lastIn = null;
+  let t = 0, next = 0, nextTop = 0.6, jobs = [], passing = [], vents = 0, lastIn = null, extra = 0;
   return {
     step(dt) {
       t += dt;
-      if (t >= next && jobs.length < 9) {
+      if ((t >= next && jobs.length < 9) || (extra > 0 && t >= next - 0.25)) {
+        extra = Math.max(0, extra - 1);
         let cable; do cable = pick(ins); while (cable === lastIn); lastIn = cable;
         jobs.push({ cable, t0: t }); next = t + 0.25 + Math.random() * 0.6;
       }
@@ -169,43 +146,26 @@ function createJobs(paths) {
       vents += (Math.min(1, inside * 0.6) - vents) * Math.min(1, dt * 7);
       return { lights, vents };
     },
+    send(n) { extra = Math.min(12, extra + n); next = Math.min(next, t); },
+    count() { const waiting = jobs.filter((j) => j.gpu && t < j.leave && j.leave - j.t0 > 1.2).length; return { waiting, running: jobs.filter((j) => j.gpu && t >= j.leave && t < j.done).length }; },
   };
 }
 
-export async function createWires(gl) {
-  const img = new Image(); img.src = MASK; await img.decode();
+export default async function gateway(gl) {
+  const mask = texture(gl, await image('1-wires.webp'));
   const { verts, paths } = ribbons(), jobs = createJobs(paths), data = new Float32Array(MAX * 4);
-  let prog, vao, mask, u;
-  function setup() {
-    prog = gl.createProgram();
-    for (const [type, src] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(prog, s); }
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) || 'wires: the shader did not link');
-    u = Object.fromEntries(['uRes', 'uOrigin', 'uScale', 'uLight', 'uCount', 'uVents', 'uAlpha', 'uFade'].map((n) => [n, gl.getUniformLocation(prog, n)]));
-    vao = gl.createVertexArray(); gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
-    const at = gl.getAttribLocation(prog, 'aAt'), path = gl.getAttribLocation(prog, 'aPath');
-    gl.enableVertexAttribArray(at); gl.vertexAttribPointer(at, 4, gl.FLOAT, false, 20, 0);
-    gl.enableVertexAttribArray(path); gl.vertexAttribPointer(path, 1, gl.FLOAT, false, 20, 16);
-    mask = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, mask);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
-  }
-  setup();
+  const prog = program(gl, VS, FS), buf = buffer(gl, prog, [['aAt', 4], ['aPath', 1]], { data: verts });
+  let now = { lights: [], vents: 0 };
   for (let i = 0; i < 90; i++) jobs.step(1 / 30);          // already at work when the picture forms
   return {
-    setup,
-    draw(view, dt, alpha) {
-      const { lights, vents } = jobs.step(dt);
-      lights.forEach((l, i) => data.set(l, i * 4));
-      gl.useProgram(prog); gl.bindVertexArray(vao); gl.bindTexture(gl.TEXTURE_2D, mask);
-      gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      gl.uniform2f(u.uRes, view.width, view.height); gl.uniform2f(u.uOrigin, view.x, view.y); gl.uniform1f(u.uScale, view.scale);
-      gl.uniform2f(u.uFade, view.fadeRight ? 1 : 0, view.fadeBottom ? 1 : 0);
-      gl.uniform4fv(u.uLight, data); gl.uniform1i(u.uCount, lights.length);
-      gl.uniform1f(u.uVents, vents); gl.uniform1f(u.uAlpha, alpha);
-      gl.drawArrays(gl.TRIANGLES, 0, verts.length / 5);
-      gl.disable(gl.BLEND);
+    step(dt) { now = jobs.step(dt); },
+    poke() { jobs.send(6); },
+    status() { const { running, waiting } = jobs.count(); return `Simulated jobs: ${running} running, ${waiting} waiting. Click to send more`; },
+    light() {
+      now.lights.forEach((l, i) => data.set(l, i * 4));
+      const u = prog.use(); bind(gl, u, { uMask: mask });
+      gl.uniform4fv(u.uLight, data); gl.uniform1i(u.uCount, now.lights.length); gl.uniform1f(u.uVents, now.vents);
+      gl.bindVertexArray(buf.vao); gl.drawArrays(gl.TRIANGLES, 0, verts.length / 5);
     },
   };
 }
