@@ -5,10 +5,12 @@
 // shapes first and detail last. This shader runs the same mixture over
 // finished pictures: x = sqrt(1 - s²) · picture + s · noise, with the
 // picture also softened as s grows. Scroll sets s. One triangle, one
-// draw call, and nothing is drawn while nothing changes.
+// draw call, and nothing is drawn while nothing changes, except over a
+// picture with a live layer (the light on the gateway's cables).
 //
 //   const stage = createNoise(canvas, urls, faces)
 //   stage.set(i, s)      picture i at noise level s (0 clean, 1 pure noise)
+//   stage.layer(i, make)  something moving over picture i: make(gl) -> { setup, draw(view, dt, alpha) }
 //   stage.ready(i)       true once picture i can be shown
 // ============================================================
 
@@ -55,6 +57,7 @@ void main() {
   vec2 uv = (px - vec2(ox, (area.y - size.y) * (side > 0.0 ? 0.0 : 0.35))) / size;   // ultrawide crops more: keep the head
 
   float s = clamp(uS, 0.0, 1.0);
+  bool clean = s < 0.0005;                                  // no noise to work out
   float lod = 7.0 * pow(s, 0.75);
   vec3 pic = textureLod(uPic, uv, lod).rgb;
   if (lod > 0.5) {                        // hide the mip grid: four more taps, one texel out
@@ -67,6 +70,7 @@ void main() {
   if (side > 0.0) pic = mix(pic, night, smoothstep(0.87, 1.0, uv.x));
   if (uBand < 0.999) pic = mix(pic, night, smoothstep(0.88, 1.0, px.y / area.y));
 
+  if (clean) { o = vec4(pic, 1.0); return; }
   vec2 a = gauss(cell, 1.0), b = gauss(cell, 2.0);
   vec3 n = vec3(a.x) * 0.82 + vec3(a.y, b.x, b.y) * 0.34;      // mostly luminance, a little colour
   float mean = 0.17;                                           // pure noise is dark enough to read over
@@ -84,7 +88,7 @@ export function createNoise(canvas, urls, faces) {      // faces: [x in the pict
     if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
     return sh;
   };
-  let u, tex, prog;
+  let u, tex, prog, vao;
   const pics = urls.map(() => ({ img: null, tex: null }));
 
   function setup() {
@@ -92,13 +96,13 @@ export function createNoise(canvas, urls, faces) {      // faces: [x in the pict
     gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
     gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
     gl.linkProgram(prog); gl.useProgram(prog);
-    gl.bindVertexArray(gl.createVertexArray());
+    vao = gl.createVertexArray(); gl.bindVertexArray(vao);
     u = Object.fromEntries(['Res', 'PicRes', 'Focus', 'Anchor', 'Band', 'Whole', 'S', 'Px', 'Seed']
       .map((n) => [n, gl.getUniformLocation(prog, `u${n}`)]));
     tex = gl.createTexture();                                  // stands in until a picture has loaded
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([11, 17, 24, 255]));
-    pics.forEach((p) => { p.tex = null; if (p.img) upload(p); });
+    pics.forEach((p) => { p.tex = null; if (p.img) upload(p); p.layer?.setup(); });
   }
   function upload(p) {
     p.tex = gl.createTexture();
@@ -112,8 +116,9 @@ export function createNoise(canvas, urls, faces) {      // faces: [x in the pict
 
   const now = { i: 0, s: 1 };
   let dead = false;
-  function draw() {
+  function draw(dt = 0) {
     if (dead) return;
+    gl.useProgram(prog); gl.bindVertexArray(vao);
     const p = pics[now.i];
     const has = !!(p && p.tex);
     gl.viewport(0, 0, canvas.width, canvas.height);
@@ -129,7 +134,27 @@ export function createNoise(canvas, urls, faces) {      // faces: [x in the pict
     gl.uniform1f(u.Px, Math.max(1, Math.round((canvas.width / canvas.clientWidth) * 1.5)));
     gl.uniform1f(u.Seed, now.i + 1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (has && p.layer && now.s < 0.95) {                  // the same framing as the shader's, for a whole picture
+      const W = canvas.width, H = canvas.height, side = Math.max(0, W - 2 * H) / 2, w = W - 2 * side;
+      const scale = (H * (narrow ? 0.54 : 1)) / p.img.naturalHeight, size = p.img.naturalWidth * scale;
+      const x = side + Math.max((narrow ? 0.5 : faces[now.i][1]) * w - (narrow ? faces[now.i][2] ?? faces[now.i][0] : faces[now.i][0]) * size, w - size);
+      p.layer.draw({ width: W, height: H, x, y: 0, scale, fadeRight: side > 0, fadeBottom: narrow }, dt, (1 - now.s) ** 2);
+      run();
+    }
   }
+
+  // a live layer keeps drawing, at most 60 times a second, while its picture is on screen
+  let raf = 0, last = 0, onScreen = true;
+  function run() {
+    if (raf || !onScreen) return;
+    raf = requestAnimationFrame(function tick(t) {
+      raf = 0;
+      if (t - last < 12) { run(); return; }
+      const dt = Math.min(0.05, (t - last) / 1000);
+      last = t; draw(dt);
+    });
+  }
+  new IntersectionObserver((es) => { onScreen = es[es.length - 1].isIntersecting; if (onScreen) draw(); }).observe(canvas);
 
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -167,6 +192,7 @@ export function createNoise(canvas, urls, faces) {      // faces: [x in the pict
   if ('ResizeObserver' in window) new ResizeObserver(resize).observe(canvas);
   return {
     load,
+    async layer(i, make) { pics[i].layer = await make(gl); if (now.i === i) draw(); },
     ready: (i) => !!(pics[i] && pics[i].tex),
     set(i, s) {
       if (i === now.i && Math.abs(s - now.s) < 0.0005) return;

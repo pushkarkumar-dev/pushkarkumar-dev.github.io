@@ -209,6 +209,8 @@ if (noise) {
     fade(0, 2200, stage.turn);
   });
   window.addEventListener('load', () => { for (let i = 1; i < PICTURES.length; i++) noise.load(i); });
+  // the gateway picture is live: jobs run through its cables
+  noise.load(1).then(async () => noise.layer(1, (await import('./wires.js')).createWires)).catch((err) => console.warn('wires unavailable:', err.message));
 } else {
   show(0, 0);
   root.classList.add('is-open');
