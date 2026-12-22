@@ -23,6 +23,7 @@ uniform vec2 uPicRes;   // picture, pixels
 uniform float uFocus;   // the picture's x where the face is
 uniform float uAnchor;  // where across the screen the face goes
 uniform float uBand;    // how much of the canvas height the picture covers, from the top
+uniform float uWhole;   // 1: fit the height, so nothing is cut off the bottom of a wide window
 uniform float uS;       // noise level
 uniform float uPx;      // device pixels per noise grain
 uniform float uSeed;
@@ -47,7 +48,8 @@ void main() {
   vec2 cell = floor(px / uPx);                              // from the real screen position: never negative
   px.x -= side;
   vec2 area = vec2(uRes.x - 2.0 * side, uRes.y * uBand);
-  float k = max(area.x / uPicRes.x, area.y / uPicRes.y);
+  float k = area.y / uPicRes.y;
+  if (uWhole < 0.5) k = max(k, area.x / uPicRes.x);
   vec2 size = uPicRes * k;
   float ox = max(uAnchor * area.x - uFocus * size.x, area.x - size.x);   // may leave a gap on the left
   vec2 uv = (px - vec2(ox, (area.y - size.y) * (side > 0.0 ? 0.0 : 0.35))) / size;   // ultrawide crops more: keep the head
@@ -61,9 +63,9 @@ void main() {
         + textureLod(uPic, uv + vec2(e.x, -e.y), lod).rgb + textureLod(uPic, uv + vec2(-e.x, e.y), lod).rgb);
   }
   vec3 night = vec3(0.043, 0.067, 0.094);
-  pic = mix(night, pic, ox > 0.0 || side > 0.0 ? smoothstep(0.0, 0.16, uv.x) : 1.0);   // the gap, and the edge beside it, fade to night
+  pic = mix(night, pic, ox > 0.0 || side > 0.0 ? smoothstep(0.0, uWhole > 0.5 ? 0.3 : 0.16, uv.x) : 1.0);   // the gap, and the edge beside it, fade to night
   if (side > 0.0) pic = mix(pic, night, smoothstep(0.87, 1.0, uv.x));
-  if (uBand < 0.999) pic = mix(pic, night, smoothstep(0.62, 1.0, px.y / area.y));
+  if (uBand < 0.999) pic = mix(pic, night, smoothstep(0.88, 1.0, px.y / area.y));
 
   vec2 a = gauss(cell, 1.0), b = gauss(cell, 2.0);
   vec3 n = vec3(a.x) * 0.82 + vec3(a.y, b.x, b.y) * 0.34;      // mostly luminance, a little colour
@@ -91,7 +93,7 @@ export function createNoise(canvas, urls, faces) {      // faces: [x in the pict
     gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
     gl.linkProgram(prog); gl.useProgram(prog);
     gl.bindVertexArray(gl.createVertexArray());
-    u = Object.fromEntries(['Res', 'PicRes', 'Focus', 'Anchor', 'Band', 'S', 'Px', 'Seed']
+    u = Object.fromEntries(['Res', 'PicRes', 'Focus', 'Anchor', 'Band', 'Whole', 'S', 'Px', 'Seed']
       .map((n) => [n, gl.getUniformLocation(prog, `u${n}`)]));
     tex = gl.createTexture();                                  // stands in until a picture has loaded
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -121,7 +123,8 @@ export function createNoise(canvas, urls, faces) {      // faces: [x in the pict
     gl.uniform2f(u.PicRes, has ? p.img.naturalWidth : 16, has ? p.img.naturalHeight : 9);
     gl.uniform1f(u.Focus, narrow ? faces[now.i][2] ?? faces[now.i][0] : faces[now.i][0]);
     gl.uniform1f(u.Anchor, narrow ? 0.5 : faces[now.i][1]);
-    gl.uniform1f(u.Band, narrow ? 0.62 : 1);
+    gl.uniform1f(u.Band, narrow ? 0.54 : 1);
+    gl.uniform1f(u.Whole, now.i > 0 ? 1 : 0);   // the portrait may be cropped; the systems may not
     gl.uniform1f(u.S, has ? now.s : 1);
     gl.uniform1f(u.Px, Math.max(1, Math.round((canvas.width / canvas.clientWidth) * 1.5)));
     gl.uniform1f(u.Seed, now.i + 1);

@@ -142,6 +142,7 @@ function showStill(i) {
   next.src = PICTURES[i];
   next.style.setProperty('--face', `${(FACES[i][2] ?? FACES[i][0]) * 100}%`);
   next.style.setProperty('--shift', `${(FACES[i][1] - FACES[i][0]) * 100}%`);
+  next.classList.toggle('is-whole', i > 0);
   next.hidden = false;
   next.classList.add('is-on');
   stills.front.classList.remove('is-on');

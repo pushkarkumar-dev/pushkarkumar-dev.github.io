@@ -201,6 +201,12 @@ a:hover { text-decoration-thickness: 2px; }
   opacity: 0; transition: opacity .5s ease;
 }
 .stage-still.is-on { opacity: 1; }
+@media screen and (min-width: 900px) {         /* every picture but the portrait shows its full height, as in noise.js */
+  .stage-still.is-whole {
+    left: auto; right: var(--side); width: auto; max-width: none; aspect-ratio: 3 / 2; transform: none;
+    -webkit-mask-image: linear-gradient(90deg, transparent, #000 30%); mask-image: linear-gradient(90deg, transparent, #000 30%);
+  }
+}
 
 /* quiets the side the copy sits on; the pictures are already dark there */
 .stage-scrim {
@@ -329,7 +335,7 @@ h1 {
 #answer:focus { outline: none; }
 
 @media screen and (max-width: 899.98px) {
-  .stage-scrim { background: linear-gradient(180deg, rgba(11, 17, 24, .55) 0%, rgba(11, 17, 24, 0) 16%, rgba(11, 17, 24, 0) 34%, rgba(11, 17, 24, .86) 58%); }
+  .stage-scrim { background: linear-gradient(180deg, rgba(11, 17, 24, .55) 0%, rgba(11, 17, 24, 0) 16%, rgba(11, 17, 24, 0) 47%, rgba(11, 17, 24, .86) 58%); }
   .js .stage { bottom: auto; height: 72svh; }
   /* under the picture: the topics in one row that slides, the copy, then the question box */
   .js .steps { grid-template: auto auto auto / minmax(0, 1fr); padding: 39svh var(--gutter) 28px; row-gap: 16px; align-content: start; }
@@ -347,7 +353,7 @@ h1 {
   .topics button { min-height: 44px; }
   .is-reading .step { visibility: visible; }
   .is-reading .step.is-live { visibility: hidden; }
-  .stage-still { height: 62%; transform: none; object-position: var(--face, 50%) 35%; -webkit-mask-image: linear-gradient(#000 62%, transparent); mask-image: linear-gradient(#000 62%, transparent); }
+  .stage-still { height: 54%; transform: none; object-position: var(--face, 50%) 35%; -webkit-mask-image: linear-gradient(#000 88%, transparent); mask-image: linear-gradient(#000 88%, transparent); }
   .meter { display: none; }
 }
 @media (max-width: 520px) {
@@ -363,6 +369,7 @@ h1 {
 @media screen and (min-aspect-ratio: 2/1) and (min-width: 2000px) {
   :root { --wrap: 1280px; }
   .stage-still { object-position: 50% 0; -webkit-mask-image: linear-gradient(90deg, transparent, #000 16%, #000 87%, transparent); mask-image: linear-gradient(90deg, transparent, #000 16%, #000 87%, transparent); }
+  .stage-still.is-whole { -webkit-mask-image: linear-gradient(90deg, transparent, #000 30%, #000 87%, transparent); mask-image: linear-gradient(90deg, transparent, #000 30%, #000 87%, transparent); }
 }
 @media screen and (min-aspect-ratio: 2/1) and (min-width: 3000px) and (min-height: 1150px) {
   html { font-size: 125%; }
