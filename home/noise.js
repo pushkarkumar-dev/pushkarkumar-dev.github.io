@@ -70,7 +70,7 @@ void main() {
   if (uWhole < 0.5) k = max(k, area.x / uPicRes.x);
   vec2 size = uPicRes * k;
   float ox = max(uAnchor * area.x - uFocus * size.x, area.x - size.x);   // may leave a gap on the left
-  vec2 uv = (px - vec2(ox, (area.y - size.y) * (side > 0.0 ? 0.0 : 0.35))) / size;   // ultrawide crops more: keep the head
+  vec2 uv = (px - vec2(ox, (area.y - size.y) * (side > 0.0 ? 0.0 : 0.1))) / size;   // ultrawide crops more: keep the head
 
   vec2 edge = smoothstep(vec2(0.0), vec2(0.05), uv) * smoothstep(vec2(0.0), vec2(0.05), 1.0 - uv), at = uv;
   if (uLive > 0.0) for (int i = 0; i < 3; i++) uv = at + uTurn.xy * edge * (texture(uDepth, uv).r - uTurn.z);
