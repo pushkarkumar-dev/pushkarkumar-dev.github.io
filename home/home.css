@@ -685,8 +685,7 @@ h1 {
 footer { background: var(--night); color: var(--on-night-2); padding: 36px 0 44px; font-size: 0.9375rem; }
 footer a { color: var(--on-night); }
 footer :focus-visible { outline-color: var(--signal); }
-.colophon { max-width: 46em; color: var(--on-night); }
-.footer-inner { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-top: 20px; padding-top: 20px; border-top: 1px solid rgba(125, 137, 148, .4); }
+.footer-inner { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
 .footer-inner a { display: inline-block; padding: 11px 0; margin: -11px 0; }   /* a 44px target, same layout */
 
 /* ============================================================
