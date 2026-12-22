@@ -727,7 +727,6 @@ footer :focus-visible { outline-color: var(--signal); }
   .timeline li { padding: 0.5pt 0 !important; }
   .step--case.step--case .prose { font-size: 8.5pt; line-height: 1.27; }
   .step--case, .paper-case { margin-top: 2.5pt !important; }
-  #case-inventory .metrics { display: none; }    /* its one number is in the paragraph */
   .paper-case .metrics { gap: 0 9pt; }
   .timeline li:last-child .prose { font-size: 8.2pt; }
   .paper-case .stack { display: none; }          /* the tools are listed once, at the end */
