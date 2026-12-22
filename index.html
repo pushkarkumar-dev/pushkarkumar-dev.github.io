@@ -53,7 +53,6 @@
         <a href="#ai">AI</a>
         <a href="#lab">Lab</a>
         <a href="#work">Work</a>
-        <a href="#match">Job match</a>
         <a href="#teaching">Teaching</a>
         <a href="blog.html">Writing</a>
         <div class="nav-dropdown" id="learnDropdown">
@@ -213,7 +212,7 @@
           <div class="wrap">
             <div class="dock-in">
               <form class="ask" id="ask">
-                <div class="ask-top"><label for="askInput">Ask about my work</label> <a href="#match">Hiring? Check a job description</a></div>
+                <label for="askInput">Ask about my work</label>
                 <div class="ask-row">
                   <input id="askInput" name="q" type="text" maxlength="160" autocomplete="off" enterkeyhint="go" placeholder="Have you run models in production?" />
                   <button type="submit">Ask</button>
@@ -495,40 +494,6 @@
           </article>
         </div>
         </div>
-      </div>
-    </section>
-
-    <!-- ============================================================
-         JOB MATCH: the visitor's text against the sentences of this page, on their own GPU.
-         home/match.js is the interface, home/ask/match.js reads. Needs JavaScript.
-    ============================================================ -->
-    <section class="section" id="match">
-      <div class="wrap">
-        <h2 class="section-title">Hiring? Check a job description</h2>
-        <p class="prose match-intro">Paste a job post. A small AI model in your browser reads it line by line, marks what this page backs up, and shows the sentence that does. Where the page says nothing, it tells you.</p>
-        <form class="match" hidden>
-          <div class="match-paper">
-            <label class="match-label" for="jobText">Job description</label>
-            <div class="match-sheet" data-lenis-prevent>
-              <textarea id="jobText" maxlength="12000" spellcheck="false" placeholder="Paste the whole post here. The parts about benefits and the company are skipped."></textarea>
-              <div class="match-doc"></div>
-            </div>
-          </div>
-          <div class="match-side">
-            <div class="match-card"></div>
-            <div class="match-start">
-              <button type="submit" class="btn btn--main">Check it</button>
-              <button type="button" class="btn" id="matchExample">Try an example</button>
-            </div>
-            <p class="match-sum" role="status"></p>
-            <div class="match-tools" hidden>
-              <button type="button" class="btn" id="matchCopy">Copy as text</button>
-              <button type="button" class="btn" id="matchAgain">Check another</button>
-            </div>
-            <p class="match-note"></p>
-          </div>
-          <svg class="match-wire" aria-hidden="true"><path d="" /></svg>
-        </form>
       </div>
     </section>
 

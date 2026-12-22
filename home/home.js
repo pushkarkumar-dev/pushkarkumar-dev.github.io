@@ -448,7 +448,6 @@ function near(el, load) {
 }
 near(lab, () => import('./lab.js').then((m) => { m.initRace($('#race')); return m.initGateway($('#sim')); }));
 near($('#work'), () => import('./systems.js').then((m) => { systems = m.initSystems($('.paper-cases')); showCase($('.paper-case.is-on')); }));
-near($('#match'), () => import('./match.js').then((m) => m.initMatch($('#match'), { follow, gpu: gpuHere })));
 near($('#teaching'), () => import('./fit.js').then((m) => m.initFit($('#fit'))));
 
 // ============================================================
