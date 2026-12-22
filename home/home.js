@@ -77,7 +77,7 @@ const PICTURES = stepEls.map((el) => `home/media/me/${el.dataset.step}.webp`);
 // Where the face is across each picture, and where it goes across a wide screen, clear of the copy.
 // A third number is the x to centre on a phone, where the face alone would crop out the subject.
 // Measured with a face detector: measure again when a picture changes.
-const FACES = [[0.500, 0.73], [0.526, 0.70], [0.615, 0.71], [0.641, 0.71], [0.712, 0.86, 0.63], [0.482, 0.71]];
+const FACES = [[0.728, 0.74], [0.713, 0.72, 0.75], [0.815, 0.815, 0.74], [0.634, 0.68, 0.7], [0.618, 0.68, 0.72], [0.73, 0.73]];
 
 const HOLD = { hero: [0, 0.55], case: [0.3, 0.7] };       // fractions of the step's height
 const kindOf = (el) => (el.classList.contains('step--hero') ? 'hero' : 'case');
@@ -208,7 +208,6 @@ const flag = (el) => {
 
 function targetY(target, id) {
   if (id === '#top') return 0;
-  if (id === '#work') return scrollYForStep($('#case-logistics'));   // the top of #work is mid-noise
   if (target.classList.contains('step')) return scrollYForStep(target);
   return Math.max(0, target.getBoundingClientRect().top + window.scrollY - (nav.offsetHeight + 16));
 }
@@ -312,7 +311,7 @@ if (!reduced && 'IntersectionObserver' in window) {
       $$('.metrics dd', entry.target).forEach(countUp);
     }
   }, { threshold: 0.35 });
-  $$('.panel').forEach((p) => seen.observe(p));
+  $$('.panel, .paper-case').forEach((p) => seen.observe(p));
 }
 
 // ============================================================

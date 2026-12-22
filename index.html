@@ -6,13 +6,13 @@
   <meta name="theme-color" content="#0B1118" />
   <meta name="color-scheme" content="light" />
 
-  <title>Pushkar Kumar, software engineer</title>
-  <meta name="description" content="Senior software engineer at ByteDance (TikTok Shop logistics), previously eight years at Amazon on fraud detection, inventory allocation and delivery-delay detection. Runs his own AI stack at home and teaches system design on YouTube." />
+  <title>Pushkar Kumar, AI infrastructure engineer</title>
+  <meta name="description" content="Pushkar Kumar builds AI infrastructure: GPU fleets, model serving and agents. Founder of AI Infra Academy, with ten years of distributed systems at Amazon and ByteDance." />
 
   <!-- Open Graph -->
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="Pushkar Kumar, software engineer" />
-  <meta property="og:description" content="Backend systems at ByteDance and Amazon, and an AI lab at home that made every picture on this page." />
+  <meta property="og:title" content="Pushkar Kumar, AI infrastructure engineer" />
+  <meta property="og:description" content="GPU fleets, model serving and agents. Founder of AI Infra Academy." />
   <meta property="og:url" content="https://pushkarkumar-dev.github.io/" />
   <meta property="og:image" content="https://pushkarkumar-dev.github.io/home/media/me/card.jpg" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -40,7 +40,7 @@
 </head>
 <body>
 
-  <a class="skip" href="#work">Skip to work</a>
+  <a class="skip" href="#lab">Skip to the AI lab</a>
 
   <!-- ============================================================
        NAV
@@ -50,10 +50,11 @@
       <a href="#top" class="brand">Pushkar Kumar</a>
       <button class="nav-toggle" id="navToggle" aria-controls="navLinks" aria-expanded="false">Menu</button>
       <nav class="nav-links" id="navLinks" aria-label="Primary">
-        <a href="#work">Work</a>
+        <a href="#ai">AI</a>
         <a href="#lab">Lab</a>
-        <a href="#teaching">Teaching</a>
+        <a href="#work">Work</a>
         <a href="#experience">Experience</a>
+        <a href="#teaching">Teaching</a>
         <a href="blog.html">Writing</a>
         <div class="nav-dropdown" id="learnDropdown">
           <button class="nav-dropdown__trigger" aria-haspopup="true" aria-expanded="false">
@@ -75,7 +76,7 @@
   <main id="top">
 
     <!-- ============================================================
-         THE STAGE: hero, work and the lab
+         THE STAGE: hero, AI work, the academy and production scale
          One picture at a time on a sticky canvas. home/noise.js forms it out of
          noise; home/home.js turns scroll into which picture and how much noise.
          data-step on each .step is its picture's number (home/media/me).
@@ -94,169 +95,107 @@
           <div class="wrap">
             <h1><span>Pushkar</span> <span>Kumar</span></h1>
             <p class="lede">
-              I build the backend systems that move packages and money: TikTok Shop logistics at ByteDance now, and eight years at Amazon before that.
+              I build AI infrastructure: GPU fleets, model serving, and the agents that run on them.
             </p>
             <p class="lede">
-              At home I run my own AI stack on three GPUs. <span class="screen-only">It made every picture of me on this page, starting from noise. Scroll and watch it work.</span>
+              I'm the founder of <a href="https://www.aiinfraacademy.com" target="_blank" rel="noopener">AI Infra Academy</a>, with ten years of distributed systems at Amazon and ByteDance behind me.
             </p>
             <details class="made">
-                    <summary>How this picture was made</summary>
-                    <p>Qwen-Image 2.1 made the scene (seed 622734811), then a second pass put my face in it from one reference picture (seed 1101). From the prompt: “One large soft warm key light from the left models his face, a thin cool blue rim light traces his hair and shoulder. The entire left half of the frame is empty dark ink-blue space.”</p>
-                  </details>
+              <summary>Why the noise?</summary>
+              <p>A diffusion model makes a picture by removing noise step by step. This page replays that as you scroll, in a small shader I run in your browser. The pictures were made with GPT Image 2 from one reference photo of me.</p>
+            </details>
             <ul class="print-contact">
               <li>pushkarkumar1005@gmail.com</li>
               <li>linkedin.com/in/pushkar1005</li>
               <li>github.com/pushkarkumar-dev</li>
-              <li>youtube.com/@PushkarKumar</li>
+              <li>aiinfraacademy.com</li>
               <li>Seattle</li>
             </ul>
           </div>
         </header>
 
-        <div class="work" id="work">
-          <div class="work-head"><h2 class="work-title">Work</h2></div>
-
-          <article class="step step--case case" id="case-logistics" data-step="1" tabindex="0" aria-labelledby="case-logistics-title">
-            <div class="case-pin">
-              <div class="wrap">
-                <div class="panel">
-                  <div class="case-meta">
-                    <strong>ByteDance</strong>
-                    <span class="case-years">2024 to now</span>
-                    <span class="case-team">TikTok Shop</span>
-                    <span class="case-role">Senior software engineer</span>
-                  </div>
-                  <h3 id="case-logistics-title">Logistics integration platform for TikTok Shop</h3>
-                  <p class="prose">
-                    I lead a team of 7 engineers building the logistics integrations behind TikTok Shop's US shipping: labels, cancellations, rates, real-time tracking and customer returns. I designed a generic integration interface that cut carrier onboarding from weeks to days, and built the allocation engine that picks the carrier for every return.
-                  </p>
+        <article class="step step--case case" id="ai" data-step="1" tabindex="0" aria-labelledby="ai-title">
+          <div class="case-pin">
+            <div class="wrap">
+              <div class="panel">
+                  <div class="case-meta"><strong>GPU infrastructure</strong> <span class="case-team">My own fleet</span></div>
+                  <h3 id="ai-title">One gateway in front of every GPU</h3>
+                  <p class="prose">I built the scheduler that runs my GPUs. It sends each job to the card that will finish it soonest, reuses models that are already loaded, retries and fails over, and offers every workflow to coding agents as a tool over MCP.</p>
                   <dl class="metrics">
-                    <div><dt>carrier integrations in 12 months</dt><dd>2 → 15+</dd></div>
-                    <div><dt>real-time tracking coverage</dt><dd>20% → 99%</dd></div>
-                    <div><dt>proof-of-delivery coverage</dt><dd>30% → 97%</dd></div>
-                    <div><dt>return shipping cost</dt><dd>−14%</dd></div>
+                    <div><dt>workflows agents can call</dt><dd>100+</dd></div>
+                    <div><dt>RTX 5090s behind it</dt><dd>3</dd></div>
                   </dl>
-                  <p class="stack">Go, Java, microservices, REST APIs.</p>
-                  <details class="made">
-                    <summary>How this picture was made</summary>
-                    <p>Qwen-Image 2.1 made the scene (seed 505630213), then a second pass put my face in it from one reference picture (seed 1103). From the prompt: “More than fifteen long steel conveyor belts sweep in from every direction and all converge on the single point where he stands.”</p>
-                  </details>
-                </div>
+                  <p class="stack">Python, MCP, ComfyUI, SQLite, Next.js. <a href="#lab">See how it fits together</a></p>
               </div>
             </div>
-          </article>
+          </div>
+        </article>
 
-          <article class="step step--case case" id="case-fraud" data-step="2" tabindex="0" aria-labelledby="case-fraud-title">
-            <div class="case-pin">
-              <div class="wrap">
-                <div class="panel">
-                  <div class="case-meta">
-                    <strong>Amazon</strong>
-                    <span class="case-years">2022 to 2024</span>
-                    <span class="case-team">Business Payments</span>
-                    <span class="case-role">SDE II</span>
-                  </div>
-                  <h3 id="case-fraud-title">Real-time fraud detection for Amazon Business Payments</h3>
-                  <p class="prose">
-                    I led a team of 4 engineers building a real-time fraud detection system from scratch. I owned the architecture, database schema and third-party integrations, and worked with research scientists to run their ML models for live inference. It shipped to production and now safeguards Amazon Business against millions in fraud each month.
-                  </p>
+        <article class="step step--case case" id="serving" data-step="2" tabindex="0" aria-labelledby="serving-title">
+          <div class="case-pin">
+            <div class="wrap">
+              <div class="panel">
+                  <div class="case-meta"><strong>Model serving</strong> <span class="case-team">Measured, not assumed</span></div>
+                  <h3 id="serving-title">A 176B model on one small box</h3>
+                  <p class="prose">I run Qwen3.8-Flash-Next on a single DGX Spark with vLLM, building on the open Blazux recipe, and use it as a private coding agent. I benchmarked it against llama.cpp: long prompts are read about five times faster, so the first token of a 32k prompt takes about 11 seconds instead of 60. Smaller models run on three GPUs behind <a href="https://github.com/pushkarkumar-dev/PushkarLLMServer" target="_blank" rel="noopener">a load balancer I wrote</a>.</p>
+                  <dl class="metrics">
+                    <div><dt>tokens per second</dt><dd>51</dd></div>
+                    <div><dt>tokens of context</dt><dd>262k</dd></div>
+                    <div><dt>faster prompt reading than llama.cpp</dt><dd>5×</dd></div>
+                  </dl>
+                  <p class="stack">vLLM, NVFP4, Docker. <a href="https://github.com/pushkarkumar-dev/qwen3.8-flash-spark-opencode" target="_blank" rel="noopener">Setup, benchmark and raw results</a></p>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <article class="step step--case case" id="agents" data-step="3" tabindex="0" aria-labelledby="agents-title">
+          <div class="case-pin">
+            <div class="wrap">
+              <div class="panel">
+                  <div class="case-meta"><strong>Agents</strong> <span class="case-team">Tools, voice and checks</span></div>
+                  <h3 id="agents-title">Agents that run on models I host</h3>
+                  <p class="prose"><a href="https://github.com/pushkarkumar-dev/local-ai-launcher" target="_blank" rel="noopener">local-ai-launcher</a> starts Claude Code and Codex on self-hosted models. My <a href="https://github.com/pushkarkumar-dev/voice-agent" target="_blank" rel="noopener">voice agent</a> goes from speech to model to speech with no cloud API. The agents that use my GPUs can also check their own output with a vision model before I see it.</p>
+                  <p class="stack">MCP servers, agent skills, speech-to-text, text-to-speech.</p>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <article class="step step--case case" id="academy" data-step="4" tabindex="0" aria-labelledby="academy-title">
+          <div class="case-pin">
+            <div class="wrap">
+              <div class="panel">
+                  <div class="case-meta"><strong>Founder</strong> <span class="case-team">AI Infra Academy</span></div>
+                  <h3 id="academy-title">I teach engineers to build AI systems</h3>
+                  <p class="prose">I founded AI Infra Academy to turn model tests, benchmarks and working code into lessons: Claude Code and MCP, retrieval, and fine-tuning. The written lessons are free, and I mentor engineers one-on-one.</p>
+                  <dl class="metrics">
+                    <div><dt>free lessons</dt><dd>23</dd></div>
+                    <div><dt>learning paths</dt><dd>3</dd></div>
+                  </dl>
+                  <p class="stack"><a href="https://www.aiinfraacademy.com" target="_blank" rel="noopener">Visit aiinfraacademy.com</a></p>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <article class="step step--case case" id="scale" data-step="5" tabindex="0" aria-labelledby="scale-title">
+          <div class="case-pin">
+            <div class="wrap">
+              <div class="panel">
+                  <div class="case-meta"><strong>Production</strong> <span class="case-team">Amazon and ByteDance</span></div>
+                  <h3 id="scale-title">Ten years of production systems at scale</h3>
+                  <p class="prose">Before the GPUs, I designed and led backend systems at Amazon and ByteDance, including live ML inference for fraud detection. I bring the same habits to AI: clear interfaces, measured trade-offs and a plan for failure.</p>
                   <dl class="metrics">
                     <div><dt>fraud exposure protected in 2022</dt><dd>$600M+</dd></div>
-                    <div><dt>infrastructure cost saved</dt><dd>$500K+</dd></div>
-                    <div><dt>engineers led</dt><dd>4</dd></div>
-                  </dl>
-                  <p class="stack">Java, TypeScript, DynamoDB, SageMaker, Lambda, ECS, SNS and SQS, MemoryDB.</p>
-                  <details class="made">
-                    <summary>How this picture was made</summary>
-                    <p>Qwen-Image 2.1 made the scene (seed 1399437600), then a second pass put my face in it from one reference picture (seed 1109). From the prompt: “Hundreds of blank white paper receipts hang frozen in mid-air like a stopped snowstorm. He has just picked one single sheet out of the storm.”</p>
-                  </details>
-                </div>
-              </div>
-            </div>
-          </article>
-
-          <article class="step step--case case" id="case-inventory" data-step="3" tabindex="0" aria-labelledby="case-inventory-title">
-            <div class="case-pin">
-              <div class="wrap">
-                <div class="panel">
-                  <div class="case-meta">
-                    <strong>Amazon</strong>
-                    <span class="case-years">2020 to 2022</span>
-                    <span class="case-team">Supply Chain Optimization Technologies</span>
-                    <span class="case-role">SDE</span>
-                  </div>
-                  <h3 id="case-inventory-title">Global inventory allocation for Amazon's supply chain</h3>
-                  <p class="prose">
-                    When international shipments reach a port, this system decides how the inventory fans out to the fulfillment centers downstream. I designed and built it to be highly available at Amazon's scale. The work spanned 5 partner teams, and I shaped their architectures so the whole pipeline could scale end to end.
-                  </p>
-                  <dl class="metrics">
-                    <div><dt>partner teams aligned</dt><dd>5</dd></div>
-                  </dl>
-                  <p class="stack">Java, AWS Step Functions, DynamoDB, EC2, S3, SQS and SNS.</p>
-                  <details class="made">
-                    <summary>How this picture was made</summary>
-                    <p>Qwen-Image 2.1 made the scene (seed 633447748), then a second pass put my face in it from one reference picture (seed 1106). From the prompt: “He is a giant compared with the model. With thumb and forefinger he carefully places one tiny shipping container.”</p>
-                  </details>
-                </div>
-              </div>
-            </div>
-          </article>
-
-          <article class="step step--case case" id="case-delay" data-step="4" tabindex="0" aria-labelledby="case-delay-title">
-            <div class="case-pin">
-              <div class="wrap">
-                <div class="panel">
-                  <div class="case-meta">
-                    <strong>Amazon</strong>
-                    <span class="case-years">2016 to 2019</span>
-                    <span class="case-team">Core Transportation</span>
-                    <span class="case-role">SDE, founding engineer</span>
-                  </div>
-                  <h3 id="case-delay-title">Proactive delivery delay detection</h3>
-                  <p class="prose">
-                    If you've ever had a “your package is delayed” email from Amazon, this is the system that noticed. I designed and built it from scratch: a NoSQL schema taking billions of reads and writes a day, and an async framework that turns millions of package signals into delay predictions within minutes. Along the way I moved 26 legacy SQL tables off the critical path. It started as a one-person project and grew into a team of 6.
-                  </p>
-                  <dl class="metrics">
                     <div><dt>reads and writes per day</dt><dd>10⁹+</dd></div>
-                    <div><dt>legacy SQL tables retired</dt><dd>26</dd></div>
-                    <div><dt>engineers on the team</dt><dd>1 → 6</dd></div>
+                    <div><dt>engineers led</dt><dd>7</dd></div>
                   </dl>
-                  <p class="stack">Java, Google Guice, DynamoDB, SQS and SNS, EC2, S3, trie-based caching.</p>
-                  <details class="made">
-                    <summary>How this picture was made</summary>
-                    <p>Qwen-Image 2.1 made the scene (seed 28754892), then a second pass put my face in it from one reference picture (seed 1108). From the prompt: “Hundreds of plain brown cardboard parcels float in mid-air in a perfectly regular three-dimensional grid. Exactly one parcel has slipped out of its place.”</p>
-                  </details>
-                </div>
+                  <p class="stack"><a href="#work">Read the four systems</a></p>
               </div>
             </div>
-          </article>
-        </div>
-
-          <article class="step step--case case case--lab" id="ai" data-step="5" tabindex="0" aria-labelledby="ai-title">
-            <div class="case-pin">
-              <div class="wrap">
-                <div class="panel">
-                  <div class="case-meta">
-                    <strong>Home lab</strong>
-                    <span class="case-team">Every picture above was made here</span>
-                  </div>
-                  <h3 id="ai-title">My own AI stack, from CUDA up to the agents</h3>
-                  <p class="prose">
-                    One gateway, three RTX 5090s and more than 100 image, video, speech and music workflows that coding agents can call. I run the whole stack myself, so I know which AI features hold up in production.
-                  </p>
-                  <dl class="metrics">
-                    <div><dt>workflows behind one gateway</dt><dd>100+</dd></div>
-                    <div><dt>RTX 5090s</dt><dd>3</dd></div>
-                  </dl>
-                  <p class="stack"><a href="#lab">See how it fits together</a></p>
-                  <details class="made">
-                    <summary>How this picture was made</summary>
-                    <p>Qwen-Image 2.1 made the scene (seed 479089271), then a second pass put my face in it from one reference picture (seed 1112). From the prompt: “One hand resting on an open-frame computer rig that holds three large black graphics cards side by side.”</p>
-                  </details>
-                </div>
-              </div>
-            </div>
-          </article>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -270,16 +209,16 @@
         <div class="lab-copy">
           <div class="prose">
             <p>
-              I run three RTX 5090s at home. They host the Qwen models locally, LangChain pipelines, real-time speech-to-text and text-to-speech, and ComfyUI workflows for image and video generation.
+              I run three RTX 5090s and a DGX Spark at home. They serve language models, LangChain pipelines, real-time speech-to-text and text-to-speech, and ComfyUI workflows for image and video generation.
             </p>
             <p>
               Running the whole stack myself, from CUDA up to the agents, teaches me which AI features hold up in production. It also gives me working examples to teach from.
             </p>
           </div>
           <dl class="specs">
-            <dt>GPUs</dt><dd>3× RTX 5090: two desktop, one laptop</dd>
+            <dt>GPUs</dt><dd>3× RTX 5090 (two desktop, one laptop) and a DGX Spark</dd>
             <dt>Models</dt><dd>Qwen series, run locally; OpenAI and Anthropic APIs</dd>
-            <dt>Tools</dt><dd>LangChain, ComfyUI, Stable Diffusion</dd>
+            <dt>Serving</dt><dd>vLLM, LM Studio, ComfyUI</dd>
             <dt>Speech</dt><dd>Real-time speech-to-text and text-to-speech</dd>
           </dl>
         </div>
@@ -288,7 +227,7 @@
         <div class="runs">
           <h3 class="sub-title" id="runsTitle">What runs on it</h3>
           <p class="prose" id="runsNote">
-            The models run behind one gateway that queues jobs across the three GPUs and exposes more than 100 workflows to coding agents over MCP.
+            Generation runs behind one gateway that queues jobs across the three RTX 5090s and exposes more than 100 workflows to coding agents over MCP.
           </p>
 
           <!-- The sentence above as a picture: who calls, what queues, what runs. Every word in it is
@@ -350,7 +289,7 @@
           <ul class="repos">
             <li><a href="https://github.com/pushkarkumar-dev/local-ai-launcher" target="_blank" rel="noopener"><strong>local-ai-launcher</strong><span>Runs Claude Code and Codex on your own models.</span></a></li>
             <li><a href="https://github.com/pushkarkumar-dev/PushkarLLMServer" target="_blank" rel="noopener"><strong>PushkarLLMServer</strong><span>Serves Qwen from three GPUs behind a load balancer, with a live dashboard.</span></a></li>
-            <li><a href="https://github.com/pushkarkumar-dev/voice-agent" target="_blank" rel="noopener"><strong>voice-agent</strong><span>A voice agent in English and Hindi that runs fully on local models.</span></a></li>
+            <li><a href="https://github.com/pushkarkumar-dev/voice-agent" target="_blank" rel="noopener"><strong>voice-agent</strong><span>A voice agent built from scratch on local models. English works end to end; Hindi is in progress.</span></a></li>
             <li><a href="https://github.com/pushkarkumar-dev/llm-scheduler" target="_blank" rel="noopener"><strong>llm-scheduler</strong><span>Runs prompts on a schedule against a self-hosted model.</span></a></li>
             <li><a href="https://github.com/pushkarkumar-dev/qwen3.8-flash-spark-opencode" target="_blank" rel="noopener"><strong>qwen3.8-flash-spark-opencode</strong><span>Runs a 176B Qwen model on a DGX Spark as a coding agent.</span></a></li>
             <li><a href="https://github.com/pushkarkumar-dev/comfyui-free-all-vram" target="_blank" rel="noopener"><strong>comfyui-free-all-vram</strong><span>ComfyUI nodes that free GPU memory between jobs.</span></a></li>
@@ -360,49 +299,94 @@
     </section>
 
     <!-- ============================================================
-         TEACHING
+         PRODUCTION SYSTEMS
     ============================================================ -->
-    <section class="section" id="teaching">
+    <section class="section" id="work">
       <div class="wrap">
-        <h2 class="section-title">Teaching</h2>
-        <p class="muted teach-kicker">For engineers preparing for interviews or a bigger scope.</p>
+        <h2 class="section-title work-title">Production systems</h2>
+        <div class="paper-cases">
+          <article class="case paper-case" id="case-logistics" aria-labelledby="case-logistics-title">
+            <div class="case-meta">
+                    <strong>ByteDance</strong>
+                    <span class="case-years">From 2024</span>
+                    <span class="case-team">TikTok Shop</span>
+                    <span class="case-role">Senior software engineer</span>
+                  </div>
+            <div>
+              <h3 id="case-logistics-title">Logistics integration platform for TikTok Shop</h3>
+                  <p class="prose">
+                    I led a team of 7 engineers building the logistics integrations behind TikTok Shop's US shipping: labels, cancellations, rates, real-time tracking and customer returns. I designed a generic integration interface that cut carrier onboarding from weeks to days, and built the allocation engine that picks the carrier for every return.
+                  </p>
+                  <dl class="metrics">
+                    <div><dt>carrier integrations in 12 months</dt><dd>2 → 15+</dd></div>
+                    <div><dt>real-time tracking coverage</dt><dd>20% → 99%</dd></div>
+                    <div><dt>proof-of-delivery coverage</dt><dd>30% → 97%</dd></div>
+                    <div><dt>return shipping cost</dt><dd>−14%</dd></div>
+                  </dl>
+                  <p class="stack">Go, Java, microservices, REST APIs.</p>
+            </div>
+          </article>
 
-        <!-- two rows of heading and text, YouTube first and larger -->
-        <div class="teach-block teach-row teach-row--lead">
-          <h3><a href="https://www.youtube.com/@PushkarKumar" target="_blank" rel="noopener">YouTube: @PushkarKumar</a></h3>
-          <p class="prose">
-            Tutorials, mock interviews and deep dives on distributed systems, scalable architecture and, more and more, AI infrastructure. Thousands of developers have used the channel to prepare for roles at top tech companies.
-          </p>
-        </div>
+          <article class="case paper-case" id="case-fraud" aria-labelledby="case-fraud-title">
+            <div class="case-meta">
+                    <strong>Amazon</strong>
+                    <span class="case-years">2022 to 2024</span>
+                    <span class="case-team">Business Payments</span>
+                    <span class="case-role">SDE II</span>
+                  </div>
+            <div>
+              <h3 id="case-fraud-title">Real-time fraud detection for Amazon Business Payments</h3>
+                  <p class="prose">
+                    I led a team of 4 engineers building a real-time fraud detection system from scratch. I owned the architecture, database schema and third-party integrations, and worked with research scientists to run their ML models for live inference. It shipped to production and now safeguards Amazon Business against millions in fraud each month.
+                  </p>
+                  <dl class="metrics">
+                    <div><dt>fraud exposure protected in 2022</dt><dd>$600M+</dd></div>
+                    <div><dt>infrastructure cost saved</dt><dd>$500K+</dd></div>
+                    <div><dt>engineers led</dt><dd>4</dd></div>
+                  </dl>
+                  <p class="stack">Java, TypeScript, DynamoDB, SageMaker, Lambda, ECS, SNS and SQS, MemoryDB.</p>
+            </div>
+          </article>
 
-        <div class="teach-block teach-row">
-          <h3>Mentorship</h3>
-          <p class="prose">
-            I mentor engineers one-on-one on career growth, interview prep and taking on bigger problems, both on my own teams and outside them. It's by referral; <a href="#contact">email me</a> if you'd like to talk.
-          </p>
-        </div>
+          <article class="case paper-case" id="case-inventory" aria-labelledby="case-inventory-title">
+            <div class="case-meta">
+                    <strong>Amazon</strong>
+                    <span class="case-years">2020 to 2022</span>
+                    <span class="case-team">Supply Chain Optimization Technologies</span>
+                    <span class="case-role">SDE</span>
+                  </div>
+            <div>
+              <h3 id="case-inventory-title">Global inventory allocation for Amazon's supply chain</h3>
+                  <p class="prose">
+                    When international shipments reach a port, this system decides how the inventory fans out to the fulfillment centers downstream. I designed and built it to be highly available at Amazon's scale. The work spanned 5 partner teams, and I shaped their architectures so the whole pipeline could scale end to end.
+                  </p>
+                  <dl class="metrics">
+                    <div><dt>partner teams aligned</dt><dd>5</dd></div>
+                  </dl>
+                  <p class="stack">Java, AWS Step Functions, DynamoDB, EC2, S3, SQS and SNS.</p>
+            </div>
+          </article>
 
-        <!-- the four study pages, each card one link: its screenshot (home/media/sites), then title and description -->
-        <div class="teach-block teach-material">
-          <h3>Free study material</h3>
-          <ul class="resources">
-            <li><a href="dsa.html">
-              <img class="res-thumb" src="home/media/sites/dsa.webp" alt="The DSA revision page: a search box, pattern filters and a list of interview problems." width="960" height="600" loading="lazy" decoding="async" onerror="this.remove()" />
-              <span class="res-text"><strong>DSA revision</strong><span>150 interview problems grouped by pattern, with search and animations.</span></span>
-            </a></li>
-            <li><a href="system-design/">
-              <img class="res-thumb" src="home/media/sites/system-design.webp" alt="The system design interview prep page: question counts, with topic and level filters." width="960" height="600" loading="lazy" decoding="async" onerror="this.remove()" />
-              <span class="res-text"><strong>System design</strong><span>System design interview questions worked through, with Java and Spring Boot code.</span></span>
-            </a></li>
-            <li><a href="https://pushkarkumar-dev.github.io/system-design-labs/" target="_blank" rel="noopener">
-              <img class="res-thumb" src="home/media/sites/build-labs.webp" alt="The Build labs home page, with a terminal running a benchmark." width="960" height="600" loading="lazy" decoding="async" onerror="this.remove()" />
-              <span class="res-text"><strong>Build labs</strong><span>60 labs where you build foundational systems from scratch, with real benchmarks.</span><em>external</em></span>
-            </a></li>
-            <li><a href="https://pushkarkumar-dev.github.io/ComputerConceptVisualization/" target="_blank" rel="noopener">
-              <img class="res-thumb" src="home/media/sites/concepts.webp" alt="The Concept visualizations page: a catalog of cards with topic filters." width="960" height="600" loading="lazy" decoding="async" onerror="this.remove()" />
-              <span class="res-text"><strong>Concept visualizations</strong><span>Interactive cards on distributed systems, storage, networking and ML systems.</span><em>external</em></span>
-            </a></li>
-          </ul>
+          <article class="case paper-case" id="case-delay" aria-labelledby="case-delay-title">
+            <div class="case-meta">
+                    <strong>Amazon</strong>
+                    <span class="case-years">2016 to 2019</span>
+                    <span class="case-team">Core Transportation</span>
+                    <span class="case-role">SDE, founding engineer</span>
+                  </div>
+            <div>
+              <h3 id="case-delay-title">Proactive delivery delay detection</h3>
+                  <p class="prose">
+                    If you've ever had a “your package is delayed” email from Amazon, this is the system that noticed. I designed and built it from scratch: a NoSQL schema taking billions of reads and writes a day, and an async framework that turns millions of package signals into delay predictions within minutes. Along the way I moved 26 legacy SQL tables off the critical path. It started as a one-person project and grew into a team of 6.
+                  </p>
+                  <dl class="metrics">
+                    <div><dt>reads and writes per day</dt><dd>10⁹+</dd></div>
+                    <div><dt>legacy SQL tables retired</dt><dd>26</dd></div>
+                    <div><dt>engineers on the team</dt><dd>1 → 6</dd></div>
+                  </dl>
+                  <p class="stack">Java, Google Guice, DynamoDB, SQS and SNS, EC2, S3, trie-based caching.</p>
+            </div>
+          </article>
         </div>
       </div>
     </section>
@@ -420,11 +404,19 @@
           <!-- A stop on the route per entry. stop--built: a role where he built one of the four
                systems above (yellow node, heading links to that case study). -->
           <li class="split stop stop--built">
-            <div class="years">2024–now</div>
+            <div class="years">Now</div>
+            <div>
+              <h3><a href="#academy">Founder, AI Infra Academy</a></h3>
+              <p class="where">AI Infra Academy LLC, Bellevue</p>
+              <p class="prose">Courses, tutorials and mentorship on AI infrastructure, models and automation, built on my own model tests and benchmarks.</p>
+            </div>
+          </li>
+          <li class="split stop stop--built">
+            <div class="years">From 2024</div>
             <div>
               <h3><a href="#case-logistics">Senior software engineer, ByteDance</a></h3>
               <p class="where">TikTok Shop logistics, Seattle</p>
-              <p class="prose">Leading engineers on TikTok Shop's logistics integration platform: shipping rates, label generation, real-time tracking and returns allocation. Took carrier integrations from 2 to 15+ in a year.</p>
+              <p class="prose">Led engineers on TikTok Shop's logistics integration platform: shipping rates, label generation, real-time tracking and returns allocation. Took carrier integrations from 2 to 15+ in a year.</p>
             </div>
           </li>
           <li class="split stop stop--built">
@@ -464,16 +456,72 @@
     </section>
 
     <!-- ============================================================
+         TEACHING
+    ============================================================ -->
+    <section class="section" id="teaching">
+      <div class="wrap">
+        <h2 class="section-title">Teaching</h2>
+        <p class="muted teach-kicker">For engineers moving into AI, preparing for interviews or taking on a bigger scope.</p>
+
+        <!-- two rows of heading and text, YouTube first and larger -->
+        <div class="teach-block teach-row teach-row--lead">
+          <h3><a href="https://www.aiinfraacademy.com" target="_blank" rel="noopener">AI Infra Academy</a></h3>
+          <p class="prose">
+            My academy for people who build with AI. Free written lessons on Claude Code and MCP, retrieval, and fine-tuning, with more on voice, image and video models to come.
+          </p>
+        </div>
+
+        <div class="teach-block teach-row">
+          <h3><a href="https://www.youtube.com/@PushkarKumar" target="_blank" rel="noopener">YouTube: @PushkarKumar</a></h3>
+          <p class="prose">
+            Tutorials, mock interviews and deep dives on distributed systems, scalable architecture and, more and more, AI infrastructure. Thousands of developers have used the channel to prepare for roles at top tech companies.
+          </p>
+        </div>
+
+        <div class="teach-block teach-row">
+          <h3>Mentorship</h3>
+          <p class="prose">
+            I mentor engineers one-on-one on career growth, interview prep and taking on bigger problems, both on my own teams and outside them. Sessions and mock interviews are on <a href="https://www.aiinfraacademy.com/mentorship" target="_blank" rel="noopener">AI Infra Academy</a>.
+          </p>
+        </div>
+
+        <!-- the four study pages, each card one link: its screenshot (home/media/sites), then title and description -->
+        <div class="teach-block teach-material">
+          <h3>Free study material</h3>
+          <ul class="resources">
+            <li><a href="dsa.html">
+              <img class="res-thumb" src="home/media/sites/dsa.webp" alt="The DSA revision page: a search box, pattern filters and a list of interview problems." width="960" height="600" loading="lazy" decoding="async" onerror="this.remove()" />
+              <span class="res-text"><strong>DSA revision</strong><span>150 interview problems grouped by pattern, with search and animations.</span></span>
+            </a></li>
+            <li><a href="system-design/">
+              <img class="res-thumb" src="home/media/sites/system-design.webp" alt="The system design interview prep page: question counts, with topic and level filters." width="960" height="600" loading="lazy" decoding="async" onerror="this.remove()" />
+              <span class="res-text"><strong>System design</strong><span>System design interview questions worked through, with Java and Spring Boot code.</span></span>
+            </a></li>
+            <li><a href="https://pushkarkumar-dev.github.io/system-design-labs/" target="_blank" rel="noopener">
+              <img class="res-thumb" src="home/media/sites/build-labs.webp" alt="The Build labs home page, with a terminal running a benchmark." width="960" height="600" loading="lazy" decoding="async" onerror="this.remove()" />
+              <span class="res-text"><strong>Build labs</strong><span>60 labs where you build foundational systems from scratch, with real benchmarks.</span><em>external</em></span>
+            </a></li>
+            <li><a href="https://pushkarkumar-dev.github.io/ComputerConceptVisualization/" target="_blank" rel="noopener">
+              <img class="res-thumb" src="home/media/sites/concepts.webp" alt="The Concept visualizations page: a catalog of cards with topic filters." width="960" height="600" loading="lazy" decoding="async" onerror="this.remove()" />
+              <span class="res-text"><strong>Concept visualizations</strong><span>Interactive cards on distributed systems, storage, networking and ML systems.</span><em>external</em></span>
+            </a></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================
          SKILLS
     ============================================================ -->
     <section class="section" id="skills">
       <div class="wrap">
         <h2 class="section-title">Tools I use</h2>
         <dl class="skills">
+          <dt>AI infrastructure</dt><dd>vLLM, LM Studio, ComfyUI, GPU scheduling and load balancing, quantized serving, benchmarking</dd>
+          <dt>Agents and LLMs</dt><dd>MCP servers, agent skills, Claude Code, Codex, LangChain, OpenAI and Anthropic APIs, real-time speech</dd>
           <dt>Languages</dt><dd>Java, Go, JavaScript and TypeScript, C++, Python</dd>
           <dt>Backend</dt><dd>Spring, Spring Boot, Google Guice, REST API design, microservices</dd>
           <dt>Distributed systems</dt><dd>Scalable system design, high availability, event-driven architecture, API integration frameworks</dd>
-          <dt>AI and LLMs</dt><dd>LangChain, local LLM deployment (Qwen), OpenAI and Anthropic APIs, ComfyUI, Stable Diffusion, real-time speech</dd>
           <dt>AWS</dt><dd>EC2, ECS and Docker, Lambda, Step Functions, SageMaker, SNS and SQS, CloudWatch, CDK, Athena, S3</dd>
           <dt>Data stores</dt><dd>DynamoDB, Redis, MemoryDB, ElastiCache, NoSQL schema design</dd>
         </dl>
@@ -491,6 +539,7 @@
         </p>
         <a class="email" href="mailto:pushkarkumar1005@gmail.com"><span>pushkarkumar1005<wbr>@gmail.com</span></a>
         <ul class="socials">
+          <li><a href="https://www.aiinfraacademy.com" target="_blank" rel="noopener">AI Infra Academy</a></li>
           <li><a href="https://www.linkedin.com/in/pushkar1005" target="_blank" rel="noopener">LinkedIn</a></li>
           <li><a href="https://www.youtube.com/@PushkarKumar" target="_blank" rel="noopener">YouTube</a></li>
           <li><a href="https://github.com/pushkarkumar-dev" target="_blank" rel="noopener">GitHub</a></li>
@@ -506,7 +555,7 @@
   ============================================================ -->
   <footer>
     <div class="wrap">
-      <p class="colophon">This page: plain HTML, one small WebGL shader for the noise, and pictures generated on the three GPUs in my home lab. No framework, no build step.</p>
+      <p class="colophon">This page: plain HTML and one small WebGL shader for the noise. Pictures made with GPT Image 2 from one reference photo. No framework, no build step.</p>
       <div class="footer-inner">
         <span>© <span id="year"></span> Pushkar Kumar. Hosted on GitHub Pages.</span>
         <a href="#top">Back to top</a>
