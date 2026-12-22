@@ -166,13 +166,13 @@ const COLS = 64, ROWS = 16;                              // one cell = 32 tokens
 
 export function initRace(root) {
   if (!root) return;
-  const ink = '#15202B', empty = '#D3D8DC', signal = '#FFC628';
+  const other = '#9AA6B2', empty = '#1C2936', signal = '#FFC628';
   const runs = $$('.race-row', root).map((row) => {
     const c = $('canvas', row);
     const cell = 10, gap = 3;
     c.width = COLS * (cell + gap) - gap; c.height = ROWS * (cell + gap) - gap;
     return { row, cx: c.getContext('2d'), read: Number(row.dataset.read), write: Number(row.dataset.write),
-      time: $('.race-time', row), state: $('.race-state', row), fill: row.dataset.mine ? signal : ink, n: -1, cell, gap };
+      time: $('.race-time', row), state: $('.race-state', row), fill: row.dataset.mine ? signal : other, n: -1, cell, gap };
   });
   const btn = $('.race-go', root), skip = $('.race-skip', root), say = $('.race-say', root);
   const last = PROMPT / Math.min(...runs.map((r) => r.read));

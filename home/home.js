@@ -339,13 +339,14 @@ if (window.toolManager?.registerTool) {
 // ============================================================
 // THE FRAME LOOP: smooth scrolling, and the nav's colours
 // ============================================================
+const lab = $('#lab');                                       // night runs on through the lab
 let lastY = -1;
 function frame(time) {
   if (lenis) lenis.raf(time);
   const y = window.scrollY;
   if (y !== lastY) {
     lastY = y;
-    const theme = y + nav.offsetHeight >= flow.offsetTop + flow.offsetHeight ? 'paper' : 'night';
+    const theme = y + nav.offsetHeight >= lab.offsetTop + lab.offsetHeight ? 'paper' : 'night';
     if (nav.dataset.theme !== theme) nav.dataset.theme = theme;
     nav.classList.toggle('scrolled', y > 8);
   }
@@ -364,14 +365,18 @@ const flag = (el) => {
   el.classList.add('is-flagged');
   setTimeout(() => el.classList.remove('is-flagged'), 1800);
 };
-const targetY = (target) => Math.max(0, target.getBoundingClientRect().top + window.scrollY - (nav.offsetHeight + 16));
+const targetY = (target) => Math.max(0, target.getBoundingClientRect().top + window.scrollY - nav.offsetHeight - (target.matches('.section') ? -1 : 16));   // a section starts right under the nav
 
 function goTo(target, { instant = false } = {}) {
+  const pane = target.closest('[data-tab][hidden]');
+  if (pane) $(`#tab-${pane.id}`).click();
+  if (target.matches('.paper-case')) { showCase(target); target = $('#work'); } else if (target.id === 'experience') target = $('#work');
   const onStage = target.id === 'top' ? stepEls[0] : stepEls.includes(target) ? target : null;
   if (onStage) go(onStage, { instant });
   const y = onStage ? 0 : targetY(target);
-  if (lenis && !instant) lenis.scrollTo(y, { duration: clamp(0.9 + Math.abs(y - window.scrollY) / 9000, 1.2, 2.6), onComplete: () => { if (!onStage) flag(target); } });
+  if (lenis && !instant) lenis.scrollTo(y, { duration: clamp(0.9 + Math.abs(y - window.scrollY) / 9000, 1.2, 2.6), onComplete: () => { if (onStage) return; flag(target); const now = targetY(target); if (Math.abs(now - y) > 6) lenis.scrollTo(now, { duration: 0.5 }); } });   // a part above may have loaded on the way
   else { jumpTo(y); if (!onStage) flag(target); }
+  return y;
 }
 
 function follow(e) {
@@ -391,57 +396,69 @@ function follow(e) {
 $$('a[href^="#"]').forEach((a) => a.addEventListener('click', follow));
 
 // Arriving with a hash (other pages link to #work, #lab, …): land on it once the layout has settled
+let lastHash = -1;                                           // and again as the parts above it load, unless the visitor has moved
 function settleHash() {
   if (userScrolled || frozenT !== null || location.hash.length < 2) return;
   let target = null;
   try { target = $(location.hash); } catch { /* not a selector */ }
-  if (target && target !== answerEl) goTo(target, { instant: true });
-}
-
-if (!reduced && 'IntersectionObserver' in window) {
-  const seen = new IntersectionObserver((entries) => {
-    for (const entry of entries) {
-      if (!entry.isIntersecting) continue;
-      seen.unobserve(entry.target);
-      $$('.metrics dd:not(.grow):not(.dots)', entry.target).forEach(countUp);
-      entry.target.classList.add('is-seen');
-    }
-  }, { threshold: 0.35 });
-  $$('.paper-case').forEach((p) => seen.observe(p));
+  if (target && target !== answerEl) { lastHash = goTo(target, { instant: true }); }
 }
 
 // ============================================================
-// THE LAB DEMOS: loaded when the lab is close
+// PRODUCTION SYSTEMS: a role on the left picks its case and its running system
 // ============================================================
+const cases = $$('.paper-case'), roles = $$('#experience h3 a[href^="#case-"]');
+let systems = null;
+function showCase(c) {
+  cases.forEach((x) => x.classList.toggle('is-on', x === c));
+  roles.forEach((a) => { const on = a.hash === `#${c.id}`; a.closest('li').classList.toggle('is-on', on); if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current'); });
+  if (!reduced && !c.dataset.counted && systems) { c.dataset.counted = '1'; $$('.metrics dd:not(.grow):not(.dots)', c).forEach(countUp); requestAnimationFrame(() => c.classList.add('is-seen')); }
+  systems?.show(c);
+  const li = $('#experience li.is-on'), list = li.parentElement;                 // on a phone the roles are a row that slides
+  if (list.scrollWidth > list.clientWidth + 4) list.scrollTo({ left: li.offsetLeft - 24, behavior: reduced || !systems ? 'auto' : 'smooth' });
+}
+showCase($('#case-fraud'));                                // live ML first
+roles.forEach((a) => a.addEventListener('click', (e) => {
+  e.preventDefault(); e.stopImmediatePropagation();
+  showCase($(a.hash)); history.replaceState(null, '', a.hash);
+}, true));
+
+// ============================================================
+// THE PARTS BELOW THE STAGE: each loads when it is close
+// ============================================================
+// one lab demo at a time: every [data-tab] block becomes a tab
 (() => {
-  const sim = $('#sim'), race = $('#race');
-  const load = () => import('./lab.js').then((m) => { m.initRace(race); return m.initGateway(sim); }).catch(() => {});
-  if (!('IntersectionObserver' in window)) { load(); return; }
-  const io = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) { io.disconnect(); load(); } }, { rootMargin: '1200px 0px' });
-  io.observe($('#lab'));
+  const host = $('#labTabs'), panes = $$('[data-tab]', lab);
+  const pick = (k, focus) => panes.forEach((p, i) => { p.hidden = i !== k; tabs[i].setAttribute('aria-selected', String(i === k)); tabs[i].tabIndex = i === k ? 0 : -1; if (focus && i === k) tabs[i].focus(); });
+  const tabs = panes.map((p, i) => {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = p.dataset.tab; b.id = `tab-${p.id}`;
+    b.setAttribute('role', 'tab'); b.setAttribute('aria-controls', p.id); p.setAttribute('role', 'tabpanel'); p.setAttribute('aria-labelledby', b.id);
+    b.addEventListener('click', () => pick(i));
+    b.addEventListener('keydown', (e) => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d) { e.preventDefault(); pick((i + d + panes.length) % panes.length, true); } });
+    return b;
+  });
+  host.setAttribute('role', 'tablist'); host.setAttribute('aria-label', 'AI lab'); host.append(...tabs); host.hidden = false; pick(0);
 })();
+
+function near(el, load) {
+  const go = () => load().catch((err) => { console.warn('part not loaded:', err.message); el.classList.add('is-missing'); });
+  if (!('IntersectionObserver' in window)) { go(); return; }
+  const io = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) { io.disconnect(); go(); } }, { rootMargin: '1200px 0px' });
+  io.observe(el);
+}
+near(lab, () => import('./lab.js').then((m) => { m.initRace($('#race')); return m.initGateway($('#sim')); }));
+near($('#work'), () => import('./systems.js').then((m) => { systems = m.initSystems($('.paper-cases')); showCase($('.paper-case.is-on')); }));
+near($('#match'), () => import('./match.js').then((m) => m.initMatch($('#match'), { follow, gpu: gpuHere })));
+near($('#teaching'), () => import('./fit.js').then((m) => m.initFit($('#fit'))));
 
 // ============================================================
 // PRINT
 // ============================================================
-// The experience route draws its line once, as the list comes into view (styles: .timeline in home.css).
-// Armed only when it can be seen to happen: with motion allowed and an observer to say when.
-const routeList = $('#experience .timeline');
-if (routeList && !reduced && 'IntersectionObserver' in window) {
-  routeList.classList.add('is-armed');
-  const routeSeen = new IntersectionObserver((entries) => {
-    if (!entries.some((e) => e.isIntersecting)) return;
-    routeList.classList.add('is-drawn');
-    routeSeen.disconnect();
-  }, { rootMargin: '0px 0px -25% 0px' });
-  routeSeen.observe(routeList);
-}
-
 const printBtn = $('#printBtn');
 if (printBtn) printBtn.addEventListener('click', () => { settleCounts(); window.print(); });
 
 // ============================================================
 // START
 // ============================================================
-window.addEventListener('load', settleHash);
+window.addEventListener('load', () => { settleHash(); for (const ms of [500, 1300, 2600]) setTimeout(() => { if (Math.abs(window.scrollY - lastHash) < 24) settleHash(); }, ms); });
 requestAnimationFrame(frame);

@@ -53,7 +53,7 @@
         <a href="#ai">AI</a>
         <a href="#lab">Lab</a>
         <a href="#work">Work</a>
-        <a href="#experience">Experience</a>
+        <a href="#match">Job match</a>
         <a href="#teaching">Teaching</a>
         <a href="blog.html">Writing</a>
         <div class="nav-dropdown" id="learnDropdown">
@@ -193,7 +193,7 @@
                     <div><dt>reads and writes per day</dt><dd>10⁹+</dd></div>
                     <div><dt>engineers led</dt><dd>7</dd></div>
                   </dl>
-                  <p class="stack"><a href="#work">Read the four systems</a></p>
+                  <p class="stack"><a href="#work">Run the four systems</a></p>
               </div>
             </div>
           </div>
@@ -213,7 +213,7 @@
           <div class="wrap">
             <div class="dock-in">
               <form class="ask" id="ask">
-                <label for="askInput">Ask about my work</label>
+                <div class="ask-top"><label for="askInput">Ask about my work</label> <a href="#match">Hiring? Check a job description</a></div>
                 <div class="ask-row">
                   <input id="askInput" name="q" type="text" maxlength="160" autocomplete="off" enterkeyhint="go" placeholder="Have you run models in production?" />
                   <button type="submit">Ask</button>
@@ -237,7 +237,7 @@
     <!-- ============================================================
          LAB
     ============================================================ -->
-    <section class="section" id="lab">
+    <section class="section night" id="lab">
       <div class="wrap">
         <h2 class="section-title">AI lab</h2>
 
@@ -250,16 +250,12 @@
               Running the whole stack myself, from CUDA up to the agents, teaches me which AI features hold up in production. It also gives me working examples to teach from.
             </p>
           </div>
-          <dl class="specs">
-            <dt>GPUs</dt><dd>3× RTX 5090 (two desktop, one laptop) and a DGX Spark</dd>
-            <dt>Models</dt><dd>Qwen series, run locally; OpenAI and Anthropic APIs</dd>
-            <dt>Serving</dt><dd>vLLM, LM Studio, ComfyUI</dd>
-            <dt>Speech</dt><dd>Real-time speech-to-text and text-to-speech</dd>
-          </dl>
         </div>
 
-        <!-- What runs on it -->
-        <div class="runs">
+        <!-- three demos in one place: home/lab.js turns the headings into tabs -->
+        <div class="tabs" id="labTabs" hidden></div>
+
+        <div class="runs" id="gateway" data-tab="Gateway">
           <h3 class="sub-title" id="runsTitle">What runs on it</h3>
           <p class="prose" id="runsNote">
             Generation runs behind one gateway that queues jobs across the three RTX 5090s and exposes more than 100 workflows to coding agents over MCP.
@@ -297,7 +293,7 @@
           </details>
         </div>
 
-        <div class="runs" id="benchmark">
+        <div class="runs" id="benchmark" data-tab="Speed race">
           <h3 class="sub-title">Feel the difference</h3>
           <p class="prose">
             A coding agent sends a very long prompt on every turn, and nothing comes back until the model has read it. Both servers here run Qwen3.8-Flash-Next on the same DGX Spark and get the same 32k-token prompt. The clock is real time, so the slower one takes a full minute.
@@ -318,7 +314,7 @@
               </div>
             </div>
             <div class="race-foot">
-              <button class="btn race-go" type="button">Start the race</button>
+              <button class="btn btn--main race-go" type="button">Start the race</button>
               <button class="btn race-skip" type="button" hidden>Skip to the end</button>
               <p class="race-say" aria-live="polite"></p>
             </div>
@@ -328,7 +324,13 @@
           </p>
         </div>
 
-        <div class="runs">
+        <div class="runs" id="code" data-tab="Hardware and code">
+          <dl class="specs">
+            <dt>GPUs</dt><dd>3× RTX 5090 (two desktop, one laptop) and a DGX Spark</dd>
+            <dt>Models</dt><dd>Qwen series, run locally; OpenAI and Anthropic APIs</dd>
+            <dt>Serving</dt><dd>vLLM, LM Studio, ComfyUI</dd>
+            <dt>Speech</dt><dd>Real-time speech-to-text and text-to-speech</dd>
+          </dl>
           <h3 class="sub-title">Open source from the lab</h3>
           <ul class="repos">
             <li><a href="https://github.com/pushkarkumar-dev/local-ai-launcher" target="_blank" rel="noopener"><strong>local-ai-launcher</strong><span>Runs Claude Code and Codex on your own models.</span></a></li>
@@ -347,7 +349,69 @@
     ============================================================ -->
     <section class="section" id="work">
       <div class="wrap">
-        <h2 class="section-title work-title">Production systems</h2>
+        <div class="section-head career-head">
+          <h2 class="section-title work-title">Production systems</h2>
+          <button type="button" class="btn" id="printBtn">Print résumé</button>
+        </div>
+        <p class="prose career-intro">Pick a role to see the system I built there running, then try to break it. These are simplified simulations with made-up traffic, not company code or data.</p>
+
+        <div class="career">
+        <!-- A stop on the route per entry. stop--built: a role where he built one of the four systems
+             (its heading picks that system). In print this is the Experience list. -->
+        <div class="career-roles" id="experience">
+          <h2 class="section-title career-print">Experience</h2>
+        <ol class="timeline">
+          <li class="split stop stop--built">
+            <div class="years">Now</div>
+            <div>
+              <h3><a href="#academy">Founder, AI Infra Academy</a></h3>
+              <p class="where">AI Infra Academy LLC, Bellevue</p>
+              <p class="prose">Courses, tutorials and mentorship on AI infrastructure, models and automation, built on my own model tests and benchmarks.</p>
+            </div>
+          </li>
+          <li class="split stop stop--built">
+            <div class="years">2024–26</div>
+            <div>
+              <h3><a href="#case-logistics">Senior software engineer, ByteDance</a></h3>
+              <p class="where">TikTok Shop logistics, Seattle</p>
+              <p class="prose">Led engineers on TikTok Shop's logistics integration platform: shipping rates, label generation, real-time tracking and returns allocation. Took carrier integrations from 2 to 15+ in a year.</p>
+            </div>
+          </li>
+          <li class="split stop stop--built">
+            <div class="years">2022–24</div>
+            <div>
+              <h3><a href="#case-fraud">SDE II, Amazon</a></h3>
+              <p class="where">Amazon Business Payments, Seattle</p>
+              <p class="prose">Led a team of 4 building real-time fraud detection that protected $600M+ in exposure. Owned the architecture, schema design and ML inference integration.</p>
+            </div>
+          </li>
+          <li class="split stop stop--built">
+            <div class="years">2020–22</div>
+            <div>
+              <h3><a href="#case-inventory">SDE, Amazon</a></h3>
+              <p class="where">Supply Chain Optimization Technologies, Seattle</p>
+              <p class="prose">Designed the global inventory allocation pipeline that decides how international shipments fan out to fulfillment centers, working across 5 partner teams.</p>
+            </div>
+          </li>
+          <li class="split stop stop--built">
+            <div class="years">2016–19</div>
+            <div>
+              <h3><a href="#case-delay">SDE, Amazon</a></h3>
+              <p class="where">Core Transportation, Hyderabad</p>
+              <p class="prose">Founding engineer on proactive delay detection. The system handles billions of events a day and grew from a one-person project into a team of 6.</p>
+            </div>
+          </li>
+          <li class="split stop">
+            <div class="years">2012–16</div>
+            <div>
+              <h3>B.Tech in Computer Engineering, Delhi Technological University</h3>
+              <p class="where">ACM ICPC 2015 regionalist</p>
+              <p class="prose">Solved 1000+ competitive programming problems on UVa, Codeforces, CodeChef, LeetCode and HackerRank. I still lean on that foundation.</p>
+            </div>
+          </li>
+        </ol>
+        </div>
+
         <div class="paper-cases">
           <article class="case paper-case" id="case-logistics" aria-labelledby="case-logistics-title">
             <div class="case-meta">
@@ -368,6 +432,7 @@
                     <div><dt>return shipping cost</dt><dd>−14%</dd></div>
                   </dl>
                   <p class="stack">Go, Java, microservices, REST APIs.</p>
+                  <p class="case-note">Choosing the best carrier for each return is the same kind of problem as choosing the best GPU for each job. <a href="#ai">My gateway</a> does the second one.</p>
             </div>
           </article>
 
@@ -429,70 +494,41 @@
             </div>
           </article>
         </div>
+        </div>
       </div>
     </section>
 
     <!-- ============================================================
-         EXPERIENCE
+         JOB MATCH: the visitor's text against the sentences of this page, on their own GPU.
+         home/match.js is the interface, home/ask/match.js reads. Needs JavaScript.
     ============================================================ -->
-    <section class="section" id="experience">
+    <section class="section" id="match">
       <div class="wrap">
-        <div class="section-head">
-          <h2 class="section-title">Experience</h2>
-          <button type="button" class="btn" id="printBtn">Print résumé</button>
-        </div>
-        <ol class="timeline">
-          <!-- A stop on the route per entry. stop--built: a role where he built one of the four
-               systems above (yellow node, heading links to that case study). -->
-          <li class="split stop stop--built">
-            <div class="years">Now</div>
-            <div>
-              <h3><a href="#academy">Founder, AI Infra Academy</a></h3>
-              <p class="where">AI Infra Academy LLC, Bellevue</p>
-              <p class="prose">Courses, tutorials and mentorship on AI infrastructure, models and automation, built on my own model tests and benchmarks.</p>
+        <h2 class="section-title">Hiring? Check a job description</h2>
+        <p class="prose match-intro">Paste a job post. A small AI model in your browser reads it line by line, marks what this page backs up, and shows the sentence that does. Where the page says nothing, it tells you.</p>
+        <form class="match" hidden>
+          <div class="match-paper">
+            <label class="match-label" for="jobText">Job description</label>
+            <div class="match-sheet" data-lenis-prevent>
+              <textarea id="jobText" maxlength="12000" spellcheck="false" placeholder="Paste the whole post here. The parts about benefits and the company are skipped."></textarea>
+              <div class="match-doc"></div>
             </div>
-          </li>
-          <li class="split stop stop--built">
-            <div class="years">2024–26</div>
-            <div>
-              <h3><a href="#case-logistics">Senior software engineer, ByteDance</a></h3>
-              <p class="where">TikTok Shop logistics, Seattle</p>
-              <p class="prose">Led engineers on TikTok Shop's logistics integration platform: shipping rates, label generation, real-time tracking and returns allocation. Took carrier integrations from 2 to 15+ in a year.</p>
+          </div>
+          <div class="match-side">
+            <div class="match-card"></div>
+            <div class="match-start">
+              <button type="submit" class="btn btn--main">Check it</button>
+              <button type="button" class="btn" id="matchExample">Try an example</button>
             </div>
-          </li>
-          <li class="split stop stop--built">
-            <div class="years">2022–24</div>
-            <div>
-              <h3><a href="#case-fraud">SDE II, Amazon</a></h3>
-              <p class="where">Amazon Business Payments, Seattle</p>
-              <p class="prose">Led a team of 4 building real-time fraud detection that protected $600M+ in exposure. Owned the architecture, schema design and ML inference integration.</p>
+            <p class="match-sum" role="status"></p>
+            <div class="match-tools" hidden>
+              <button type="button" class="btn" id="matchCopy">Copy as text</button>
+              <button type="button" class="btn" id="matchAgain">Check another</button>
             </div>
-          </li>
-          <li class="split stop stop--built">
-            <div class="years">2020–22</div>
-            <div>
-              <h3><a href="#case-inventory">SDE, Amazon</a></h3>
-              <p class="where">Supply Chain Optimization Technologies, Seattle</p>
-              <p class="prose">Designed the global inventory allocation pipeline that decides how international shipments fan out to fulfillment centers, working across 5 partner teams.</p>
-            </div>
-          </li>
-          <li class="split stop stop--built">
-            <div class="years">2016–19</div>
-            <div>
-              <h3><a href="#case-delay">SDE, Amazon</a></h3>
-              <p class="where">Core Transportation, Hyderabad</p>
-              <p class="prose">Founding engineer on proactive delay detection. The system handles billions of events a day and grew from a one-person project into a team of 6.</p>
-            </div>
-          </li>
-          <li class="split stop">
-            <div class="years">2012–16</div>
-            <div>
-              <h3>B.Tech in Computer Engineering, Delhi Technological University</h3>
-              <p class="where">ACM ICPC 2015 regionalist</p>
-              <p class="prose">Solved 1000+ competitive programming problems on UVa, Codeforces, CodeChef, LeetCode and HackerRank. I still lean on that foundation.</p>
-            </div>
-          </li>
-        </ol>
+            <p class="match-note"></p>
+          </div>
+          <svg class="match-wire" aria-hidden="true"><path d="" /></svg>
+        </form>
       </div>
     </section>
 
@@ -524,6 +560,26 @@
           <p class="prose">
             I mentor engineers one-on-one on career growth, interview prep and taking on bigger problems, both on my own teams and outside them. Sessions and mock interviews are on <a href="https://www.aiinfraacademy.com/mentorship" target="_blank" rel="noopener">AI Infra Academy</a>.
           </p>
+        </div>
+
+        <!-- home/fit.js: how much memory a model needs, and which card holds it -->
+        <div class="teach-block fit" id="fit" hidden>
+          <div class="fit-left">
+            <h3>Will it fit on my GPU?</h3>
+            <p class="prose">The first question in AI infrastructure. Change anything and watch the memory fill up.</p>
+            <form>
+              <div class="fit-row"><span class="fit-key">Model</span><div class="seg" id="fitModel" role="group" aria-label="Model"></div></div>
+              <div class="fit-row"><span class="fit-key">Compression</span><div class="seg" id="fitBits" role="group" aria-label="Compression"></div></div>
+              <label class="fit-row"><span class="fit-key">Context <b id="fitContext"></b></span><input type="range" name="context" min="2" max="7" step="1" value="5" /></label>
+              <label class="fit-row"><span class="fit-key">Users at once <b id="fitUsers"></b></span><input type="range" name="users" min="0" max="5" step="1" value="0" /></label>
+            </form>
+          </div>
+          <div class="fit-right">
+            <p class="fit-need"><span class="fit-total"></span> <span class="fit-parts"></span></p>
+            <ul class="fit-cards"></ul>
+            <p class="fit-say" aria-live="polite"></p>
+            <p class="fit-note">An estimate from the published size of each model. One square is half a gigabyte: dark for the model, yellow for the conversations. Choosing hardware for your own project? <a href="https://www.aiinfraacademy.com" target="_blank" rel="noopener">Book a session at AI Infra Academy</a>.</p>
+          </div>
         </div>
 
         <!-- the four study pages, each card one link: its screenshot (home/media/sites), then title and description -->

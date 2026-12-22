@@ -12,7 +12,7 @@ const here = (f) => new URL(f, import.meta.url);
 const DIM = 384, FLOOR = 0.3;                         // closest match below this: say so instead
 
 let index;
-const loadIndex = () => (index ??= fetch(here('index.json')).then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); }).then((list) => {
+export const loadIndex = () => (index ??= fetch(here('index.json')).then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); }).then((list) => {
   const seen = new Map();
   for (const p of list) {
     const raw = Uint8Array.from(atob(p.v), (c) => c.charCodeAt(0)), q = new Int8Array(raw.buffer);
@@ -31,7 +31,7 @@ const loadIndex = () => (index ??= fetch(here('index.json')).then((r) => { if (!
 }).catch((e) => { index = undefined; throw e; }));
 
 const STOP = new Set('best good tell any a an and are at be can could did do does for from had has have he her him his how i in is it me my of on or she show tell that the their them they this to was were what when where which who why will with work you your about know use used experience pushkar kumar'.split(' '));
-const words = (s) => (s.toLowerCase().match(/[\p{L}\p{N}.+#]+/gu) || []).map((w) => w.replace(/^\.+|\.+$/g, '').replace(/(izations?|ized|izing|ize|ations?|ing|ed|es|s)$/, (m, _, i) => (i > 3 ? '' : m))).filter((w) => w && !STOP.has(w));
+export const words = (s) => (s.toLowerCase().match(/[\p{L}\p{N}.+#]+/gu) || []).map((w) => w.replace(/^\.+|\.+$/g, '').replace(/(izations?|ized|izing|ize|ations?|ing|ed|es|s)$/, (m, _, i) => (i > 3 ? '' : m))).filter((w) => w && !STOP.has(w));
 
 let engine;
 export const hasGPU = () => 'gpu' in navigator;

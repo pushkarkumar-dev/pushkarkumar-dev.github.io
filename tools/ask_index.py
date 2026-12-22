@@ -1,7 +1,7 @@
 """Build what the question box searches, from the words already on the page.
     uv run --with onnxruntime --with 'tokenizers<0.23' --with numpy --with beautifulsoup4 python tools/ask_index.py <model folder>
 The folder holds onnx/model.onnx as ref.onnx and tokenizer.json of all-MiniLM-L6-v2, without padding.
-Writes home/ask/index.json and llms.txt. Run it again whenever copy on index.html changes.
+Writes home/ask/index.json, home/ask/evidence.json (single sentences, for the job matcher) and llms.txt. Run it again whenever copy on index.html changes.
 
 An answer is always text copied from index.html. The questions below only help the search find it:
 they are never shown."""
@@ -36,10 +36,10 @@ P = [
  ('#lab .lab-copy .prose p:nth-of-type(1)', 'AI lab', '#lab', 1, ['What hardware do you have?', 'What GPUs do you own?', 'What is in your home lab?', 'Which GPU do you use?']),
  ('#lab .lab-copy .prose p:nth-of-type(2)', 'AI lab', '#lab', 1, ['Why do you run models at home?', 'Do you know CUDA?', 'What do you learn from running your own hardware?']),
  ('#runsNote', 'AI lab', '#lab', 1, ['Which AI workflows can you run?', 'What can your GPUs generate?', 'How many workflows do you have?']),
- ('#case-logistics .prose', 'ByteDance, logistics platform', '#case-logistics', 5, ['What did you do at ByteDance?', 'What did you build at TikTok?', 'Have you led a team?', 'How big was the team you led?', 'Tell me about your leadership experience', 'Can you lead engineers?', 'Have you managed people?', 'Do you know Go?']),
+ ('#case-logistics .prose', 'ByteDance, logistics platform', '#case-logistics', 5, ['What did you do at ByteDance?', 'What did you build at TikTok?', 'Have you led a team?', 'How big was the team you led?', 'Tell me about your leadership experience', 'Can you lead engineers?', 'Have you managed people?', 'Do you know Go?', 'Have you integrated third-party APIs?']),
  ('#case-fraud .prose', 'Amazon, fraud detection', '#case-fraud', 5, ['Tell me about fraud detection', 'Have you worked with research scientists?', 'Have you worked with ML inference in real time?', 'What impact did you have at Amazon?', 'What is your biggest achievement?', 'How much money did you save?']),
  ('#case-inventory .prose', 'Amazon, inventory allocation', '#case-inventory', 5, ['What did you do in supply chain?', 'Have you worked across teams?', 'Tell me about inventory allocation', 'Can you influence other teams?']),
- ('#case-delay .prose', 'Amazon, delivery delays', '#case-delay', 5, ['What was your first job at Amazon?', 'Have you handled billions of requests?', 'Have you migrated legacy databases?', 'Have you built something from scratch on your own?', 'Tell me about delay detection', 'Do you know NoSQL?']),
+ ('#case-delay .prose', 'Amazon, delivery delays', '#case-delay', 5, ['What was your first job at Amazon?', 'Have you handled billions of requests?', 'Have you migrated legacy databases?', 'Have you built something from scratch on your own?', 'Tell me about delay detection', 'Do you know NoSQL?', 'Do you take ownership of a project from design to production?', 'Do you build asynchronous data pipelines?']),
  ('.timeline li:nth-of-type(6) > div:nth-of-type(2)', 'Education', '#experience', 0, ['Where did you study?', 'What degree do you have?', 'Which university did you go to?', 'Are you good at algorithms?', 'Did you do competitive programming?']),
  ('.teach-row:nth-of-type(2) .prose', 'YouTube', '#teaching', 4, ['Do you have a YouTube channel?', 'What videos do you make?']),
  ('.teach-row:nth-of-type(3) .prose', 'Mentorship', '#teaching', 4, ['Can you mentor me?', 'Do you do mock interviews?', 'Can you help me prepare for interviews?', 'Can you help my career?']),
@@ -69,6 +69,20 @@ for sel, title, href, scene, asks in P:
                 'v': base64.b64encode(np.round(v * 127 / np.abs(v).max(1, keepdims=True)).astype(np.int8).tobytes()).decode()})
 pathlib.Path('home/ask/index.json').write_text(json.dumps(out, ensure_ascii=False, separators=(',', ':')))
 
+# the job matcher quotes single sentences: every one on the page, and the tools each system used
+pack = lambda v: base64.b64encode(np.round(v * 127 / np.abs(v).max()).astype(np.int8).tobytes()).decode()
+lines = [(o['from'], o['href'], s) for o in out if o['text'] for s in re.split(r'(?<=[.!?])\s+(?=[A-Z“])', o['text']) if len(s.split()) > 2]
+for sel, title, href in [('#ai', 'GPU gateway', '#lab'), ('#serving', 'Model serving', '#serving'), ('#agents', 'Agents', '#agents'), ('#case-logistics', 'ByteDance, logistics platform', '#case-logistics'), ('#case-fraud', 'Amazon, fraud detection', '#case-fraud'), ('#case-inventory', 'Amazon, inventory allocation', '#case-inventory'), ('#case-delay', 'Amazon, delivery delays', '#case-delay')]:
+    st = page.select_one(sel + ' .stack')
+    for a in st.select('a'): a.decompose()
+    lines.append((title, href, 'Built with ' + clean(st)))
+    lines += [(title, href, f'{clean(d.dd)} {clean(d.dt)}.') for d in page.select(sel + ' .metrics > div') if not re.search(r'engineers|behind it|tokens', clean(d.dt))]      # the published numbers
+seen, ev = set(), []
+for f, h, t in lines:
+    if t in seen or f == 'Contact' or re.match(r'I still lean|English works|It also gives|It shipped|I bring the same|Thousands of|If you.ve ever|ACM ICPC', t): continue      # says nothing on its own
+    seen.add(t); ev.append({'t': t, 'f': f, 'h': h, 'v': pack(embed(t))} | ({'years': 1} if 'ten years' in t else {}))
+pathlib.Path('home/ask/evidence.json').write_text(json.dumps(ev, ensure_ascii=False, separators=(',', ':')))
+
 site = 'https://pushkarkumar-dev.github.io/'
 link = lambda h: h if h.startswith('http') else site + h
 md = ['# Pushkar Kumar', '', '> ' + out[0]['text'] + ' ' + out[1]['text'], '',
@@ -79,4 +93,4 @@ for o in out[2:]:
 md += ['', '## Experience', '']
 for li in page.select('.timeline li'): md.append(f'- {clean(li.select_one(".years"))}: {clean(li.h3)} ({clean(li.select_one(".where"))})')
 pathlib.Path('llms.txt').write_text('\n'.join(md) + '\n')
-print(len(out), 'answers', round(pathlib.Path('home/ask/index.json').stat().st_size / 1e3), 'KB')
+print(len(out), 'answers', round(pathlib.Path('home/ask/index.json').stat().st_size / 1e3), 'KB,', len(ev), 'sentences', round(pathlib.Path('home/ask/evidence.json').stat().st_size / 1e3), 'KB')

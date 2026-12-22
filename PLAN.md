@@ -11,6 +11,11 @@ Concept: the page behaves like a diffusion model. Noise becomes a portrait; pick
 
 Pictures: GPT Image 2 from one reference photo.
 
-Below the pictures: a replay of a real gateway batch, a real-time benchmark race, and before/after bars on the production systems.
+Below the pictures, each part does something:
+
+- AI lab, still dark: a replay of a real gateway batch, a real-time benchmark race, hardware and code, in three tabs.
+- Production systems: pick a role and its system runs beside it, as a small simulation visitors can break.
+- Job match: paste a job description and the page's own model marks which lines the page backs up, in its own words.
+- Teaching: "Will it fit on my GPU?", an estimate of the memory a model needs.
 
 Possible later: short motion loops from the same pictures.
