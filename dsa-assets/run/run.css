@@ -43,7 +43,7 @@ a { color: inherit; } [hidden] { display: none !important; }
 .hits a { display: flex; justify-content: space-between; gap: 16px; padding: 10px 12px; border-radius: 4px; text-decoration: none; }
 .hits a b { font-weight: 650; } .hits a span { color: #4A5560; font-size: .9375rem; white-space: nowrap; }
 .hits a:hover, .hits a.on { background: var(--signal); } .hits a:hover span, .hits a.on span { color: var(--ink); }
-.hits p { padding: 12px; }
+.find .hits p { margin: 0; padding: 12px; color: var(--ink); }
 .tiles { flex: 1; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-rows: minmax(178px, 1fr); gap: 12px; }
 .tile { position: relative; display: flex; flex-direction: column; min-height: 0; padding: 0; text-align: left; text-decoration: none; background: linear-gradient(180deg, #162434, #0F1924); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; transition: border-color .2s, transform .25s cubic-bezier(.2, .8, .2, 1), box-shadow .25s; }
 .tile canvas { flex: 1; min-height: 0; width: 100%; display: block; }

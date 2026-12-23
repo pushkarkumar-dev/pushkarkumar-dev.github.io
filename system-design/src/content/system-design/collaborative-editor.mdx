@@ -24,7 +24,7 @@ import RelatedQuestions from '../../components/content/RelatedQuestions.astro';
 <Bookmark slug="collaborative-editor" title="Design a Real-Time Collaborative Editor" />
 
 <Tldr>
-- **OT vs CRDT**: Google Docs uses Operational Transformation with a central server as the serialization point; Figma and Notion use CRDTs that allow peer-to-peer merge without a coordination bottleneck.
+- **OT vs CRDT**: Google Docs uses Operational Transformation with a central server as the serialization point. CRDT libraries such as Y.js and Automerge merge copies without one. Figma sits in between: it borrowed ideas from CRDTs, but its server decides which change comes last.
 - **Revision numbers are mandatory in OT**: every client operation must carry the revision number at which the client last synchronized; the server transforms the operation against all missed revisions before applying it.
 - **A per-document lock is not optional**: OT's correctness proof requires that the server applies operations in a strict total order — without a lock or single-threaded actor, two concurrent operations can corrupt the revision sequence.
 - **Revision log is append-only**: the durable record of every applied operation enables full edit history, undo/redo, and crash recovery; snapshot compaction every 500 operations keeps storage bounded.
@@ -327,7 +327,7 @@ For text documents, the standard CRDTs are:
 
 **LSEQ (Logarithmic Sequence)** — allocates position identifiers between two neighboring characters using a variable-length bit string. The allocation strategy (random, boundary+, or boundary−) is chosen per level of the identifier tree to minimize identifier growth as the document evolves. LSEQ avoids the tombstone accumulation of RGA at the cost of more complex identifier allocation.
 
-**Y.js** is the dominant open-source CRDT library for collaborative editing. It uses a variant of YATA (Yet Another Transformation Approach) which is O(N) in the number of concurrent inserts at the same position — rare in practice. Y.js is used in production by dozens of editors including Quill, Monaco (VS Code's text engine), and Notion's early architecture.
+**Y.js** is the dominant open-source CRDT library for collaborative editing. It uses a variant of YATA (Yet Another Transformation Approach) which is O(N) in the number of concurrent inserts at the same position — rare in practice. Y.js has bindings for well-known editors such as Quill, CodeMirror and Monaco (VS Code's text engine), and JupyterLab uses it for editing notebooks together.
 
 **Automerge** takes a different approach: it models the document as a JSON tree where each value at each path is a CRDT, supporting rich structured documents (not just linear text). Automerge is better suited for Notion-style block documents than for continuous text editing.
 
@@ -337,7 +337,7 @@ Trade-offs vs OT:
 - CRDTs carry higher per-operation metadata overhead. Each character in RGA has a unique ID (typically 16–32 bytes of overhead per character) versus OT's 10-byte position integer. For a 100,000-character document, RGA metadata adds 1.6–3.2 MB.
 - OT is simpler to implement correctly for linear text; CRDTs are more natural for tree-structured documents where insert/delete positions are already node references rather than integer offsets.
 - CRDTs handle tombstones permanently: deleted characters remain in the logical sequence. Garbage collecting tombstones requires a distributed consensus on "every peer has seen this deletion," which is non-trivial without a coordinating server.
-- Figma uses a custom CRDT for its scene graph — each layer is a node in a tree, each property is a last-write-wins register. This maps naturally to CRDT semantics because concurrent edits to different properties of the same layer merge cleanly.
+- Figma does not use a true CRDT, and [says so itself](https://www.figma.com/blog/how-figmas-multiplayer-technology-works/). For each property of each object, its server keeps the latest value that any client has sent, much like a last-write-wins register. Edits to different properties of the same layer do not conflict. Because the server has the last word, Figma saves the extra overhead of a CRDT that has to work without one.
 
 ## Deep dive: presence (cursor sharing)
 
@@ -532,8 +532,8 @@ Note that `DocWebSocketHandler` handles the local fan-out (to clients on the sam
 |---|---|---|---|---|---|
 | Lock-based (pessimistic) | Serialized — only one editor writes at a time; others block | None — clients cannot edit while offline since no lock can be acquired | Zero — no extra metadata per operation | Low — no transform function needed; simple last-write-wins on commit | Google Sheets cells (cell-level locking); older collaborative tools |
 | Operational Transformation | Central server required — server serializes operations, transforms against missed revisions, broadcasts transformed ops | Limited — client can buffer local ops offline but must replay and transform on reconnect; server must still have the revision log entries | Low — ~10–20 bytes per operation (position, type, character) | High — correct transform function for all op-pair combinations is subtle; rich text multiplies the cases | Google Docs, Quill (via ShareDB), Apache Wave |
-| CRDT (RGA/LSEQ) | Peer-to-peer — merge function is commutative and associative; no server coordination required | Excellent — peers can edit independently for arbitrarily long periods and merge cleanly on reconnect | High — ~30–64 bytes per character for unique IDs, logical clocks, tombstones | Medium — merge function is simpler than OT transform, but tombstone GC and ID allocation require careful design | Figma (custom CRDT for scene graph), Y.js (used in Notion, Jupyter), Automerge |
-| CRDT + server (hybrid) | Server assists convergence by acting as a relay and ordering hub, but merge remains CRDT-based | Good — clients sync to server on reconnect; long offline periods handled by CRDT merge semantics | Medium — server stores CRDT state (slightly larger than raw document) but clients don't need full character ID maps locally | Medium — server simplifies tombstone GC and ordering but adds a coordination dependency | Notion (Y.js with server relay), Linear (similar hybrid) |
+| CRDT (RGA/LSEQ) | Peer-to-peer — merge function is commutative and associative; no server coordination required | Excellent — peers can edit independently for arbitrarily long periods and merge cleanly on reconnect | High — ~30–64 bytes per character for unique IDs, logical clocks, tombstones | Medium — merge function is simpler than OT transform, but tombstone GC and ID allocation require careful design | Y.js, Automerge |
+| CRDT + server (hybrid) | Server assists convergence by acting as a relay and ordering hub, but merge remains CRDT-based | Good — clients sync to server on reconnect; long offline periods handled by CRDT merge semantics | Medium — server stores CRDT state (slightly larger than raw document) but clients don't need full character ID maps locally | Medium — server simplifies tombstone GC and ordering but adds a coordination dependency | JupyterLab (Y.js through the Jupyter server), Notion (CRDT data model for pages kept offline) |
 
 </TradeoffTable>
 
@@ -595,7 +595,7 @@ For practical implementations, **ShareDB** (formerly ShareJS, now maintained by 
 
 On the CRDT side, **Y.js** (by Kevin Jahns) is the state-of-the-art open-source CRDT library for collaborative editing. Y.js's technical blog posts explain its YATA algorithm, which achieves O(1) amortized insertion complexity — a significant improvement over naive RGA. **Automerge** (by Martin Kleppmann, author of "Designing Data-Intensive Applications") takes a more academically rigorous approach and supports arbitrary JSON documents as CRDTs, not just text. The 2011 INRIA report "A comprehensive study of Convergent and Commutative Replicated Data Types" by Shapiro, Preguiça, Baquero and Zawirski remains the foundational reference for the theoretical underpinnings of CRDTs.
 
-Figma's engineering blog post "How Figma's multiplayer technology works" (2019) provides an exceptional real-world case study of applying CRDT principles to a non-text collaborative tool — a vector graphics editor — and explains why Figma chose a custom CRDT over OT for its scene graph. Notion's engineering blog has described their migration from a custom conflict resolution system to Y.js, providing insight into the operational challenges of running a CRDT in production at scale.
+Figma's engineering blog post "How Figma's multiplayer technology works" (2019) is a real-world case study of borrowing from CRDTs in a tool that is not a text editor. It explains why Figma found OT unnecessarily complex for its problem, and why it did not need a true CRDT with a server in the middle. Notion's post ["How we made Notion available offline"](https://www.notion.com/blog/how-we-made-notion-available-offline) describes how pages that are marked for offline use move to a CRDT data model.
 
 <RelatedQuestions items={[
   { slug: "multiplayer-game-backend", title: "Design a Multiplayer Game Backend", difficulty: "senior" },
