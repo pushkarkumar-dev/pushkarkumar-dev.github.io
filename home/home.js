@@ -118,6 +118,7 @@ const flow = $('#flow');
 const stepEls = $$('.step', flow).filter((el) => el.id !== 'answer');
 const answerEl = $('#answer');
 const PICTURES = stepEls.map((el) => `home/media/me/${el.dataset.step}.webp`);
+const LEFTS = PICTURES.map((url, i) => (i ? url.replace('.webp', '-left.webp') : null));     // the room goes on to the left, for wide windows; the portrait fills them by itself
 
 // Where the face is across each picture, and where it goes across a wide screen, clear of the copy.
 // A third number is the x to centre on a phone, where the face alone would crop out the subject.
@@ -130,7 +131,7 @@ const frozenT = Number.isFinite(rawT) ? clamp(rawT, 0, stepEls.length - 1) : nul
 const saveData = !!(navigator.connection && navigator.connection.saveData);
 let noise = null;
 if (!reduced && !saveData && qs.get('still') !== '1') {
-  try { noise = createNoise($('#noise'), PICTURES, FACES); } catch (err) { console.warn('noise stage unavailable:', err.message); }
+  try { noise = createNoise($('#noise'), PICTURES, FACES, LEFTS); } catch (err) { console.warn('noise stage unavailable:', err.message); }
 }
 root.classList.add(noise ? 'has-noise' : 'has-stills');
 
@@ -141,6 +142,7 @@ function showStill(i) {
   stills.i = i;
   const next = stills.back;
   next.src = PICTURES[i];
+  next.style.setProperty('--left', LEFTS[i] ? `url("${new URL(LEFTS[i], document.baseURI)}")` : 'none');
   next.style.setProperty('--face', `${(FACES[i][2] ?? FACES[i][0]) * 100}%`);
   next.style.setProperty('--shift', `${(FACES[i][1] - FACES[i][0]) * 100}%`);
   next.classList.toggle('is-whole', i > 0);
