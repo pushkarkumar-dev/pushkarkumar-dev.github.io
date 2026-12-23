@@ -28,7 +28,7 @@ a:hover { text-decoration-thickness: 2px; }
 
 .wrap { max-width: var(--wrap); margin: 0 auto; padding: 0 var(--gutter); }
 
-/* Difficulty meter: 1, 2 or 3 filled squares (same as blog/claude-code-guide.html) */
+/* Difficulty meter: 1, 2 or 3 filled squares */
 .level { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .meter { display: inline-flex; gap: 3px; }
 .meter i { width: 8px; height: 8px; border: 1.5px solid var(--ink); }

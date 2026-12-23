@@ -1,4 +1,4 @@
-/* ── Design tokens — shared with the root pages (index.html, blog, dsa) ──
+/* ── Design tokens — shared with the root pages (index.html, dsa.html, blog/ghost.html) ──
    Light is the default; [data-theme='dark'] is a dark version of the same palette.
    Yellow (--signal) marks real state only: active filter, current TOC item,
    pressed button, key callout. Text on yellow is always --on-signal. */
