@@ -7,7 +7,7 @@ estimatedReadMinutes: 22
 tags: ["redis", "token-bucket", "sliding-window", "lua-scripts", "distributed-systems", "api-gateway"]
 companyFlavors: ["Stripe", "Twilio", "AWS API Gateway", "Cloudflare", "Kong"]
 prerequisites: []
-relatedQuestions: ["design-a-cache", "api-gateway-design", "consistent-hashing"]
+relatedQuestions: ["design-a-cache", "api-gateway", "consistent-hashing"]
 publishedAt: "2026-05-07"
 updatedAt: "2026-12-22"
 summary: "Build a distributed rate limiter that enforces per-user and per-endpoint quotas at millions of requests per second, with sub-millisecond overhead and no single point of failure."
@@ -551,7 +551,7 @@ Options: (1) Shard Redis clusters by tenant tier — all Enterprise tenants on d
 
 <RelatedQuestions items={[
   { slug: "design-a-cache", title: "Design a Cache (CDN / In-process / Distributed)", difficulty: "mid" },
-  { slug: "api-gateway-design", title: "Design an API Gateway", difficulty: "senior" },
+  { slug: "api-gateway", title: "Design an API Gateway / Service Mesh", difficulty: "senior" },
   { slug: "consistent-hashing", title: "Consistent Hashing", difficulty: "mid" },
 ]} />
 
