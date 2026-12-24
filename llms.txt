@@ -28,9 +28,9 @@ https://pushkarkumar-dev.github.io/#agents
 
 ## AI Infra Academy
 
-I founded AI Infra Academy to turn model tests, benchmarks and working code into lessons: Claude Code and MCP, retrieval, and fine-tuning. The written lessons are free, and I mentor engineers one-on-one.
+I founded AI Infra Academy to turn model tests, benchmarks and working code into lessons. Five courses are free: concepts, DSA, system design, build labs and Claude Code. I also mentor engineers one-on-one.
 
-Numbers: 23 free lessons; 3 learning paths.
+Numbers: 5 free courses; 23 Claude Code lessons.
 
 https://pushkarkumar-dev.github.io/#teaching
 
