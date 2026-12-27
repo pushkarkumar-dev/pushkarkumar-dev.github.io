@@ -5,7 +5,7 @@ export const GET: APIRoute = () => {
     'User-agent: *',
     'Allow: /',
     '',
-    `Sitemap: https://pushkar1005.github.io/system-design/sitemap-index.xml`,
+    `Sitemap: https://pushkar.pro/system-design/sitemap-index.xml`,
   ].join('\n');
 
   return new Response(body, {

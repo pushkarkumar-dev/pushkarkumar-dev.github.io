@@ -194,7 +194,7 @@ function tab(name) { open = name; $('warn').hidden = name !== 'Code' || !cur?.sh
 /* ---------- moving between them ---------- */
 function route() {
   const id = Number(location.hash.slice(1)), on = byId.has(id);
-  const swap = () => { $('wall').hidden = on; $('bench').hidden = !on; if (on) load(id); else { cur = null; asking = null; playing = false; sound.quiet(); document.title = 'DSA, running. Pushkar Kumar'; tiles.forEach((t) => t.run && t.face.fit(t.run.scene) && t.face.paint(t.painter)); } scrollTo(0, 0); };
+  const swap = () => { $('wall').hidden = on; $('bench').hidden = !on; if (on) load(id); else { cur = null; asking = null; playing = false; sound.quiet(); document.title = 'DSA, running. Pushkar'; tiles.forEach((t) => t.run && t.face.fit(t.run.scene) && t.face.paint(t.painter)); } scrollTo(0, 0); };
   const tile = on && window.__ready && !$('wall').hidden && tiles.find((t) => t.id === id);
   if (tile && document.startViewTransition && !calm.matches) { tile.canvas.style.viewTransitionName = 'stage'; document.startViewTransition(() => { tile.canvas.style.viewTransitionName = ''; swap(); }); } else swap();
 }

@@ -335,9 +335,9 @@ askForm.addEventListener('submit', (e) => {
 // For AI agents in the browser (WebMCP, window.toolManager): the same search, as a tool.
 if (window.toolManager?.registerTool) {
   window.toolManager.registerTool({
-    name: 'search_pushkar_kumar',
+    name: 'search_pushkar',
     naturalLanguageProperties: {
-      description: 'Search the experience, projects and skills of Pushkar Kumar, AI infrastructure engineer. Returns passages from this page, word for word, with their links.',
+      description: 'Search the experience, projects and skills of Pushkar, AI infrastructure engineer. Returns passages from this page, word for word, with their links.',
       inputSchema: { type: 'object', properties: { question: { type: 'string', description: 'What you want to know' } }, required: ['question'] },
     },
     execute: async ({ question }) => {

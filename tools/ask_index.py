@@ -26,7 +26,7 @@ def embed(text):
 
 # selector of the text, source title, link, picture, questions it answers
 P = [
- ('.step--hero .lede:nth-of-type(1)', 'Introduction', '#top', 0, ['What does Pushkar do?', 'What is your current role?', 'Who are you?', 'Who is Pushkar Kumar?', 'What do you specialise in?', 'Are you an AI engineer?']),
+ ('.step--hero .lede:nth-of-type(1)', 'Introduction', '#top', 0, ['What does Pushkar do?', 'What is your current role?', 'Who are you?', 'Who is Pushkar?', 'What do you specialise in?', 'Are you an AI engineer?']),
  ('.step--hero .lede:nth-of-type(2)', 'Introduction', '#top', 0, ['How many years of experience do you have?', 'Which companies have you worked for?', 'Summarise your background']),
  ('#ai .prose', 'GPU gateway', '#lab', 1, ['How do you schedule GPU jobs?', 'What is the gateway?', 'Have you built an MCP server?', 'How do you manage a GPU cluster?', 'How do you handle retries and failover?', 'What is your best AI infrastructure project?']),
  ('#serving .prose', 'Model serving', '#serving', 2, ['How do you serve large language models?', 'Do you know vLLM?', 'Have you optimised LLM inference latency?', 'What is the largest model you run?', 'vLLM or llama.cpp?', 'How fast is your model?', 'What did you do with the DGX Spark?', 'Do you benchmark models?', 'Tell me about LLM inference optimization', 'How do you reduce latency?']),
@@ -72,9 +72,9 @@ for sel, title, href, scene, asks in P:
                 'v': base64.b64encode(np.round(v * 127 / np.abs(v).max(1, keepdims=True)).astype(np.int8).tobytes()).decode()})
 pathlib.Path('home/ask/index.json').write_text(json.dumps(out, ensure_ascii=False, separators=(',', ':')))
 
-site = 'https://pushkarkumar-dev.github.io/'
+site = 'https://pushkar.pro/'
 link = lambda h: h if h.startswith('http') else site + h
-md = ['# Pushkar Kumar', '', '> ' + out[0]['text'] + ' ' + out[1]['text'], '',
+md = ['# Pushkar', '', '> ' + out[0]['text'] + ' ' + out[1]['text'], '',
       'Contact: pushkarkumar1005@gmail.com. LinkedIn: https://www.linkedin.com/in/pushkar1005. GitHub: https://github.com/pushkarkumar-dev', '']
 for o in out[2:]:
     if not o['text']: continue
