@@ -9,15 +9,36 @@
   <title>Pushkar, AI infrastructure engineer</title>
   <meta name="description" content="Pushkar builds AI infrastructure: GPU fleets, model serving and agents. Founder of AI Infra Academy, with ten years of distributed systems at Amazon and ByteDance." />
 
+  <link rel="canonical" href="https://pushkar.pro/" />
+
   <!-- Open Graph -->
   <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Pushkar" />
   <meta property="og:title" content="Pushkar, AI infrastructure engineer" />
   <meta property="og:description" content="GPU fleets, model serving and agents. Founder of AI Infra Academy." />
   <meta property="og:url" content="https://pushkar.pro/" />
   <meta property="og:image" content="https://pushkar.pro/home/media/me/card.jpg" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Pushkar, AI infrastructure engineer" />
   <meta name="twitter:card" content="summary_large_image" />
 
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='10' fill='%23FFC628'/%3E%3Ctext x='50' y='70' font-family='Arial,sans-serif' font-size='62' font-weight='800' text-anchor='middle' fill='%2315202B'%3EP%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" href="/favicon.ico" sizes="32x32" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+
+  <!-- What search engines read about the person: only what the page itself says -->
+  <script type="application/ld+json">
+  { "@context": "https://schema.org", "@graph": [
+    { "@type": "WebSite", "@id": "https://pushkar.pro/#site", "url": "https://pushkar.pro/", "name": "Pushkar" },
+    { "@type": "Person", "@id": "https://pushkar.pro/#pushkar", "url": "https://pushkar.pro/", "name": "Pushkar", "jobTitle": "AI infrastructure engineer",
+      "image": "https://pushkar.pro/home/media/me/card.jpg",
+      "worksFor": { "@type": "Organization", "name": "AI Infra Academy", "url": "https://www.aiinfraacademy.com" },
+      "alumniOf": { "@type": "CollegeOrUniversity", "name": "Delhi Technological University" },
+      "address": { "@type": "PostalAddress", "addressLocality": "Bellevue", "addressRegion": "WA", "addressCountry": "US" },
+      "sameAs": ["https://www.linkedin.com/in/pushkar1005", "https://github.com/pushkarkumar-dev", "https://www.youtube.com/@PushkarKumar"] }
+  ] }
+  </script>
 
   <!-- Flags that must be set before first paint: scripting on, and the check-only query switches -->
   <script>
@@ -28,15 +49,13 @@
     })();
   </script>
 
-  <!-- Archivo: one family; the width axis (62–125) does the display work -->
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&display=swap" rel="stylesheet" />
+  <!-- Archivo: one family; the width axis (62–125) does the display work. Served from here, so nothing waits for another site -->
+  <link rel="preload" as="font" type="font/woff2" href="home/vendor/archivo.woff2" crossorigin />
 
   <link rel="preload" as="image" href="home/media/me/0.webp" fetchpriority="high" />
   <link rel="stylesheet" href="home/home.css" />
 
-  <script defer src="https://cdn.jsdelivr.net/npm/lenis@1.1.14/dist/lenis.min.js"></script>
+  <script defer src="home/vendor/lenis.min.js"></script>
 </head>
 <body>
 
@@ -105,11 +124,11 @@
               <p>A diffusion model makes a picture by removing noise step by step. This page replays that each time you change topic, in a small shader in your browser. The pictures were made with GPT Image 2 from one reference photo of me. Qwen-Image, on my own GPUs, drew the rest of each room behind the words.</p>
             </details>
             <ul class="print-contact">
-              <li>pushkar.pro</li>
-              <li>pushkarkumar1005@gmail.com</li>
-              <li>linkedin.com/in/pushkar1005</li>
-              <li>github.com/pushkarkumar-dev</li>
-              <li>aiinfraacademy.com</li>
+              <li><a href="https://pushkar.pro/">pushkar.pro</a></li>
+              <li><a href="mailto:pushkarkumar1005@gmail.com">pushkarkumar1005@gmail.com</a></li>
+              <li><a href="https://www.linkedin.com/in/pushkar1005">linkedin.com/in/pushkar1005</a></li>
+              <li><a href="https://github.com/pushkarkumar-dev">github.com/pushkarkumar-dev</a></li>
+              <li><a href="https://www.aiinfraacademy.com">aiinfraacademy.com</a></li>
               <li>Bellevue, WA</li>
             </ul>
           </div>
@@ -352,7 +371,7 @@
       <div class="wrap">
         <div class="section-head career-head">
           <h2 class="section-title work-title">Production systems</h2>
-          <button type="button" class="btn" id="printBtn">Print résumé</button>
+          <a class="btn" href="Pushkar-resume.pdf" download>Download résumé</a>
         </div>
         <p class="prose career-intro">Pick a role to see the system I built there running, then try to break it. These are simplified simulations with made-up traffic, not company code or data.</p>
 
@@ -606,7 +625,7 @@
           <li><a href="https://www.linkedin.com/in/pushkar1005" target="_blank" rel="noopener">LinkedIn</a></li>
           <li><a href="https://www.youtube.com/@PushkarKumar" target="_blank" rel="noopener">YouTube</a></li>
           <li><a href="https://github.com/pushkarkumar-dev" target="_blank" rel="noopener">GitHub</a></li>
-          <li><a href="https://pushkar.pro/" target="_blank" rel="noopener">Portfolio</a></li>
+          <li><a href="Pushkar-resume.pdf" download>Résumé (PDF)</a></li>
         </ul>
       </div>
     </section>

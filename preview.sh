@@ -13,7 +13,7 @@ rm -rf _site
 mkdir -p _site
 
 # Portfolio static files
-cp index.html dsa.html headshot.jpg _site/ 2>/dev/null || true
+cp index.html 404.html robots.txt sitemap.xml favicon.ico favicon.svg apple-touch-icon.png Pushkar-resume.pdf dsa.html headshot.jpg _site/ 2>/dev/null || true
 cp -r blog dsa-assets public home llms.txt _site/ 2>/dev/null || true
 
 # Astro build output under /system-design/

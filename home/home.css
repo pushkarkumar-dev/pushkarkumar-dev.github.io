@@ -9,6 +9,11 @@
 /* ============================================================
    TOKENS
 ============================================================ */
+@font-face {
+  font-family: 'Archivo'; src: url(vendor/archivo.woff2) format('woff2');
+  font-weight: 100 900; font-stretch: 62% 125%; font-display: swap;
+}
+
 :root {
   --paper:       #ECEEEF;
   --ink:         #15202B;
@@ -89,6 +94,7 @@ a:hover { text-decoration-thickness: 2px; }
   border: 1px solid var(--ink); border-radius: 4px;
   padding: 8px 14px; cursor: pointer;
 }
+a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 .btn:hover { background: var(--signal); }
 .btn[aria-pressed="true"] { background: var(--signal); }
 
@@ -215,10 +221,11 @@ a:hover { text-decoration-thickness: 2px; }
 .stage-scrim {
   position: absolute; inset: 0; pointer-events: none;
   background:
-    linear-gradient(180deg, rgba(11, 17, 24, .6) 0%, rgba(11, 17, 24, 0) 20%),
+    linear-gradient(180deg, rgba(11, 17, 24, var(--top, .6)) 0%, rgba(11, 17, 24, calc(var(--top, .6) * .645)) var(--nav-h), rgba(11, 17, 24, 0) 20%),
     linear-gradient(90deg, rgba(11, 17, 24, var(--dim, .82)) var(--side), rgba(11, 17, 24, calc(var(--dim, .82) - .12)) calc(var(--side) + var(--frame) * .34), rgba(11, 17, 24, 0) calc(var(--side) + var(--frame) * .56));
 }
 .flow-world:has(:is(#ai, #serving, #agents, #academy, #scale).is-live) { --dim: .7; }      /* the rooms behind these words are dark already */
+.flow-world:has(#serving.is-live) { --top: .95; }      /* bright shelves behind the menu */
 
 /* how much noise is left in the picture right now */
 .meter {
@@ -358,7 +365,8 @@ h1 {
 #answer:focus { outline: none; }
 
 @media screen and (max-width: 899.98px) {
-  .stage-scrim { background: linear-gradient(180deg, rgba(11, 17, 24, .55) 0%, rgba(11, 17, 24, 0) 16%, rgba(11, 17, 24, 0) 47%, rgba(11, 17, 24, .86) 58%); }
+  .flow-world:has(#ai.is-live) { --top: .92; }      /* a bright lamp behind the Menu button */
+  .stage-scrim { background: linear-gradient(180deg, rgba(11, 17, 24, var(--top, .55)) 0%, rgba(11, 17, 24, calc(var(--top, .55) * .4)) var(--nav-h), rgba(11, 17, 24, 0) 16%, rgba(11, 17, 24, 0) 47%, rgba(11, 17, 24, .86) 58%); }
   .js .stage { bottom: auto; height: 72svh; }
   /* under the picture: the topics in one row that slides, the copy, then the question box */
   .js .steps { grid-template: auto auto auto / minmax(0, 1fr); padding: 39svh var(--gutter) 28px; row-gap: 16px; align-content: start; }
@@ -661,7 +669,7 @@ input[type="range"] { accent-color: var(--signal); height: 28px; margin: 0; curs
   .career-head { margin-bottom: 14px; }
   .career-intro { max-width: 46em; margin-bottom: 28px; color: var(--ink-2); }
   .no-js .career-roles { margin-bottom: 56px; }
-  .no-js .career-intro, .no-js .career-head .btn { display: none; }
+  .no-js .career-intro { display: none; }
   .js .paper-case { display: none; padding: 0; border: 0; }
   .js .paper-case.is-on { display: block; }
   .js #work:not(.is-missing) .paper-case.is-on > .case-meta:first-child { margin-top: 502px; }        /* the room the simulation needs before it loads */
@@ -843,9 +851,7 @@ input[type="range"] { accent-color: var(--signal); height: 28px; margin: 0; curs
 }
 @media screen and (max-width: 620px) {
   .sys canvas { height: 340px; }
-  .career-head { flex-wrap: nowrap; align-items: start; }
   .career-head .section-title { font-size: 1.75rem; }
-  .career-head .btn { flex: none; }
   .sys-say { min-height: 3em; }
 }
 
@@ -998,6 +1004,7 @@ footer :focus-visible { outline-color: var(--signal); }
   h1 { font-size: 22pt; letter-spacing: -0.02em; }
   .lede { margin-top: 4pt; max-width: none; font-size: 9.2pt; line-height: 1.3; }
   .lede + .lede { margin-top: 1pt; font-size: 9.2pt; color: #000; }
+  .print-contact a { color: inherit; text-decoration: none; }
   .print-contact { display: flex; flex-wrap: wrap; gap: 0 7pt; margin-top: 4pt; font-size: 7.9pt; font-weight: 600; }
 
   .section { padding: 0; border-top: 0; }

@@ -462,12 +462,6 @@ near($('#work'), () => import('./systems.js').then((m) => { systems = m.initSyst
 near($('#teaching'), () => import('./fit.js').then((m) => m.initFit($('#fit'))));
 
 // ============================================================
-// PRINT
-// ============================================================
-const printBtn = $('#printBtn');
-if (printBtn) printBtn.addEventListener('click', () => { settleCounts(); window.print(); });
-
-// ============================================================
 // START
 // ============================================================
 window.addEventListener('load', () => { settleHash(); for (const ms of [500, 1300, 2600]) setTimeout(() => { if (Math.abs(window.scrollY - lastHash) < 24) settleHash(); }, ms); });
