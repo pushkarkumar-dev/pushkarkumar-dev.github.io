@@ -240,7 +240,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 .meter-bar { width: 120px; height: 4px; border-radius: 2px; background: var(--plate-edge); overflow: hidden; }
 .meter-bar i { display: block; height: 100%; background: var(--signal); transform: scaleX(0); transform-origin: 0 50%; }
 
-/* off until it is pressed; the same switch as on the study pages */
+/* off until it is pressed */
 .sound {
   position: absolute; z-index: 1; right: max(var(--gutter), var(--side)); top: calc(100svh - 65px);
   display: inline-flex; align-items: center; gap: 8px; height: 41px; padding: 0 14px;

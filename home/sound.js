@@ -1,6 +1,6 @@
 // ============================================================
 // Sound on the stage, made in the browser: no files. Off until someone
-// presses Sound. The choice is shared with the DSA and system design pages.
+// presses Sound. The choice is remembered.
 //
 //   a new picture  one short note as it comes out of the noise
 //   the pictures   a scene in home/live tells what just happened, and that moment gets a quiet note
@@ -10,7 +10,7 @@
 // The pictures' notes get quieter after a few seconds, so nobody has to
 // switch them off. A click on the picture, or a new picture, brings them back.
 // ============================================================
-import { createSound } from '../dsa-assets/run/sound.js';
+import { createSound } from './notes.js';
 
 export function createStageSound(button, flow) {
   const sound = createSound();
@@ -34,7 +34,7 @@ export function createStageSound(button, flow) {
   const paint = () => button.setAttribute('aria-pressed', String(sound.on));
   const press = () => { sound.toggle(); fresh = performance.now(); paint(); };
   button.addEventListener('click', press);
-  // back from a study page where it was changed
+  // back to a page the browser kept, after the choice was changed in another tab
   window.addEventListener('pageshow', (e) => { if (!e.persisted) return; let on = sound.on; try { on = localStorage.getItem('study-sound') === '1'; } catch { /* private window */ } if (on !== sound.on) press(); });
   paint();
 

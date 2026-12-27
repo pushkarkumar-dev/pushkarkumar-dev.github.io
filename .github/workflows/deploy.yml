@@ -21,33 +21,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: system-design/package-lock.json
-
-      - name: Install dependencies
-        working-directory: system-design
-        run: npm ci
-
-      - name: Build Astro (system-design section)
-        working-directory: system-design
-        run: npm run build
-
       - name: Assemble deploy directory
         run: |
-          # Start with all existing static files at repo root
           mkdir -p _site
-          cp -r index.html 404.html robots.txt sitemap.xml favicon.ico favicon.svg apple-touch-icon.png Pushkar-resume.pdf dsa.html headshot.jpg blog dsa-assets public home llms.txt _site/ 2>/dev/null || true
-
+          cp -r index.html 404.html robots.txt sitemap.xml favicon.ico favicon.svg apple-touch-icon.png Pushkar-resume.pdf headshot.jpg blog public home llms.txt _site/
           # Prevent Jekyll from processing the deployed files
           touch _site/.nojekyll
-
-          # Copy Astro build output into /system-design/ subfolder
-          mkdir -p _site/system-design
-          cp -r system-design/dist/. _site/system-design/
+          # The old DSA and system design addresses open the same pages on AI Infra Academy
+          python3 tools/forward.py _site
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
