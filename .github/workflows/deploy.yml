@@ -24,7 +24,7 @@ jobs:
       - name: Assemble deploy directory
         run: |
           mkdir -p _site
-          cp -r index.html 404.html robots.txt sitemap.xml favicon.ico favicon.svg apple-touch-icon.png Pushkar-resume.pdf headshot.jpg blog public home llms.txt _site/
+          cp -r index.html 404.html robots.txt sitemap.xml favicon.ico favicon.svg apple-touch-icon.png Pushkar-resume.pdf blog home llms.txt _site/
           # Prevent Jekyll from processing the deployed files
           touch _site/.nojekyll
           # The old DSA and system design addresses open the same pages on AI Infra Academy

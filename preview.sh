@@ -7,7 +7,7 @@ echo "→ Assembling _site/..."
 cd "$ROOT"
 rm -rf _site
 mkdir -p _site
-cp -r index.html 404.html robots.txt sitemap.xml favicon.ico favicon.svg apple-touch-icon.png Pushkar-resume.pdf headshot.jpg blog public home llms.txt _site/
+cp -r index.html 404.html robots.txt sitemap.xml favicon.ico favicon.svg apple-touch-icon.png Pushkar-resume.pdf blog home llms.txt _site/
 python3 tools/forward.py _site
 
 echo "→ Serving at http://localhost:8000"
